@@ -2,6 +2,9 @@
 
 # 🍁 Maple Bar
 
+[![GitHub Downloads (all releases)](https://img.shields.io/github/downloads/falabellamichael/MapleBar/total?style=flat-square&logo=github&label=Downloads&color=2ea44f)](https://github.com/falabellamichael/MapleBar/releases)
+[![GitHub Downloads (latest release)](https://img.shields.io/github/downloads/falabellamichael/MapleBar/latest/total?style=flat-square&logo=github&label=Latest%20Release&color=0969da)](https://github.com/falabellamichael/MapleBar/releases/latest)
+
 **A Windows desktop bar with a pinned AI workspace, a local notebook, and eleven illustrated themes.**
 
 Check CPU and GPU activity, jump into your calendar, or ask an assistant about the page you’re reading. Pick a theme once and carry its colors across Maple, the Windows taskbar or RustyFiles One bar, and supported Windhawk surfaces.
