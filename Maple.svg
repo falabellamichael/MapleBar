@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+ <defs><linearGradient id="sun" x1="0" x2=".6" y1="0" y2="1"><stop stop-color="#ffc46b"/><stop offset=".44" stop-color="#fc7024"/><stop offset="1" stop-color="#b52221"/></linearGradient></defs>
+ <rect x="3" y="3" width="122" height="122" rx="31" fill="#382335"/>
+ <g transform="translate(11,12) rotate(9 53 52) scale(1.06)">
+ <path fill="url(#sun)" d="M50 1 L59 20 68 15 63 43 76 30 79 37 96 33 90 51 98 54 73 73 76 82 52 78 53 98 47 98 48 78 24 82 27 73 2 54 10 51 4 33 21 37 24 30 37 43 32 15 41 20 Z"/>
+ <path fill="#ffd797" fill-opacity=".68" d="M50 17 L52 67 84 43 52 73 50 86 48 73 16 43 48 67Z"/>
+ </g></svg>

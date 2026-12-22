@@ -1,0 +1,6 @@
+<Project>
+  <!-- Each generated Windows apphost embeds a different DLL name. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Bench'">
+    <BaseIntermediateOutputPath>obj\Bench\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

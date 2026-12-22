@@ -1,0 +1,20 @@
+MAPLE BAR   /   Windows 11 x64
+
+1. Extract the entire ZIP. Keep the Files folder next to Install Maple Bar.exe.
+2. Open Install Maple Bar.exe as your normal Windows user. Choose whether to
+   start at sign-in, then choose Install and open. The Compact edition needs
+   .NET 10 Desktop Runtime x64. Offline includes the runtime.
+3. Open the top-left menu and select Theme. The sparkle opens Maple AI.
+   No account is needed for the bar, graphs, calendar view or local notebook.
+
+On launch, Maple sets Windows mode to dark and matches app mode to its theme.
+See Guide/README.md before launch for backup, opt-out and rollback details.
+
+The optional theme kit, fonts, Windhawk presets and connection instructions
+are in Guide. Run guide commands from Guide unless another folder is specified.
+The installer never replaces your shell or installs an elevated task.
+
+To remove the app, quit Maple from its menu and reopen this same installer.
+Choose Remove. Notes, preferences and optional integrations are kept.
+
+Source and updates     https://github.com/falabellamichael/MapleBar

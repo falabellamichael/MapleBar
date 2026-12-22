@@ -1,0 +1,12 @@
+{
+  "Themes.ThemePreset": "custom",
+  "Themes.AccentColorMode": "custom",
+  "Themes.CustomAccentHex": "#A73911",
+  "Themes.CalendarAccent": "red",
+  "Themes.ContourBorderMode": "default",
+  "Themes.ContourBorderHex": "#E5B99C",
+  "Themes.PillBgColor": "#FFF8EE",
+  "Themes.TextPrimaryColor": "#38222A",
+  "Themes.TextSecondaryColor": "#75463B",
+  "Themes.FontFamily": "Maple Mono"
+}

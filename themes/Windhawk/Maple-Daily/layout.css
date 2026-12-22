@@ -1,0 +1,34 @@
+#maple-daily-search {display:none!important}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar > #maple-daily-search {
+ display:block!important;flex:0 0 clamp(315px,50%,430px)!important;
+ align-self:stretch!important;min-width:0!important;min-height:0!important;
+ position:relative!important;z-index:2;box-sizing:border-box!important;
+ margin:0!important;padding:5px 12px 12px 6px!important;
+}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) {
+ overflow:hidden!important;
+}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) > :is(#qfPreviewPane,#dynamic-pane) {display:none!important}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) > #qfContainer{
+ flex:1 1 auto!important;width:0!important;min-width:0!important;max-width:none!important;
+}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) #groups > .colLayout {
+ display:flex!important;flex-flow:column nowrap!important;align-items:stretch!important;
+}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) .colLayout > :is(.colLayoutLeft,.colLayoutRight) {
+ width:auto!important;min-width:0!important;
+}
+#root.zeroInput19H1:not(.dismissed) #horizontalScrollBar > #maple-daily-search[compact] {
+ position:absolute!important;right:14px!important;bottom:10px!important;z-index:5!important;padding:0!important;
+}
+@media(max-width:600px){
+ #root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) {
+   flex-direction:column!important;overflow-y:auto!important;
+ }
+ #root.zeroInput19H1:not(.dismissed) #horizontalScrollBar > #maple-daily-search:not([compact]) {
+    order:-1!important;flex:0 0 min(470px,82vh)!important;width:100%!important;padding:6px 12px!important;
+ }
+ #root.zeroInput19H1:not(.dismissed) #horizontalScrollBar:has(> #maple-daily-search:not([compact])) > #qfContainer {
+    width:100%!important;flex:0 0 auto!important;height:auto!important;min-height:210px!important
+ }
+}

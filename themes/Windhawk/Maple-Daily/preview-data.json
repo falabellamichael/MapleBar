@@ -1,0 +1,113 @@
+{
+  "gh": {
+    "filter": "mix",
+    "at": 1797529670313,
+    "items": [
+      {
+        "id": "OpenHands/OpenHands",
+        "desc": "🙌 OpenHands: AI-Driven Development",
+        "tag": "TypeScript",
+        "stars": 95771
+      },
+      {
+        "id": "langchain-ai/langchain",
+        "desc": "The agent engineering platform.",
+        "tag": "Python",
+        "stars": 150908
+      },
+      {
+        "id": "xtool-org/xtool",
+        "desc": "Cross-platform Xcode replacement. Build and deploy iOS apps with SwiftPM on Linux, Windows, macOS.",
+        "tag": "Swift",
+        "stars": 18730
+      },
+      {
+        "id": "OrchestratorInc/agent-orchestrator",
+        "desc": "Plan, run and supervise fleets of agents from task to merged PR. Desktop (macOS, Windows, Linux) + iPhone & Android apps. Supports",
+        "tag": "TypeScript",
+        "stars": 15958
+      },
+      {
+        "id": "headroomlabs-ai/headroom",
+        "desc": "Compress tool outputs, logs, files, and RAG chunks before they reach the LLM. 20% fewer tokens for coding agents, 60-95% fewer tok",
+        "tag": "Python",
+        "stars": 82224
+      },
+      {
+        "id": "nodejs/node",
+        "desc": "Node.js JavaScript runtime ✨🐢🚀✨",
+        "tag": "JavaScript",
+        "stars": 122552
+      },
+      {
+        "id": "tt-a1i/archify",
+        "desc": "Turn any idea, plan, or codebase into an interactive diagram or one-page answer: 10 diagram types, Architecture Diagnosis, Story v",
+        "tag": "JavaScript",
+        "stars": 111807
+      },
+      {
+        "id": "xerj-org/xerj",
+        "desc": "AI search engine and MCP server for bots and agents. One Rust binary indexes code, docs, logs, JSONL/CSV and PDFs for BM25 full-te",
+        "tag": "Rust",
+        "stars": 27588
+      },
+      {
+        "id": "gelenmedya/rustyfiles",
+        "desc": "A fast file manager for Windows and macOS that never freezes: tabs, dual panes, archives as folders, Quick Look-style previews. A ",
+        "tag": "Rust",
+        "stars": 13884
+      }
+    ]
+  },
+  "hf": {
+    "filter": "all",
+    "at": 1797529670357,
+    "items": [
+      {
+        "id": "dikrachenine/qwen2.5-coder-0.5b-mbpp-grpo",
+        "tag": "Text generation",
+        "created": 1797529577000
+      },
+      {
+        "id": "FastFlowLM/Qwen3-ASR-1.7B-NPU2",
+        "tag": "Speech recognition",
+        "created": 1797529455000
+      },
+      {
+        "id": "jbmkmbrlb/TinyASR",
+        "tag": "Speech recognition",
+        "created": 1797529396000
+      },
+      {
+        "id": "LuksPoland/Kimi-K3.1-Pro-abliterated",
+        "tag": "Vision + language",
+        "created": 1797529314000
+      },
+      {
+        "id": "Madbadx/sam3-mirror",
+        "tag": "Embeddings",
+        "created": 1797529212000
+      },
+      {
+        "id": "carpedm20/garment-hover-onnx",
+        "tag": "Image classifier",
+        "created": 1797529195000
+      },
+      {
+        "id": "Nimrah111222/bbox-docvqa-qwen2vl-qlora",
+        "tag": "Text generation",
+        "created": 1797529165000
+      },
+      {
+        "id": "geobasinas/tinyasr-en-onnx",
+        "tag": "Speech recognition",
+        "created": 1797529136000
+      },
+      {
+        "id": "AjelixAI/prelude-9b-agent-GGUF",
+        "tag": "Text generation",
+        "created": 1797529099000
+      }
+    ]
+  }
+}

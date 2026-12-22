@@ -1,0 +1,68 @@
+:host {
+  all:initial;
+  --paper:#fff8ef; --ink:#3d2827; --quiet:#7b5b51; --rule:#edd7c6;
+  --accent:#973c18; --hover:#ffe6ce; --edge:#e5b89c; --chip:#ffead6; --gold:#955205;
+  --sans:"Segoe UI Variable Text","Segoe UI",sans-serif;
+  --mono:"Maple Mono","Cascadia Mono",monospace;
+  font:13px/1.3 var(--sans); color:var(--ink); color-scheme:light;
+}
+:host([dark]){
+  --paper:#271f28; --ink:#fff1df; --quiet:#d4b7ac; --rule:#503440;
+  --accent:#ffb682; --hover:#49303a; --edge:#6d4950; --chip:#56333b; --gold:#ffd290; color-scheme:dark;
+}
+* {box-sizing:border-box}
+[hidden]{display:none!important}
+button,a,select {font:inherit;color:inherit;text-decoration:none;outline-offset:-2px}
+button,select{cursor:pointer}
+button {border:0;background:transparent;padding:0 6px;min-height:26px;border-radius:7px}
+button:hover, a:hover {background:var(--hover)}
+button:disabled {opacity:.55;cursor:wait}
+:focus-visible {outline:2px solid var(--accent)}
+#daily {display:flex;flex-direction:column;height:100%;background:var(--paper);border:1px solid var(--edge);border-radius:16px;overflow:hidden;container-type:size;box-shadow:0 3px 14px #50201309}
+#banner {flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 16px;min-height:clamp(56px,14cqh,82px);color:#542c22;background:#ffdbb6 center right/cover no-repeat}
+h1,h2,p {margin:0}
+h1 {font:700 19px/1.15 var(--mono);letter-spacing:-.8px}
+#today {font:600 11px/1.45 var(--sans);margin-top:3px;letter-spacing:.45px}
+#hide {background:#fff7e7db;border:1px solid #fff7d999;min-width:26px;font-size:18px;line-height:1}
+#hide:hover {background:#fff}
+#lists {flex:1;min-height:0;overflow:auto;scrollbar-width:thin;padding:0 10px;display:flex;flex-direction:column;overscroll-behavior:contain}
+section {min-height:max-content;flex:1;display:flex;flex-direction:column;padding:5px 0 6px}
+section+section {border-top:1px solid var(--rule)}
+.heading,footer,.line {display:flex;align-items:center;gap:6px}
+.heading {padding:0 3px 0 5px;min-height:31px}
+h2 {flex:1;font:650 14px var(--sans);letter-spacing:-.15px}
+.badge {color:var(--accent);width:19px;display:flex;justify-content:center;align-items:center;font-size:17px}
+.badge svg{display:block;width:19px;height:19px}
+.pager {display:flex;gap:5px;align-items:center;justify-content:center;font:600 11px var(--mono);color:var(--quiet)}
+.pager b {font:17px/1 var(--sans);color:var(--accent)}
+.row {min-height:45px;display:flex;justify-content:center;flex:1;flex-direction:column;gap:3px;padding:4px 7px;cursor:pointer;border-radius:9px}
+.line {justify-content:space-between}
+.name,.note {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name {font:650 13px/1.36 var(--mono);color:var(--ink);letter-spacing:-.35px}
+.note {font:12px/1.3 var(--sans);color:var(--quiet)}
+.lang {color:var(--accent);font-weight:600}
+.meta {font:500 11px/1.45 var(--mono);color:var(--gold);white-space:nowrap}
+.hf .meta {color:var(--quiet)}
+footer {flex:none;min-height:37px;border-top:1px solid var(--rule);padding:3px 8px}
+#status {flex:1;color:var(--quiet);font-size:11px;padding-left:5px}
+footer button {font:600 12px var(--sans);color:var(--accent)}
+#options {background:var(--chip);border-top:1px solid var(--rule);padding:10px 14px;overflow:auto;flex:none;max-height:44%}
+label {display:grid;grid-template-columns:1fr 1.5fr;gap:12px;align-items:center;font-size:12px;font-weight:600;margin:6px 0}
+select {max-width:100%;width:100%;padding:4px 7px;background:var(--paper);border:1px solid var(--edge);border-radius:6px}
+#info {font-size:11px;color:var(--quiet);margin-top:6px}
+#reopen {background:var(--paper);font:600 12px var(--mono);color:var(--accent);border:1px solid var(--edge);padding:5px 11px;border-radius:18px}
+#reopen:hover{background:var(--hover)}
+@container (height < 480px) {
+  #banner {min-height:50px}
+  .row {min-height:40px;gap:1px;padding:3px 6px}
+  .heading {min-height:27px}
+  section {padding:3px 0}
+  footer{min-height:33px}
+}
+@container (width < 325px) {
+  .name{font-size:12px}
+  #status{font-size:10px}
+  footer{gap:1px}
+  h1{font-size:17px}
+}
+@media (forced-colors:active) { #daily,.row,#reopen{border:1px solid ButtonText} #banner{color:CanvasText} }

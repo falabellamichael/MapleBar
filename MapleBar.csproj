@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <DefaultItemExcludes>$(DefaultItemExcludes);artifacts/**;**/node_modules/**</DefaultItemExcludes>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Maple.ico</ApplicationIcon>
+    <AssemblyName>MapleBar</AssemblyName>
+    <StartupObject>MapleBar.Program</StartupObject>
+    <Description>Maple Bar for Windows</Description>
+    <Product>Maple Bar</Product>
+  </PropertyGroup>
+  <ItemGroup><Compile Remove="checks/**/*.cs;packaging/**/*.cs" /></ItemGroup>
+  <ItemGroup>
+    <Resource Include="Fonts/*.ttf"/>
+    <EmbeddedResource Include="Assets/simplerag-icon-master.png" LogicalName="MapleBar.SimpleRagMaster.png"/>
+    <None Update="native\MapleGpu.exe" ExcludeFromSingleFile="true" TargetPath="MapleGpu.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+    <None Update="native\MapleDiscord.mjs" TargetPath="MapleDiscord.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+    <None Update="native\MapleWeb.mjs" TargetPath="MapleWeb.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

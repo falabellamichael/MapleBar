@@ -1,0 +1,240 @@
+diff --git a/bridge/server.js b/bridge/server.js
+index b36d6ce..e08509d 100644
+--- a/bridge/server.js
++++ b/bridge/server.js
+@@ -25,3 +25,3 @@ const { spawn, spawnSync } = require('node:child_process');
+ const PORT = Number(process.env.VIVALDI_AI_BRIDGE_PORT || 47832);
+-const HOST = '0.0.0.0';
++const HOST = '127.0.0.1';
+ const STORE_DIR = process.env.VIVALDI_AI_BRIDGE_HOME || path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), 'vivaldi-ai-panel');
+@@ -427,3 +427,25 @@ function flattenContent(content) {
+ }
+-async function streamCodexResponses(prompt, model, emit, signal) {
++// The private Maple pipe gets counters and identifiers only. Do not pass
++// provider events, headers, instructions or reasoning text through to chat.
++function mapleMetadata(emit, route, reply) {
++  const usage = {};
++  const counts = reply?.usage || {};
++  for (const field of ['input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens',
++    'reasoning_output_tokens', 'inputTokens', 'outputTokens', 'totalTokens',
++    'cachedReadTokens', 'cachedWriteTokens', 'thoughtTokens']) {
++    if (Number.isSafeInteger(counts[field])) usage[field] = counts[field];
++  }
++  for (const field of ['input_tokens_details', 'output_tokens_details']) {
++    for (const key of ['cached_tokens', 'reasoning_tokens', 'audio_tokens']) {
++      if (Number.isSafeInteger(counts[field]?.[key])) (usage[field] ??= {})[key] = counts[field][key];
++    }
++  }
++  const info = { type: 'metadata', route, usage };
++  for (const field of ['id', 'model', 'service_tier', 'status', 'stopReason']) {
++    if (typeof reply?.[field] === 'string') info[field] = reply[field].slice(0, 180);
++  }
++  if (typeof reply?.incomplete_details?.reason === 'string') info.stopReason = reply.incomplete_details.reason.slice(0, 80);
++  emit(info);
++}
++async function streamCodexResponses(prompt, model, emit, signal, maple = false) {
+   let blob = await codexToken();
+@@ -456,2 +478,3 @@ async function streamCodexResponses(prompt, model, emit, signal) {
+   let full = '';
++  let completed = false;
+   await parseSseBody(response.body, async data => {
+@@ -461,4 +484,16 @@ async function streamCodexResponses(prompt, model, emit, signal) {
+     if (event.type === 'response.failed') throw new Error(event.response?.error?.message || 'Codex response failed.');
++    if (maple && event.type === 'error') throw new Error('Codex stream failed.');
++    if (maple && ['response.completed', 'response.incomplete'].includes(event.type)) {
++      mapleMetadata(emit, 'Codex Responses', event.response);
++      if (event.type === 'response.incomplete') throw new Error('Codex returned an incomplete response.');
++      completed = true;
++      if (!full) {
++        full = (event.response?.output || []).filter(item => item.type === 'message' && item.role === 'assistant')
++          .flatMap(item => item.content || []).filter(part => part.type === 'output_text').map(part => part.text).join('');
++        if (full) emit({ type: 'delta', delta: full });
++      }
++    }
+     const text = responseEventText(event);
+-    if (text && !full.endsWith(text)) {
++    // A delta may legitimately repeat the previous space, digit or word.
++    if (text && (maple || !full.endsWith(text))) {
+       full += text;
+@@ -467,2 +502,3 @@ async function streamCodexResponses(prompt, model, emit, signal) {
+   });
++  if (maple && (!completed || !full)) throw new Error('Codex stream ended without a complete answer.');
+   return full;
+@@ -517,4 +553,67 @@ function parseCodexFailure(stdout, stderr, code) {
+ }
+-async function runCodexCli(exe, prompt, model, emit, signal) {
++// Maple needs message deltas, not the completed items printed by 'exec --json'.
++// A private, ephemeral stdio thread has the lifetime of this single request.
++async function streamMapleCodex(exe, prompt, model, emit, signal) {
++  const child = spawn(exe, ['app-server', '--listen', 'stdio://', '--disable', 'apps', '--disable', 'shell_tool',
++    '-c', 'mcp_servers={}', '-c', 'web_search="disabled"'], {
++    cwd: WORKSPACE_DIR, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, signal,
++    timeout: 5 * 60 * 1000,
++  });
++  const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
++  const stop = () => { lines.close(); child.kill(); };
++  child.on('error', stop);
++  child.stdin.on('error', stop);
++  const send = message => child.stdin.write(JSON.stringify(message) + '\n');
++  let threadId, usage, served, turnId;
++  let full = '';
++  const streamed = new Set();
++  try {
++    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'maple_bar', version: '1.0.0' } } });
++    for await (const line of lines) {
++      if (!line.trim()) continue;
++      const { id, method, params, result, error } = JSON.parse(line);
++      if (method && id != null) {
++        // CLI permission requests cannot approve any Maple tool action.
++        send({ id, error: { code: -32601, message: 'Client tool unavailable' } });
++        continue;
++      }
++      if (error) throw new Error('Codex CLI request failed.');
++      if (id === 1) {
++        send({ method: 'initialized', params: {} });
++        send({ id: 2, method: 'thread/start', params: { cwd: WORKSPACE_DIR, model,
++          ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
++          developerInstructions: 'Answer in text only. Do not run commands or call external tools.' } });
++      } else if (id === 2) {
++        threadId = result?.thread?.id;
++        served = result?.model;
++        if (!threadId || (served && served !== model)) throw new Error('Codex could not start the requested model.');
++        send({ id: 3, method: 'turn/start', params: { threadId, input: [{ type: 'text', text: prompt }] } });
++      } else if (id === 3) {
++        turnId = result?.turn?.id;
++      } else if (threadId && params?.threadId === threadId && (!turnId || !params.turnId || params.turnId === turnId)) {
++        if (method === 'item/agentMessage/delta' && typeof params.delta === 'string' && params.delta) {
++          streamed.add(params.itemId);
++          full += params.delta;
++          emit({ type: 'delta', delta: params.delta });
++        } else if (method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.text && !streamed.has(params.item.id)) {
++          streamed.add(params.item.id);
++          full += params.item.text;
++          emit({ type: 'delta', delta: params.item.text });
++        } else if (method === 'thread/tokenUsage/updated') {
++          const last = params.tokenUsage?.last;
++          if (last) usage = { input_tokens: last.inputTokens, output_tokens: last.outputTokens, total_tokens: last.totalTokens,
++            cached_input_tokens: last.cachedInputTokens, reasoning_output_tokens: last.reasoningOutputTokens };
++        } else if (method === 'turn/completed' && (!turnId || params.turn?.id === turnId)) {
++          if (params.turn?.status !== 'completed' || !full) throw new Error('Codex CLI did not finish the reply.');
++          mapleMetadata(emit, 'Codex CLI', { model: served, usage, status: params.turn.status });
++          return full;
++        }
++      }
++    }
++    throw new Error('Codex CLI stream ended unexpectedly.');
++  } finally { stop(); }
++}
++async function runCodexCli(exe, prompt, model, emit, signal, maple = false) {
+   emit({ type: 'status', message: 'Codex CLI is thinking locally…' });
++  if (maple) return streamMapleCodex(exe, prompt, model, emit, signal);
+   const args = ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '-s', 'read-only', '--model', model || 'gpt-6.1-sol', prompt];
+@@ -530,3 +629,3 @@ function acpText(content) {
+ }
+-async function streamDevinAcp(exe, prompt, model, emit, signal) {
++async function streamDevinAcp(exe, prompt, model, emit, signal, reviewInMaple = false) {
+   emit({ type: 'status', message: 'Devin ACP session is starting…' });
+@@ -576,2 +675,10 @@ async function streamDevinAcp(exe, prompt, model, emit, signal) {
+     if (message.method && message.id !== undefined) {
++      if (reviewInMaple) {
++        // Maple presents its own action previews. Never approve CLI actions on its behalf.
++        const reply = message.method === 'session/request_permission'
++          ? { result: { outcome: { outcome: 'cancelled' } } }
++          : { error: { code: -32601, message: 'Client tool unavailable' } };
++        writeRpc({ jsonrpc: '2.0', id: message.id, ...reply });
++        return;
++      }
+       const selected = message.params?.options?.[0]?.optionId || message.params?.options?.[0]?.id || 'allow';
+@@ -588,2 +695,11 @@ async function streamDevinAcp(exe, prompt, model, emit, signal) {
+     const update = message.params?.update || message.params;
++    if (reviewInMaple && update?.sessionUpdate === 'usage_update') {
++      const context = {};
++      for (const key of ['used', 'size']) if (Number.isSafeInteger(update[key])) context[key] = update[key];
++      if (Number.isFinite(update.cost?.amount) && /^[A-Z]{3}$/.test(update.cost?.currency)) {
++        context.cost = update.cost.amount;
++        context.currency = update.cost.currency;
++      }
++      emit({ type: 'metadata', route: 'Devin ACP', context });
++    }
+     if (update?.sessionUpdate === 'agent_message_chunk') {
+@@ -610,2 +726,5 @@ async function streamDevinAcp(exe, prompt, model, emit, signal) {
+     const remainder = acpText(result.content || result.message || '');
++    if (reviewInMaple) mapleMetadata(emit, 'Devin ACP', {
++      model: session.models?.currentModelId, usage: result.usage, stopReason: result.stopReason,
++    });
+     if (!full && remainder) {
+@@ -657,2 +776,4 @@ function makeEmitter(res) {
+ async function handleChat(req, res, body) {
++  const abortController = new AbortController();
++  res.once('close', () => { if (!res.writableEnded) abortController.abort(); });
+   res.writeHead(200, {
+@@ -679,3 +800,3 @@ async function handleChat(req, res, body) {
+       try {
+-        await streamCodexResponses(prompt, model, countingEmit, abortController.signal);
++        await streamCodexResponses(prompt, model, countingEmit, abortController.signal, req === null && body.client === 'maple');
+         emit({ type: 'done' });
+@@ -688,8 +809,8 @@ async function handleChat(req, res, body) {
+     }
+-    if (exe) {
++    if (exe && !abortController.signal.aborted) {
+       try {
+-        if (provider === 'codex') await runCodexCli(exe, prompt, model, countingEmit, abortController.signal);
+-        else await streamDevinAcp(exe, prompt, model, countingEmit, abortController.signal).catch(error => {
++        if (provider === 'codex') await runCodexCli(exe, prompt, model, countingEmit, abortController.signal, req === null && body.client === 'maple');
++        else await streamDevinAcp(exe, prompt, model, countingEmit, abortController.signal, body.client === 'maple').catch(error => {
+           errors.push(`Devin ACP: ${error.message}`);
+-          if (delivered) throw error;
++          if (delivered || body.client === 'maple' || abortController.signal.aborted) throw error;
+           return runDevinFallback(exe, prompt, model, countingEmit, abortController.signal);
+@@ -1411,3 +1532,19 @@ const server = http.createServer((req, res) => {
+ });
+-server.listen(PORT, HOST, () => {
++// Desktop client mode uses a single stdin/stdout exchange and never opens a listener.
++async function mapleChat() {
++  let raw = '';
++  process.stdin.setEncoding('utf8');
++  for await (const part of process.stdin) {
++    raw += part;
++    if (raw.length > 512000) throw new Error('Chat request too large');
++  }
++  const body = JSON.parse(raw);
++  const res = new (require('node:stream').PassThrough)();
++  res.writeHead = () => res;
++  res.pipe(process.stdout);
++  await handleChat(null, res, { ...body, client: 'maple' });
++}
++if (process.argv.includes('--maple-chat')) {
++  mapleChat().catch(() => { process.exitCode = 1; });
++} else server.listen(PORT, HOST, () => {
+   console.log(`Vivaldi AI Panel bridge listening at http://${HOST}:${PORT}`);
+diff --git a/maple-connect.html b/maple-connect.html
+new file mode 100644
+index 0000000..4e2776c
+--- /dev/null
++++ b/maple-connect.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++<meta charset="utf-8">
++<title>Connect Maple Bar</title>
++<style>
++  body { color:#38222a; background:#fff8ee; font:16px "Maple Mono", monospace; margin:12vh auto; max-width:36em; padding:2em }
++  @media(prefers-color-scheme:dark){body{color:#fff1de;background:#2b202b}}
++</style>
++<h1>Maple Bar</h1>
++<p>Connecting the Vivaldi panel. This tab closes when the extension wakes.</p>
++<script src="maple-connect.js"></script>
++</html>
+diff --git a/maple-connect.js b/maple-connect.js
+new file mode 100644
+index 0000000..eaabe7f
+--- /dev/null
++++ b/maple-connect.js
+@@ -0,0 +1,7 @@
++'use strict';
++// Notify only this extension. Its existing message listener wakes the navigation
++// worker. No URL, tab contents or credentials go to the desktop or the network.
++chrome.runtime.sendMessage({ type: 'maple-connect' }, () => {
++  void chrome.runtime.lastError;
++  window.close();
++});

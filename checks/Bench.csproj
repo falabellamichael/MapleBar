@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <StartupObject>MapleBar.PerfEntry</StartupObject>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <BarSource Condition="'$(BarSource)'==''">..</BarSource>
+    <DefineConstants Condition="Exists('$(BarSource)/Vivaldi.cs')">$(DefineConstants);VIVALDI</DefineConstants>
+    <DefineConstants Condition="Exists('$(BarSource)/MapleDesk.cs')">$(DefineConstants);MAPLE_DESK</DefineConstants>
+    <DefineConstants Condition="Exists('$(BarSource)/DiscordLink.cs')">$(DefineConstants);MAPLE_DISCORD</DefineConstants>
+    <ApplicationManifest>../app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Bench.cs"/>
+    <Compile Include="Profile.cs" Condition="Exists('$(BarSource)/Vivaldi.cs')"/>
+    <Compile Include="DeskProbe.cs" Condition="Exists('$(BarSource)/MapleDesk.cs')"/>
+    <Compile Include="YoloProbe.cs" Condition="Exists('$(BarSource)/MapleDesk.cs')"/>
+    <Compile Include="NemotronProbe.cs" Condition="Exists('$(BarSource)/MapleDesk.cs')"/>
+    <Compile Include="NemotronChecks.cs" Condition="Exists('$(BarSource)/NemotronSession.cs')"/>
+    <Compile Include="ControlProbe.cs" Condition="Exists('$(BarSource)/MapleDesk.cs')"/>
+    <Compile Include="DiscordProbe.cs" Condition="Exists('$(BarSource)/DiscordLink.cs')"/>
+    <Compile Include="$(BarSource)/*.cs"/>
+    <EmbeddedResource Include="$(BarSource)/Assets/simplerag-icon-master.png" LogicalName="MapleBar.SimpleRagMaster.png"
+                      Condition="Exists('$(BarSource)/Assets/simplerag-icon-master.png')"/>
+    <Resource Include="$(BarSource)/Fonts/*.ttf" Link="Fonts/%(Filename)%(Extension)" />
+    <None Include="$(BarSource)/native/MapleGpu.exe" Condition="Exists('$(BarSource)/native/MapleGpu.exe')" Link="MapleGpu.exe" CopyToOutputDirectory="PreserveNewest"/>
+    <None Include="$(BarSource)/native/Maple*.mjs" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>
