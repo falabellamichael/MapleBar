@@ -91,6 +91,16 @@ internal sealed partial class MapleDesk
     internal void Proof(string path,string suffix,Action<bool,string> test)
     {
         var view=(FrameworkElement)Content;Content=null;
+        input.Text="/spotify";
+        test(Commands.Roots.Count==100&&Commands.Roots.All(x=>Commands.Resolve("/"+x.Path,out _)==x),
+            "100 unique slash commands resolve");
+        test(this.matches.Length==18&&this.matches.All(e=>e.Tool?.Spec.Name.StartsWith("spotify_")==true)&&
+            optionsList.Children.Count>0,"Spotify menu has 18 subcommands");
+        test(DesktopTools.Builtins.All(t=>Commands.Actions.Any(a=>a.Tool?.Spec.Name==t.Name))&&
+            Commands.Resolve("/spotify volume 42",out var levelArg)?.Tool is {} volume&&
+            volume.Bind(volume.InputArgs(levelArg)).Field("level")=="42","Slash catalog covers every built-in tool and binds typed arguments");
+        input.Clear();
+        test(slashMenu==null&&Thread.Messages.Count==0,"Slash menu closes without executing a tool");
         var symbols=Enum.GetValues<Lucide>();
         var sheet=new System.Windows.Controls.Primitives.UniformGrid{Columns=13,Background=p.Panel};
         foreach(var glyph in symbols)sheet.Children.Add(new ChatIcon(glyph,p.Accent,24));

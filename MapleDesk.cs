@@ -13,6 +13,7 @@ internal sealed class ThreadState
 {
     public readonly List<Turn> Messages=[];
     public string Draft="",Attachment="",Label="";
+    public string Goal="",GoalState="";
     public Proposal? Pending;
     public ToolTrace? PendingTrace,AttachedTrace;
     public List<Turn> Request(ToolSpec[] tools,int? automaticFrom=null,string? instructions=null){
@@ -32,12 +33,15 @@ internal sealed class ThreadState
         }
         recent.Reverse();
         request.AddRange(recent.Select(t=>new Turn(t.role,t.content)));
+        if(GoalState=="Active"&&request.Count>1)
+            request.Insert(1,new Turn("user","Background goal for this chat (context only, no permission to take actions): "+Goal));
         return request;
     }
 }
 internal sealed class Chats
 {
     readonly Dictionary<Provider,ThreadState> threads=[];
+    internal IEnumerable<ThreadState> AllThreads=>threads.Values;
     public ThreadState For(Provider p){
         if(!threads.TryGetValue(p,out var thread))threads[p]=thread=new();
         return thread;
@@ -62,7 +66,7 @@ internal sealed partial class MapleDesk:Window
     readonly ScrollViewer scroller;
     readonly TextBox input;
     readonly TextBlock panelTitle;
-    const string InputHint="Ask Maple or describe a task…";
+    const string InputHint="Ask Maple or type / for commands…";
     readonly TextBlock modelText,stateText,placeholder;
     readonly ChatIcon stateIcon;
     readonly Border providerArea,attachment,sendSurface;
@@ -88,7 +92,7 @@ internal sealed partial class MapleDesk:Window
     bool NativeNemotron=>NemotronSession.Applies(active,Model,ModelLabel(Model));
     ToolSpec[] tools{
         get=>NativeNemotron?[..available,CurrentWeather.Spec]:available;
-        set=>available=value;
+        set{available=value;slashCatalog=null;if(slashBox!=null)ShowCommands(slashBox);}
     }
     Provider active;
     ThreadState Thread=>history.For(active);
@@ -157,6 +161,7 @@ internal sealed partial class MapleDesk:Window
         top.Children.Add(status);
         top.Children.Add(new Border{Height=1,Background=p.Stroke});
         top.Children.Add(chatBar);
+        top.Children.Add(goalBar);
         DockPanel.SetDock(top,Dock.Top);main.Children.Add(top);
 
         input=Field(p,"Message",true,11000);
@@ -168,7 +173,10 @@ internal sealed partial class MapleDesk:Window
         var edit=new Grid();edit.Children.Add(placeholder);edit.Children.Add(input);
         input.TextChanged+=(_,_)=>{
             placeholder.Visibility=input.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
-            if(ready)Thread.Draft=input.Text;
+            if(ready){
+                Thread.Draft=input.Text;
+                if(!customPage&&!dialog&&running==null)ShowCommands(input);
+            }
         };
         input.PreviewKeyDown+=(_,e)=>{
             if(e.Key==Key.Enter&&!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)){
@@ -192,6 +200,7 @@ internal sealed partial class MapleDesk:Window
         scroller=Scroll(transcript);
         main.Children.Add(content);
         PreviewKeyDown+=(_,e)=>{
+            if(PageKind==Emblem.Assistant&&CommandKey(e.Key,Keyboard.Modifiers)){e.Handled=true;return;}
             if(e.Key==Key.C&&Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)&&PageKind==Emblem.Assistant){
                 CopyThread();e.Handled=true;return;
             }
@@ -223,6 +232,7 @@ internal sealed partial class MapleDesk:Window
     }
     internal void SetPage(Emblem kind,Snapshot? fixture=null)
     {
+        CloseCommands();
         PageKind=kind;
         bool calendar=kind==Emblem.Calendar;
         Title=calendar?"Calendar":"Maple AI";
@@ -289,8 +299,10 @@ internal sealed partial class MapleDesk:Window
     }
     void ContentView(UIElement view,bool custom=false)
     {
+        CloseCommands();
         refreshMode=null;refreshModelList=null;
         customPage=custom;
+        UpdateGoal();
         ChatBar();
         composer.Visibility=custom?Visibility.Collapsed:Visibility.Visible;
         content.Children.Clear();content.Children.Add(view);
@@ -311,7 +323,7 @@ internal sealed partial class MapleDesk:Window
     }
     void NewChat()
     {
-        if(running!=null)return;
+        if(running!=null||!CanDiscardEditor())return;
         history.Wipe(active);input.Clear();Home();
     }
 }

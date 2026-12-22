@@ -14,6 +14,7 @@ Check CPU and GPU activity, jump into your calendar, or ask an assistant about t
 <p align="center">
   <a href="https://github.com/falabellamichael/MapleBar/releases/latest"><strong>Download Maple Bar for Windows x64</strong></a> ·
   <a href="#install-maple-bar">Install</a> ·
+  <a href="docs/Commands.md">Slash commands</a> ·
   <a href="#windows-taskbar-and-windhawk">Windhawk</a> ·
   <a href="#rustyfiles-one-bar">RustyFiles</a> ·
   <a href="#connect-your-apps">Connections</a> ·
@@ -242,6 +243,15 @@ For a reserved top strip and pinned left panel under RustyFiles, first record th
 
 Save work, sign out of Windows and sign back in. Restarting Maple alone cannot change the environment inherited by a running shell. Enable **Left taskbar**, open the sparkle and pin the panel. Maximize a window, wait a few seconds, then resize and unpin. The window should follow the reserved edge and regain the panel width. If another shell reclaims the area, Maple yields.
 
+## Use the editor and slash commands
+
+Type `/` in Maple AI or press **Ctrl+/** in the editor. The [command guide](docs/Commands.md) lists all 100 commands. Use the arrow keys to browse, Tab to complete a name and Esc to close the menu. Start a message with `//` to send a literal slash.
+
+- Type `/spotify` for 18 playback, queue and discovery actions. Try `/spotify search jazz` or choose a row to fill in a form. Use `/tools` for the complete catalog, including connected mail, calendar and browser actions.
+- Open `/editor`, then use `/open`, `/find`, `/replaceall old => new`, `/json`, `/undo` and `/save`. Each provider chat keeps its own document in memory. Save changes before quitting.
+- Select text and choose `/rewrite` or `/refactor`. Review the exact request, send it and choose **Apply to editor** if the result looks right. Changes are undoable and stay in memory until you save.
+- Set `/goal Finish the release notes`, then use `/continue` to prepare a message. `/goal pause`, `/goal resume` and `/goal done` control when Maple includes the goal in chat.
+
 ## Connect your apps
 
 **Start with the sparkle → gear → Connections.** Pick a provider, refresh the model list, then ask a short question. Maple keeps separate drafts and conversations in memory. **Enter** sends, **Shift + Enter** inserts a line, **Esc** stops and the plus button clears the current provider’s chat.
@@ -390,6 +400,16 @@ Pop-Location
 **Create both installer ZIPs** from the Git checkout with `.\packaging\Build.ps1 -SdkRoot $adlx`. The script builds the native helper, publishes the app, compiles setup, verifies the payload without installing it and places the archives with `SHA256SUMS.txt` under `artifacts`. The Windows taskbar helper is compiled separately from the shipped C# source to keep elevation optional.
 
 ### Test tool routing
+
+Run the slash checks from the repository root after building `checks\Bench.csproj` in Release mode. The first command uses fixtures and temporary files. The second reads the live bridge catalog and substitutes a test executor for every action.
+
+```powershell
+$bench = '.\checks\bin\Release\net10.0-windows\Bench.exe'
+& $bench --slash "$env:TEMP\Maple-offline"
+& $bench --slash-catalog "$env:TEMP\Maple-connected" --dark
+```
+
+The optional `--slash-live` switch takes the same output folder argument. It reads PC status, reads Spotify devices, playback and queue, searches for jazz, and sends a one-word editing sample through REACH. It requires configured connectors and may count toward usage.
 
 Build the checks with `dotnet build .\checks\Bench.csproj -c Release`. From the repository root, run `.\checks\bin\Release\net10.0-windows\Bench.exe --nemotron` for offline checks. The suite includes a health check followed by a benchmark request, rejection of false progress reports, and confirmation that a completed action cannot trigger a retry.
 

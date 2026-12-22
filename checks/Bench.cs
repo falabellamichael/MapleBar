@@ -23,6 +23,11 @@ internal static class PerfEntry
         _=new Application();
         var strip=new Strip(new Options{CherryBlossom=args.Contains("--sakura"),Dusk=args.Contains("--dark"),TokyoNight=args.Contains("--tokyo")},true);
         args=args.Where(arg=>arg is not ("--sakura" or "--dark" or "--tokyo")).ToArray();
+#if MAPLE_SLASH
+        if(args is ["--slash" or "--slash-catalog" or "--slash-live",_]){
+            strip.ProbeCommands(args[0],args[1]);return;
+        }
+#endif
 #if VIVALDI
         if(args is ["--profile"]){strip.CheckProfile();return;}
 #if MAPLE_DESK

@@ -12,10 +12,12 @@
     <DefineConstants Condition="Exists('$(BarSource)/Vivaldi.cs')">$(DefineConstants);VIVALDI</DefineConstants>
     <DefineConstants Condition="Exists('$(BarSource)/MapleDesk.cs')">$(DefineConstants);MAPLE_DESK</DefineConstants>
     <DefineConstants Condition="Exists('$(BarSource)/DiscordLink.cs')">$(DefineConstants);MAPLE_DISCORD</DefineConstants>
+    <DefineConstants Condition="Exists('$(BarSource)/SlashCatalog.cs')">$(DefineConstants);MAPLE_SLASH</DefineConstants>
     <ApplicationManifest>../app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Bench.cs"/>
+    <Compile Include="SlashChecks.cs;SlashEditorChecks.cs" Condition="Exists('$(BarSource)/SlashCatalog.cs')"/>
     <Compile Include="Profile.cs" Condition="Exists('$(BarSource)/Vivaldi.cs')"/>
     <Compile Include="DeskProbe.cs" Condition="Exists('$(BarSource)/MapleDesk.cs')"/>
     <Compile Include="YoloProbe.cs" Condition="Exists('$(BarSource)/MapleDesk.cs')"/>

@@ -9,6 +9,7 @@ namespace MapleBar;
 internal sealed partial class MapleDesk
 {
     Func<CancellationToken,Task<ToolSpec[]>> loadTools=DesktopTools.Catalog;
+    Func<Provider,CancellationToken,Task<Catalog>> loadModels=(key,token)=>MapleLink.Models(key,token);
     async void RefreshTools()
     {
         if(preview)return;
@@ -35,7 +36,7 @@ internal sealed partial class MapleDesk
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         Catalog catalog;
-        try{catalog=await MapleLink.Models(key,timeout.Token);}
+        try{catalog=await loadModels(key,timeout.Token);}
         catch(Exception e){catalog=new([],MapleLink.Problem(e));}
         if(life.IsCancellationRequested||request!=loading||key!=active)return;
         ApplyCatalog(catalog);

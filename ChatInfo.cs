@@ -12,6 +12,7 @@ internal sealed record Turn(string role,string content)
     [JsonIgnore] public DateTimeOffset At {get;init;}=DateTimeOffset.Now;
     [JsonIgnore] public ReplyInfo? Reply {get;init;}
     [JsonIgnore] public ToolTrace? Tool {get;init;}
+    [JsonIgnore] public Func<MapleDesk,string,bool>? ApplyEdit {get;init;}
     [JsonIgnore] public bool Include {get;set;}=true;
     [JsonIgnore] public bool LocalOnly {get;init;}
 }

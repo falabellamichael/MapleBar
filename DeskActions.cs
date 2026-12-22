@@ -21,7 +21,7 @@ internal sealed partial class MapleDesk
         Thread.AttachedTrace=null;Thread.Attachment=Thread.Label="";
     }
     ToolTrace Record(ThreadState thread,Proposal proposal,string origin){
-        var trace=new ToolTrace(proposal,tools.FirstOrDefault(t=>t.Name==proposal.Name),origin);
+        var trace=new ToolTrace(proposal,FindCommandSpec(proposal.Name),origin);
         thread.Messages.Add(new Turn("tool",""){Tool=trace,At=trace.Proposed,Include=false});
         return trace;
     }
@@ -34,13 +34,26 @@ internal sealed partial class MapleDesk
         if(prefs.YoloMode){ShortcutTask(proposal);return;}
         Propose(Thread,proposal,"You");Home();
     }
-    async Task RunDirect(Proposal proposal){
+    Func<Proposal,CancellationToken,Task<Proposal>>? resolvePost=null;
+    async Task RunDirect(Proposal proposal,string origin="You",bool confirm=false){
         if(running!=null||dialog||Thread.Pending!=null||preview)return;
-        if(!prefs.YoloMode){Propose(Thread,proposal,"You");Home();State("Review");return;}
+        if(proposal.DiscordPost){
+            using var lookup=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
+            running=lookup;SetBusy(true);
+            try{
+                proposal=await (resolvePost??bar.Discord.ResolvePost)(proposal,lookup.Token);
+                lookup.Token.ThrowIfCancellationRequested();
+                confirm=true;
+            }catch(Exception ex){
+                if(!life.IsCancellationRequested){Home();Error(MapleLink.Problem(ex));}
+                return;
+            }finally{running=null;SetBusy(false);}
+        }
+        if(!prefs.YoloMode||confirm){Propose(Thread,proposal,origin);Home();State("Review");return;}
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
         running=stop;SetBusy(true);
         try{
-            var trace=await Execute(proposal,true,stop.Token);
+            var trace=await Execute(proposal,true,stop.Token,origin);
             if(trace?.Result==null||stop.IsCancellationRequested)return;
             trace.PreviewState="Local only";
             Thread.Messages.Add(new Turn("local",DirectCommand.Describe(proposal,trace.Result)){Include=false,LocalOnly=true});
@@ -57,12 +70,12 @@ internal sealed partial class MapleDesk
     }
     void Review(Proposal proposal)
     {
-        var spec=tools.FirstOrDefault(t=>t.Name==proposal.Name);
+        var spec=FindCommandSpec(proposal.Name);
         var trace=Thread.PendingTrace;
         var action=Line(WithIcon(new ChatIcon(Lucide.ShieldCheck,p.Accent),Text("Review action",p.Accent,12,true)),
             Text($"{trace?.Origin}   ·   {trace?.Proposed:HH:mm:ss}",p.Soft,11));
         bool post=proposal.DiscordPost;
-        bool unresolved=post&&proposal.Destination=="";
+        bool unresolved=post&&string.IsNullOrEmpty(proposal.Destination);
         var title=post?(unresolved?"Discord channel unavailable":proposal.Destination??"Discord · "+proposal.Field("channel")):
             proposal.Name.Replace('_',' ');
         var name=Copy(title,p.Text,15,true);
@@ -113,11 +126,11 @@ internal sealed partial class MapleDesk
         try{await Execute(proposal,false,stop.Token);}
         finally{running=null;SetBusy(false);}
     }
-    async Task<ToolTrace?> Execute(Proposal proposal,bool automatic,CancellationToken token)
+    async Task<ToolTrace?> Execute(Proposal proposal,bool automatic,CancellationToken token,string origin="You")
     {
         if(token.IsCancellationRequested||automatic&&!prefs.YoloMode)return null;
-        if(!tools.Any(t=>t.Name==proposal.Name)){Error("Refresh the bridge in Connections to use this action.");return null;}
-        var trace=Thread.PendingTrace??Record(Thread,proposal,"You");
+        if(FindCommandSpec(proposal.Name)==null){Error("Refresh the bridge in Connections to use this action.");return null;}
+        var trace=Thread.PendingTrace??Record(Thread,proposal,origin);
         Thread.Pending=null;Thread.PendingTrace=null;trace.Begin(automatic);Home();
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
         stop.CancelAfter(TimeSpan.FromMinutes(2));dialog=true;

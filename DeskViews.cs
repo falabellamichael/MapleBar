@@ -151,6 +151,7 @@ internal sealed partial class MapleDesk
     void Tools()
     {
         IEnumerable<(string name,string hint,Action action)> Quick(){
+            yield return ("Slash commands","Browse the editor and every tool · Ctrl+/",OpenSlashPalette);
             yield return ("Hardware tuning","Radeon, VRAM, cooling and system RAM",()=>Hardware());
             yield return ("Discord · replies","Manage REACH Studio replies",Connections);
             foreach(var (title,command) in new[]{

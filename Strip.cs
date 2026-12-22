@@ -64,7 +64,10 @@ internal sealed partial class Strip : Window
             tick.Tick+=(_,_)=>{SetClock();SampleOnce();};
             PreviewKeyDown+=Keys;
             MouseRightButtonUp+=(_,e)=>{e.Handled=true;ShowMenu("Maple",buttons[0]);};
-            Closing+=(_,_)=>{closing=true;Discord.Stop();tick.Stop();CloseMenu();assistant?.Close();side?.Close();edge?.Dispose();};
+            Closing+=(_,e)=>{
+                if(!MapleDesk.CanQuitEditor(chats.AllThreads)){e.Cancel=true;return;}
+                closing=true;Discord.Stop();tick.Stop();CloseMenu();assistant?.Close();side?.Close();edge?.Dispose();
+            };
             Closed+=(_,_)=>{if(!sampling)sensors.Dispose();Program.Note("Exited and released desktop edges.");};
         }
     }
