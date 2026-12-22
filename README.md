@@ -77,6 +77,7 @@ The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and c
 
 - Right-click the top strip or open the leaf → **Theme**. **Dark mode** swaps the two members of a family. Tokyo Night stands alone. The artwork switch hides the scenery while retaining the palette and icons.
 - **Left taskbar** shows or hides the rail. Pin the AI panel or calendar, drag the right edge to resize, press **Esc** to cancel a drag, or double-click the edge to return to 426 logical pixels. The two panels share the saved width.
+- If maximized windows overlap Maple, right-click the top bar and choose **Refit Maple**. It realigns the bars and open panel without restarting Maple or changing your saved width. You can also use **Maple AI settings → Refit Maple** to see how much screen space remains for apps.
 - **Win + Alt + J** focuses the bar when the shortcut is free. Use the arrow keys to move, **Enter** to activate and **Esc** to close a menu. Click a performance meter for 60 seconds of samples.
 - The pencil creates a local note. Save with **Ctrl + Enter**. The clock opens the agenda. A new Google event requires the optional calendar integration below.
 - The Apps menu finds installed Start shortcuts for OpenCode, Hermes, VS Code and Vivaldi. The palette and WinGet buttons use [PowerToys Command Palette](https://learn.microsoft.com/en-us/windows/powertoys/command-palette/overview). If the two bars overlap, disable only the Command Palette **Dock** in PowerToys. Keep Command Palette enabled for the launchers.

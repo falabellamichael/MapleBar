@@ -110,6 +110,15 @@ internal sealed class ShellEdge : IDisposable
         HasHotkey=focus!=null&&RegisterHotKey(hwnd,KeyId,0x4009,0x4A); // previous dock's Win+Alt+J
     }
     AppbarData Data()=>new(){Size=Marshal.SizeOf<AppbarData>(),Window=hwnd,Message=callback,Edge=leftWidth>0?0u:1u};
+    internal void Refit()
+    {
+        if(disposed)return;
+        // Windows can lose the reservation without moving the bar itself.
+        // Only an explicit refit should bypass the normal SETPOS deduplication.
+        reserved=null;
+        Register();
+        Place();
+    }
     public void ReservePanel(int width)
     {
         if(disposed||leftWidth==0||width==pinnedWidth)return;

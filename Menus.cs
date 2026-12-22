@@ -60,6 +60,7 @@ internal sealed partial class Strip
             MenuButton(body,"Theme",paint.Name+"  ›",()=>OpenFromMaple("Themes"));
             if(!paint.Tokyo)Change(body,"Dark mode",options.Dusk,()=>options.Dusk=!options.Dusk);
             Change(body,"Left taskbar",options.Sidebar,()=>options.Sidebar=!options.Sidebar);
+            MenuButton(body,"Refit Maple","↻",Refit);
             if(options.Sidebar)MenuButton(body,"Maple AI settings",options.YoloMode?"YOLO on  ›":"YOLO off  ›",()=>{
                 OpenSide(Emblem.Assistant,true);
                 assistant?.Connections();

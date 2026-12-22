@@ -362,6 +362,8 @@ internal sealed partial class Strip
         Test(System.Text.Json.JsonSerializer.Deserialize<Options>("""{"Dusk":true}""") is { Dusk:true, CherryBlossom:false },
             "existing Maple Dusk preferences keep their theme");
         options.Sidebar=false;Rebuild(2560);
+        PressMenu("Maple","Refit Maple");
+        Test(!options.Sidebar&&side==null&&assistant==null,"refit keeps a hidden sidebar closed");
         Test(start.Children.OfType<Button>().Count()==6&&!buttons.Any(b=>AutomationProperties.GetName(b)=="Maple AI"),"sidebar disabled");
         DeskTests.Storage(path,Test);
         sensors.Dispose();

@@ -268,6 +268,14 @@ internal sealed partial class Strip : Window
         };
         side.Show();
     }
+    internal void Refit()
+    {
+        if(closing)return;
+        // The sidebar measures from the work area below the top bar.
+        edge?.Refit();
+        side?.Refit();
+        FitPanel();
+    }
     void FitPanel()
     {
         if(side==null||assistant==null||side.ActualHeight<1)return;

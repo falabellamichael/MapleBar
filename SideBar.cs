@@ -18,6 +18,7 @@ internal sealed class SideBar : Window
     LauncherArt.Badge date=null!;
     ShellEdge? edge;
     internal ShellEdge.Box? Bounds=>edge?.Bounds;
+    internal void Refit()=>edge?.Refit();
     internal void Reserve(int panelWidth)=>edge?.ReservePanel(panelWidth);
     internal void RefreshDay()=>date.Refresh();
     internal void FocusFirst(){Activate();buttons[0].Focus();}

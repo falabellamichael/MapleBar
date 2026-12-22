@@ -274,6 +274,10 @@ internal sealed partial class MapleDesk
         Hardware(1,sample);Export("VRAM",1110);
         Hardware(2,"Ryzen 9 5900X\n64 GB across 2 modules\nDIMM A 32 GB DDR4 3600 MT/s\nDIMM B 32 GB DDR4 3600 MT/s");Export("System-RAM",1120);Click("Back");
         Click("Maple AI settings");Export("Connections",1160);
+        var beforeRefit=(prefs.Pinned,prefs.SidePanelWidth,Thread,Thread.Draft,content.Children[0]);
+        Click("Refit Maple");
+        test(beforeRefit==(prefs.Pinned,prefs.SidePanelWidth,Thread,Thread.Draft,content.Children[0]),
+            "refit preserves panel settings, draft and open settings page");
         test(!prefs.YoloMode&&yoloBadge.Visibility==Visibility.Collapsed,"YOLO opt-in default");
         Click("Enable YOLO mode");Export("YOLO",1200);
         var restored=System.Text.Json.JsonSerializer.Deserialize<Options>(System.Text.Json.JsonSerializer.Serialize(prefs));

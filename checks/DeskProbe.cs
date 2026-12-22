@@ -175,6 +175,14 @@ internal sealed partial class Strip
                 assistant!.ProbeDrag(512);
                 await Check("unpinned resize",512);
                 Toggle();await Check("pinned AI",512);
+                assistant.Left+=30;
+                assistant.Top+=20;
+                assistant.Height-=40;
+                assistant.Connections();
+                assistant.UpdateLayout();
+                DeskProbe.Click((FrameworkElement)assistant.Content,"Refit Maple");
+                await Check("refit displaced pinned panel",512);
+                DeskProbe.Click((FrameworkElement)assistant.Content,"Back");
                 assistant.ProbeDrag(660,hold:true);
                 await Check("during pinned resize",660);
                 assistant.ProbeEnd(true);

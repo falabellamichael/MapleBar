@@ -79,6 +79,15 @@ internal sealed partial class MapleDesk
     {
         if(running!=null)return;
         var page=PageView("Maple AI settings");
+        var fitNote=Copy("Realign the bars and panel with your screen.",p.Soft,13);
+        var refit=Tap(p,"Refit Maple",()=>{
+            bar.Refit();
+            var work=ShellEdge.Primary().Work;
+            fitNote.Text=$"Space for apps\n{work.Width} × {work.Height} px";
+        },icon:Lucide.RefreshCw);
+        var fitCard=Frame(p,Line(fitNote,refit),10);
+        fitCard.Margin=new Thickness(0,0,0,10);
+        page.Children.Add(fitCard);
         var mode=new Border{Margin=new Thickness(0,0,0,10)};
         page.Children.Add(mode);
         void ModeCard(bool saved=true){
