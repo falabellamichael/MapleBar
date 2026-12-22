@@ -243,7 +243,7 @@ internal sealed partial class MapleDesk
                     compare.Contains("Other limits may differ")&&compare.Contains("avg"),"legacy peaks never acquire invented telemetry");
                 executeTool=(_,_,proposal,token)=>proposal.Name=="pc_gpu"&&proposal.Field("action")=="benchmark"
                     ?GpuBenchmark.Run(token,Fake,folderTest.FullName):throw new PanelError("Unexpected tool.");
-                var text=await Direct("GPU benchmark","pc_gpu");
+                var text=await Direct("run a pc benchmark","pc_gpu");
                 VerifyControl(calls==1&&text.Contains(saved.Score)&&GpuBenchmark.Latest(folderTest.FullName)?.Score==saved.Score,
                     "Send runs the fixed Vulkan command once with replayed data");
                 var captured=GpuBenchmark.Latest(folderTest.FullName)!;

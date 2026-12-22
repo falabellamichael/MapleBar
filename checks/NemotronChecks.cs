@@ -39,6 +39,50 @@ internal static class NemotronChecks
                 !NemotronSession.Applies(Provider.REACH,"qwen4-35b","Qwen4")&&
                 !NemotronSession.Applies(Provider.Codex,NemotronSession.ModelId,label),"Nemotron route only");
             ToolSpec[] tools=[..DesktopTools.Builtins,CurrentWeather.Spec];
+            const string bench="run a pc benchmark";
+            const string progress="Benchmark running... Vulkan FP32 + memory score coming up.";
+            var missed=new NemotronSession(tools,bench,true);
+            Payload(missed,[new("system",missed.Instructions),new("user","run a pc health check"),
+                new("assistant","CPU 20%."),new("user",bench)]);
+            await Read(missed.Call,Frame(new {content=progress},"stop")+Done);
+            await Reject(()=>Task.FromResult(missed.Reply(progress)),"benchmark claimed without a call after a PC check");
+            Check(missed.CanRepair&&missed.CheckBeforeDisplay,"clean miss can be corrected before display");
+            missed.Repair();
+            var corrected=Payload(missed,[new("system",missed.Instructions),new("user",bench)]);
+            Check(corrected["tool_choice"]?["function"]?["name"]?.ToString()=="pc_gpu"&&missed.ReviewRecovery,
+                "single match correction constrains the function and requires review for unverified writes");
+            await Read(missed.Call,Frame(new {content="Complete."},"stop")+Done);
+            await Reject(()=>Task.FromResult(missed.Reply("Complete.")),"second claim stops");
+            Check(!missed.CanRepair,"one correction maximum");
+            foreach(string frame in new[]{Frame(new{content=progress},"stop"),Frame(new{content=progress},"length")+Done,
+                Frame(new{refusal=progress},"stop")+Done}){
+                var refused=new NemotronSession(tools,bench,true);
+                Payload(refused,[new("user",bench)]);
+                await Read(refused.Call,frame);
+                await Reject(()=>Task.FromResult(refused.Reply(progress)),"do not accept ambiguous final text");
+                Check(!refused.CanRepair,"no correction on refusal, truncation or absent DONE");
+            }
+            Check(DirectCommand.Parse(bench)?.Field("action")=="benchmark","PC benchmark mapped to the GPU test");
+            foreach(var s in new[]{"Do not run a PC benchmark","How can I run a PC benchmark?","\"run a pc benchmark\"",
+                "show the last pc benchmark","run a cpu benchmark","run a full system benchmark","run a pc benchmark and restart",
+                "example\nrun a pc benchmark"})
+                Check(DirectCommand.Parse(s)==null,"no direct workload for "+s.Replace('\n',' '));
+            ToolSpec[] later=[new("atlas_list_widgets","","List widgets",true){ReadOnly=true},
+                new("nova_list_widgets","","List widgets",true){ReadOnly=true},new("atlas_delete_widget","id","Delete a widget")];
+            var future=new ToolTurn("List my Atlas widgets",later);
+            Check(future.Focus=="atlas_list_widgets"&&future.ListRead==future.Focus,"new catalog entry without an alias");
+            Check(new ToolTurn("List my widgets",later).Focus==null&&new ToolTurn("list my Atlas widgets and open one",later).Focus==null,
+                "ambiguous and compound requests keep their catalogs");
+            Check(new ToolTurn("List my Atlas widgets",[later[0] with{ReadOnly=false}]).ListRead==null&&
+                new ToolTurn("List my Atlas widgets",[later[0] with{Fields="filter"}]).ListRead==null,"no implied list with parameters or without read-only metadata");
+            foreach(string response in new[]{"Done.","Your operation is underway.","I've sent that.","The result is 801.",
+                "Here are the tabs. I don't have access to the rest.","Starting the job now. Anything else?",new string('x',1000)})
+                Check(future.MissingCall(response,false),"no evidence for action reply of length "+response.Length);
+            Check(!future.MissingCall("Which account should I check?",false)&&!future.MissingCall("I cannot access that account.",false),
+                "clarification and unavailable tools do not need a call");
+            foreach(string example in new[]{"Explain what a benchmark is","What is a GPU?","Write a note about my calendar",
+                "How do I check my inbox?","Do not check my notes","Say 'run a PC benchmark'","A story\nrun a PC benchmark"})
+                Check(!new ToolTurn(example,tools).NeedsCall,"allow text for "+example.Replace('\n',' '));
             var promises=new NemotronSession(tools,"check and review my emails",true);
             await Reject(()=>Task.FromResult(Payload(promises,[new("system",promises.Instructions),new("user","run a pc health check"),
                 new("assistant","CPU 37%."),new("user","check and review my emails")])),"no inbox summary request without a read");
@@ -70,7 +114,8 @@ internal static class NemotronChecks
             Check(task["tools"]?.AsArray().Count==tools.Length&&task["tool_choice"]?.ToString()=="auto"&&task["reasoning_effort"]==null,"greeting followed by task retains tools");
             const string fake="~~~maple_tool\n{\"name\":\"pc_status\",\"arguments\":{}}\n~~~";
             await Read(chat.Call,Frame(new{content=fake},"stop")+Done);
-            Check(chat.Reply(fake).Action==null,"plain text never runs");
+            await Reject(()=>Task.FromResult(chat.Reply(fake)),"plain text never runs");
+            Check(!chat.CanRepair,"malformed text tool blocks cannot trigger a retry");
             var clarification=new NemotronSession(tools,"?",true);
             Check(clarification.Instructions.Contains("clarification")&&clarification.Offered(null)==0,"a lone question mark asks for clarification");
             var question=Payload(clarification,[new("assistant","A snapshot"),new("user","?")]);
@@ -206,7 +251,7 @@ internal static class NemotronChecks
         }
         foreach(var reply in new[]{"Could you tell me which mailbox?","I found two messages.","Let me check. You have 3 unread messages.",
             "Here is how to check your inbox.","The appointment is Friday."})
-            Check(!NemotronSession.PromiseOnly(reply),"retain a substantive answer or clarification");
+            Check(!ToolTurn.PromiseOnly(reply),"retain a substantive answer or clarification");
     }
     static async Task Weather(){
         var now=DateTimeOffset.FromUnixTimeSeconds(1800000000);

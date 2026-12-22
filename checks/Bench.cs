@@ -28,6 +28,9 @@ internal static class PerfEntry
 #if MAPLE_DESK
         if(args is ["--nemotron-live"]){strip.ProbeNemotron();return;}
         if(args is ["--nemotron-inbox"]){strip.ProbeNemotron(true);return;}
+        if(args is ["--tool-catalog"] or ["--tool-live"] or ["--tool-live",_]){
+            strip.ProbeNemotron(mode:args[0],comparison:args.ElementAtOrDefault(1));return;
+        }
 #if MAPLE_DISCORD
         if(args is ["--discord-check"] or ["--discord-read"]){
             Environment.ExitCode=DiscordProbe.Run(args[0]=="--discord-read").GetAwaiter().GetResult();return;

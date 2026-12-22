@@ -27,7 +27,7 @@ internal static partial class GpuBenchmark
         public string Score=>FormattableString.Invariant($"{Compute:0.00} TFLOPS   ·   {Bandwidth:0.0} GB/s");
         public string Duration=>FormattableString.Invariant($"{Seconds:0.00} s");
         public string Report=>$"RX 6750 XT  ·  Vulkan  ·  {When.ToLocalTime():MMM d, h:mm:ss tt}\n"+
-            $"FP32 and VRAM read  ·  {Duration}\n{Score}\n"+
+            $"GPU benchmark only  ·  FP32 and VRAM read  ·  {Duration}\n{Score}\n"+
             Details(this)+"\n"+
             "Short performance check only. Stability under prolonged load is untested.";
     }

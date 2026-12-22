@@ -310,6 +310,8 @@ These integrations expect external components. The release includes Maple’s ad
 
 ### PC tools, review and privacy
 
+**Check the tool card.** Maple shows the requested tool and its status. For a recognized action, a chat message alone cannot mark the tool as completed. If Nemotron stops at a plan before calling a tool, Maple can request a corrected proposal once. When Maple narrows that retry to a tool that could make changes, it asks you to check the arguments, even in YOLO mode. If the tool already ran, open **Tool details** to see its result before repeating the request.
+
 **Keep manual review on while setting up.** Check the proposed action, destination and data. File, Page and Paste can put private material into your draft. Sending it shares it with the chosen provider. Requests may use your subscription or incur charges. Save any conversation you want before quitting.
 
 The optional **YOLO** setting automatically approves tool requests and returns results to the model. This can run PowerShell as your Windows user, read clipboard data, send messages or modify files and calendar entries. Leave it off around untrusted content. Stop cancels ongoing work but cannot reverse an action already completed. The standard installer starts no bot, benchmark or hardware tuning operation on a fresh profile.
@@ -317,6 +319,8 @@ The optional **YOLO** setting automatically approves tool requests and returns r
 The Radeon helper uses the installed driver. Open **PC tools → Hardware tuning** for status. **Check** validates an input. Applying or resetting tuning changes driver settings. RAM targets are for manual review in the appropriate hardware utility. No tuning is required to use Maple.
 
 For the optional GPU benchmark, review [Install-Benchmark.ps1](Install-Benchmark.ps1) and run `.\Install-Benchmark.ps1` in PowerShell 7. It downloads the pinned [clpeak 3.1.1](https://github.com/krrishnarraj/clpeak/releases/tag/3.1.1) x64 package and checks the executable and license hashes. Run the workload separately under **Hardware tuning → Radeon → Run benchmark**. **Last GPU benchmark** reads saved results without starting another run. Reports under `%LOCALAPPDATA%\MapleBar\Benchmarks` can include local paths and hardware details.
+
+In Maple AI, **run a PC benchmark** requests the same short Vulkan test on a supported Radeon RX 6750 XT. It measures GPU compute and video memory bandwidth only. The score stays local. With YOLO enabled, the command starts the test immediately.
 
 ## Troubleshooting
 
@@ -384,6 +388,12 @@ Pop-Location
 ```
 
 **Create both installer ZIPs** from the Git checkout with `.\packaging\Build.ps1 -SdkRoot $adlx`. The script builds the native helper, publishes the app, compiles setup, verifies the payload without installing it and places the archives with `SHA256SUMS.txt` under `artifacts`. The Windows taskbar helper is compiled separately from the shipped C# source to keep elevation optional.
+
+### Test tool routing
+
+Build the checks with `dotnet build .\checks\Bench.csproj -c Release`. From the repository root, run `.\checks\bin\Release\net10.0-windows\Bench.exe --nemotron` for offline checks. The suite includes a health check followed by a benchmark request, rejection of false progress reports, and confirmation that a completed action cannot trigger a retry.
+
+With the expanded local bridge running, use `--tool-catalog` to test the registered tools with simulated model replies and actions. The optional `--tool-live` test uses a signed-in REACH account and synthetic action results. To compare a second model, pass its catalog ID after `--tool-live`. These live requests may count toward usage.
 
 ## Credits
 

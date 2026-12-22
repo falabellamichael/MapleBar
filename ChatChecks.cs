@@ -27,6 +27,21 @@ internal static class ChatChecks
     internal static void Run(Action<bool,string> test)
     {
         // Exercise the deployed assembly without touching a mailbox or a model.
+        const string benchmark="run a pc benchmark";
+        var workload=DirectCommand.Parse(benchmark);
+        test(workload?.Name=="pc_gpu"&&workload.Field("action")=="benchmark"&&workload.Args.Count==1&&
+            DirectCommand.Parse("do not run a PC benchmark")==null,"PC benchmark selects only the fixed GPU workload");
+        var command=new ToolTurn(benchmark,DesktopTools.Builtins);
+        test(command.Focus=="pc_gpu"&&command.MissingCall("Benchmark running... Vulkan FP32 + memory score coming up.",false)&&
+            !command.MissingCall("GPU performance report",true),"No benchmark claim without a result");
+        test(DesktopTools.Builtins.All(t=>{
+            var turn=new ToolTurn("Invoke "+t.Name,DesktopTools.Builtins);
+            return turn.Named==t.Name&&turn.MissingCall("Done.",false)&&!turn.MissingCall("Done.",true);
+        }),"Every registered local tool needs action evidence");
+        var fixture=new ToolSpec("atlas_list_widgets","","List widgets"){ReadOnly=true};
+        test(new ToolTurn("List my Atlas widgets",[fixture]).ListRead==fixture.Name&&
+            new ToolTurn("List my Atlas widgets",[fixture with{ReadOnly=false}]).ListRead==null,
+            "Read-only catalog metadata required for an exact listing");
         const string ask="check and review my emails";
         const string listing="""
             {"folder":"INBOX","total":2,"unseen":1,"messages":[

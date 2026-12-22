@@ -35,7 +35,7 @@ internal sealed class Transcript
         Messages=entries.Length-Tools;
         var calls=entries.Select(t=>t.Reply).OfType<ReplyInfo>().ToList();
         Requests=calls.Count;
-        Failed=calls.Count(r=>r.Outcome!="Complete");
+        Failed=calls.Count(r=>r.Outcome is "Failed" or "Stopped");
         var used=calls.Where(r=>r.Characters>0||r.Total!=null||r.Output!=null||r.Input!=null).ToList();
         Unmetered=Requests-used.Count;
         Reported=used.Count(r=>!r.ApproximateTotal);

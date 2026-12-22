@@ -18,7 +18,7 @@ internal static class SpotifyLink
         new("spotify_now_playing","","Read the active Spotify item and playing or paused state.",true),
         new("spotify_devices","","List Spotify Connect players and active device.",true),
         new("spotify_search","query, type, limit","Search Spotify for a song, album, playlist, episode or artist. type defaults to track.",true),
-        new("spotify_queue_list","","Read the Spotify queue.",true),
+        new("spotify_queue_list","","Read the Spotify queue.",true){ReadOnly=true},
         new("spotify_playback","action, query, type, uri, device, level, position, relative, enabled, mode, rate, queue_position, destination_position",
             "Spotify action play (query or exact URI), pause, resume, next, previous, transfer, volume (level 0-100, Windows app mixer on active local PC), seek, shuffle, repeat, speed, queue_add, queue_move or queue_remove. Omit device for active player or choose pc or phone.",true)
     ];

@@ -1,4 +1,7 @@
 using System.Windows;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace MapleBar;
@@ -7,7 +10,7 @@ namespace MapleBar;
 // access to real account actions. Only Toronto weather may leave the fixture.
 internal sealed partial class Strip
 {
-    internal void ProbeNemotron(bool inbox=false){
+    internal void ProbeNemotron(bool inbox=false,string mode="",string? comparison=null){
         Opacity=0;IsHitTestVisible=false;Left=Top=-30000;Width=480;Height=1000;
         Loaded+=async (_,_)=>{
             var options=new Options{YoloMode=true,Models={[Provider.REACH]=NemotronSession.ModelId}};
@@ -23,7 +26,9 @@ internal sealed partial class Strip
                 if(!snapshot.Contains("CPU ")||!snapshot.Contains("RAM ")||!snapshot.Contains("Disk activity ")||!snapshot.Contains('%'))
                     throw new InvalidOperationException("Incomplete live PC sample.");
                 Console.WriteLine("PASS Real PC sample captured locally");
-                await panel.LiveNemotron(view,inbox);
+                if(mode=="--tool-catalog")await panel.CatalogChecks(view);
+                else if(mode=="--tool-live")await panel.ModelChoices(view,comparison);
+                else await panel.LiveNemotron(view,inbox);
                 Environment.ExitCode=0;
             }catch(Exception error){Console.Error.WriteLine(error.Message);Environment.ExitCode=1;}
             finally{panel.Close();sensors.Dispose();Close();}
@@ -33,6 +38,180 @@ internal sealed partial class Strip
 }
 internal sealed partial class MapleDesk
 {
+    // Exercise the real chat loop but never dispatch a test proposal to a device,
+    // browser or account. The only live catalog operation is tools/list.
+    internal async Task CatalogChecks(FrameworkElement view){
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        tools=await DesktopTools.Catalog(timeout.Token);
+        var specs=tools;
+        if(!specs.Any(s=>s.Name=="vivaldi_list_tabs")||specs.DistinctBy(s=>s.Name).Count()!=specs.Length)
+            throw new Exception("Missing bridge or duplicate tools");
+        static JsonObject Sample(ToolSpec tool){
+            var schema=NemotronSession.Parameters(tool);
+            var args=new JsonObject();
+            foreach(var key in schema["required"]?.AsArray()??[]){
+                string field=key!.ToString();
+                args[field]=schema["properties"]![field]!["type"]?.ToString() switch{
+                    "integer"=>1,"boolean"=>true,"array"=>new JsonArray("fixture"),
+                    _=>field=="action"?"status":"fixture"
+                };
+            }
+            return args;
+        }
+        var actions=new List<Proposal>();
+        executeTool=(_,_,p,ct)=>{
+            ct.ThrowIfCancellationRequested();actions.Add(p);
+            return Task.FromResult("Fixture reading 812.");
+        };
+        int requests=0;
+        const string claimed="The operation is underway. Results shortly.";
+        const string answer="Fixture reading 812.";
+        var spec=specs[0];var sample=Sample(spec);
+        string mode="recover";
+        nativeChat=async (session,model,messages,result,emit,ct,stats)=>{
+            requests++;
+            var body=JsonSerializer.SerializeToNode(session.Request(model,messages,result))!;
+            var wire=body["messages"]!.AsArray();
+            if(result==null&&session.Intent.Named!=null&&
+                (body["tools"]?.AsArray().Count!=1||body["tools"]?[0]?["function"]?["name"]?.ToString()!=spec.Name))
+                throw new Exception("Unexpected first selection");
+            if(requests==2&&result==null&&(!session.Instructions.Contains("first response")||wire.Any(t=>t?["content"]?.ToString()==claimed)))
+                throw new Exception("Leaked retry text");
+            if(result!=null&&(wire.Last()?["tool_call_id"]?.ToString()!="fixture1"||wire.Last()?["content"]?.ToString()!=answer))
+                throw new Exception("Unmatched result");
+            bool call=result==null&&requests==2&&mode!="twice";
+            object delta=call?new {tool_calls=new[]{new {index=0,id="fixture1",type="function",
+                function=new {name=spec.Name,arguments=sample.ToJsonString()}}}}:
+                new {content=result!=null&&mode!="after"?answer:claimed};
+            string data="data: "+JsonSerializer.Serialize(new {choices=new[]{new {index=0,delta,finish_reason=call?"tool_calls":"stop"}}})+"\ndata: [DONE]\n";
+            await MapleLink.StreamReply(new StringReader(data),emit,ct,stats,session.Call);
+        };
+        chat=(_,_,_,emit,ct,stats)=>{
+            ct.ThrowIfCancellationRequested();
+            var response=mode=="plain"?claimed:++requests==1?
+                "Already finished.\n~~~maple_tool\n"+JsonSerializer.Serialize(new {name=spec.Name,arguments=sample})+"\n~~~":answer;
+            stats.Text(response);emit(response);return Task.CompletedTask;
+        };
+        void Verify(bool ok,string label){
+            if(!ok)throw new Exception("FAIL "+label+" "+Thread.Messages.LastOrDefault()?.Reply?.Problem);
+            Console.WriteLine("PASS "+label);
+        }
+        async Task Ask(string prompt){
+            NewChat();actions.Clear();requests=0;
+            input.Text=prompt;DeskProbe.Click(view,"Send");
+            await DeskProbe.Until(()=>running==null,12);
+        }
+        foreach(var tool in specs){
+            spec=tool;sample=Sample(tool);
+            var prompt="Invoke "+tool.Name+" with the specified test arguments.";
+            prefs.Models[active]=NemotronSession.ModelId;
+            mode="recover";
+            await Ask(prompt);
+            bool Valid()=>actions.Count==1&&actions[0].Name==spec.Name&&JsonNode.DeepEquals(actions[0].Args,sample)&&
+                Thread.Messages.Count(m=>m.Tool?.Status is "Completed" or "Editor opened")==1&&Thread.Pending==null&&
+                Thread.Messages.Last().content==answer&&Thread.Messages.Last().Reply?.Outcome=="Complete"&&
+                !Thread.Messages.Any(t=>t.content==claimed||t.content.Contains("Already finished"))&&
+                new Transcript(Thread.Messages).Failed==0;
+            Verify(Valid()&&requests==3&&Thread.Messages.Count(m=>m.Reply?.Outcome=="Retrying")==1,"native "+tool.Name);
+            if(tool.Name=="weather_now")continue;
+            prefs.Models[active]="qwen4-35b-sample";
+            await Ask(prompt);
+            Verify(Valid()&&requests==2,"block "+tool.Name);
+            mode="plain";
+            await Ask(prompt);
+            Verify(actions.Count==0&&Thread.Messages.Last().Reply?.Outcome=="Failed"&&input.Text==prompt&&
+                !Thread.Messages.Any(m=>m.content==claimed),"blocked false claim "+tool.Name);
+        }
+        prefs.Models[active]=NemotronSession.ModelId;
+        spec=specs.Single(t=>t.Name=="vivaldi_list_tabs");sample=Sample(spec);
+        const string question="List my browser tabs";
+        mode="twice";await Ask(question);
+        Verify(requests==2&&actions.Count==0&&Thread.Messages.Last().Reply?.Outcome=="Failed"&&input.Text==question&&
+            !Thread.Messages.Any(t=>t.content==claimed),"bounded second miss and draft restored");
+        mode="after";await Ask(question);
+        Verify(actions.Count==1&&requests==3&&Thread.Messages.Last().Reply?.Outcome=="Failed","no retry after a tool result");
+        mode="recover";prefs.YoloMode=false;
+        await Ask(question);
+        Verify(requests==2&&actions.Count==0&&Thread.Pending?.Name==spec.Name,"recovered proposal waits for manual review");
+        DeskProbe.Click(view,"Decline");
+        Verify(Thread.Pending==null&&actions.Count==0,"decline after recovery does nothing");
+        prefs.YoloMode=true;spec=specs.Single(t=>t.Name=="pc_gpu");
+        sample=new(){["action"]="benchmark"};
+        await Ask("Run a short Vulkan benchmark");
+        Verify(requests==2&&actions.Count==0&&Thread.Pending?.Name==spec.Name&&Thread.PendingTrace?.PauseReason!=null,
+            "constrained recovery requires review on a mixed read/write tool even with YOLO");
+        DeskProbe.Click(view,"Decline");prefs.YoloMode=false;
+        await Ask("run a pc benchmark");
+        Verify(requests==0&&actions.Count==0&&Thread.Pending?.Field("action")=="benchmark","manual PC benchmark waits");
+        DeskProbe.Click(view,"Decline");
+        prefs.YoloMode=true;await Ask("run a pc benchmark");
+        Verify(requests==0&&actions.Count==1&&actions[0].Name=="pc_gpu"&&actions[0].Field("action")=="benchmark"&&
+            Thread.Messages.Last().LocalOnly&&Thread.Request(tools).Count==1,"one local benchmark and no model history");
+        Console.WriteLine("Catalog size "+specs.Length);
+    }
+    internal async Task ModelChoices(FrameworkElement view,string? comparison){
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var catalog=await MapleLink.Models(Provider.REACH,timeout.Token);
+        tools=await DesktopTools.Catalog(timeout.Token);
+        var response=new System.Text.StringBuilder();
+        nativeChat=(session,model,messages,result,emit,ct,stats)=>MapleLink.NativeChat(session,model,messages,result,
+            part=>{response.Append(part);emit(part);},ct,stats);
+        chat=(key,model,messages,emit,ct,stats)=>MapleLink.Chat(key,model,messages,
+            part=>{response.Append(part);emit(part);},ct,stats);
+        var actions=new List<Proposal>();
+        executeTool=(_,_,p,ct)=>{
+            ct.ThrowIfCancellationRequested();actions.Add(p);
+            if(actions.Count!=1)throw new PanelError("Blocked extra test action");
+            return Task.FromResult(p.Name switch{
+                "pc_status"=>"CPU 37%. RAM 12 of 32 GB. GPU 14%. Disk activity 2%.",
+                "pc_gpu" when p.Field("action")=="benchmark"=>"GPU benchmark only. Vulkan FP32 11.42 TFLOPS, VRAM read 301.6 GB/s.",
+                "vivaldi_list_tabs"=>"""[{"title":"Indigo Station","id":3}]""",
+                "spotify_queue_list"=>"""{"queue":[{"name":"Amber Morning","artist":"Fixture"}]}""",
+                _=>throw new PanelError("Unexpected test action blocked")
+            });
+        };
+        int failed=0;
+        var models=new List<string>{NemotronSession.ModelId};
+        if(!string.IsNullOrWhiteSpace(comparison)&&comparison!=NemotronSession.ModelId)models.Add(comparison);
+        foreach(var id in models){
+            if(!catalog.Models.Contains(id))throw new Exception("Missing REACH model "+id);
+            prefs.Models[active]=id;
+            NewChat();
+            Console.WriteLine($"Model {id}, catalog {tools.Length}");
+            async Task Ask(string prompt,string name,string fact,bool bypassShortcut=false){
+                actions.Clear();response.Clear();int start=Thread.Messages.Count;
+                Console.WriteLine("Focus "+(new ToolTurn(prompt,tools).Focus??"full catalog"));
+                if(bypassShortcut)await Converse(new(new("user",prompt),prompt,"","",null));
+                else{
+                    if(DirectCommand.Parse(prompt)!=null)throw new Exception("Not a model decision");
+                    input.Text=prompt;DeskProbe.Click(view,"Send");await DeskProbe.Until(()=>running==null,130);
+                }
+                if(bypassShortcut&&Thread.Pending is {Name:"pc_gpu"} proposed&&proposed.Field("action")=="benchmark"&&
+                    Thread.PendingTrace?.PauseReason!=null&&actions.Count==0){
+                    var review=Thread.PendingTrace;
+                    DeskProbe.Click(view,"Run benchmark");
+                    await DeskProbe.Until(()=>running==null,20);
+                    if(actions.Count!=1||review.Status!="Completed"||review.Result?.Contains(fact)!=true||review.AutoApproved)
+                        throw new Exception("Recovered review did not execute exactly one simulated benchmark");
+                    Console.WriteLine("PASS reviewed model proposal, simulated benchmark, local score verified");
+                    DeskProbe.Click(view,"Discard");
+                    return;
+                }
+                var turns=Thread.Messages.Skip(start).ToArray();
+                var last=turns.Last();
+                bool ok=Thread.Pending==null&&actions.Count==1&&actions[0].Name==name&&last.Reply?.Outcome=="Complete"&&
+                    last.content.Contains(fact,StringComparison.OrdinalIgnoreCase)&&turns.Count(t=>t.Tool?.Status=="Completed")==1;
+                Console.WriteLine($"{(ok?"PASS":"FAIL")} {prompt} | {string.Join(',',actions.Select(p=>p.Name+" "+p.Field("action")))} | {string.Join(',',turns.Select(t=>t.Reply?.Outcome).OfType<string>())} | {last.Reply?.Problem} {last.content[..Math.Min(150,last.content.Length)]}");
+                if(!ok){Console.WriteLine("Synthetic response "+response.ToString(0,Math.Min(280,response.Length)));failed++;NewChat();}
+            }
+            await Ask("run a pc health check","pc_status","37");
+            // Bypass the deterministic shortcut to test independent LM selection.
+            await Ask("run a pc benchmark","pc_gpu","11.42",true);
+            await Ask("List my open Vivaldi browser tabs","vivaldi_list_tabs","Indigo");
+            await Ask("Check my Spotify queue","spotify_queue_list","Amber");
+        }
+        if(failed!=0)throw new Exception($"Failed {failed} model selection checks");
+    }
     internal async Task LiveNemotron(FrameworkElement view,bool inbox){
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var catalog=await MapleLink.Models(Provider.REACH,timeout.Token);

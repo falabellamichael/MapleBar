@@ -62,7 +62,8 @@ internal static class DirectCommand
             string op=(gpu.Groups[1].Value.Equals("check",StringComparison.OrdinalIgnoreCase)?"check_":"set_")+gpu.Groups[2].Value[..3].ToLowerInvariant();
             return new("pc_gpu",new(){["action"]=op,["mhz"]=int.Parse(gpu.Groups[3].Value)});
         }
-        if(Match(s,@"(?:run |start )?(?:a |the )?(?:quick |short |light )?(?:gpu |radeon |vram )benchmark|benchmark (?:my |the )?gpu").Success)
+        // Maple's fixed workload measures GPU compute and memory only.
+        if(Match(s,@"(?:run |start )?(?:a |the )?(?:quick |short |light )?(?:gpu |radeon |vram )benchmark|benchmark (?:my |the )?(?:gpu|pc|computer)|(?:run|start|do) (?:a |the )?(?:quick |short |light )?(?:pc|computer) benchmark(?: now)?").Success)
             return Op("pc_gpu","benchmark");
         if(Match(s,@"(?:compare (?:my |the )?(?:gpu|radeon) benchmarks?|(?:show |read )?(?:my |the )?(?:gpu|radeon) benchmark (?:history|comparison))").Success)
             return Op("pc_gpu","compare_benchmarks");
