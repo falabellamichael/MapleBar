@@ -199,7 +199,9 @@ internal sealed class NemotronSession
         if(prompt.Length>100||prompt.IndexOfAny(['\r','\n'])>=0)return false;
         const string greeting=@"(?:hi|hey|hello|good (?:morning|afternoon|evening|night))(?:[ ,]+(?:there|maple))?";
         const string social=@"(?:how are you(?: doing)?|what['’]s up|who are you|thanks|thank you)(?:[ ,]+maple)?";
-        return Regex.IsMatch(prompt.Trim().TrimEnd('!','?','.'),"^(?:"+greeting+"(?:[ ,.!?]+"+social+")?|"+social+")$",
+        // Normalize only for matching. Preserve the user's text in history and on the wire.
+        string normalized=Regex.Replace(prompt.Trim(),@"\s+"," ").TrimEnd('!','?','.',' ');
+        return Regex.IsMatch(normalized,"^(?:"+greeting+"(?:[ ,.!?]+"+social+")?|"+social+")$",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
     }
     // Only the user's own standalone question can require a read. Never turn

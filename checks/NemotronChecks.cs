@@ -107,6 +107,15 @@ internal static class NemotronChecks
                 var body=Payload(casual,[new("system",casual.Instructions),new("user",s)]);
                 Check(body["tools"]==null&&body["reasoning_effort"]?.ToString()=="none"&&casual.Offered(null)==0,"lightweight chat "+s);
             }
+            foreach(var s in new[]{"how are  you","how are   you","how  are you ?","Hi,  how\tare you doing?!","Thank\u00a0you","Good  morning, Maple!"}){
+                var socialTurn=new NemotronSession(tools,s,true);
+                var body=Payload(socialTurn,[new("system",socialTurn.Instructions),new("user","hey"),
+                    new("assistant","Hey! How can I help you today?"),new("user",s)]);
+                Check(socialTurn.Offered(null)==0&&body["tools"]==null&&body["tool_choice"]?.ToString()=="none"&&
+                    body["messages"]?[3]?["content"]?.ToString()==s,"spaced greeting keeps original text and skips schemas: "+s);
+            }
+            foreach(var s in new[]{"how are  you, open the calculator","how are\nyou","thank you  check my mail"})
+                Check(new NemotronSession(tools,s,true).Offered(null)>0,"mixed or multiline prompt keeps tools: "+s.Replace('\n',' '));
             Check(new NemotronSession(tools,null,true).Offered(null)==tools.Length,"attachments keep available tools");
             const string request="Hello, open the calculator";
             var chat=new NemotronSession(tools,request,true);
