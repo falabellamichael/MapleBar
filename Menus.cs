@@ -58,6 +58,10 @@ internal sealed partial class Strip
         if(name=="Maple"){
             Header(body,"Maple Bar",paint.Nature?"Nature Pack":paint.Soda?"Soda fountain":paint.Coffee?"Coffeehouse":paint.Tokyo?"Tokyo":paint.Sakura?"Cherry Blossom":paint.Night?"Dusk":"Sunset");
             MenuButton(body,"Theme",paint.Name+"  ›",()=>OpenFromMaple("Themes"));
+            if(RustyRepairVersion!=null)
+                MenuButton(body,"Repair RustyFiles themes",RustyRepairVersion+"  ›",OfferRustyRepair);
+            else if(windowsRepairAvailable)
+                MenuButton(body,"Repair Windows theme","›",OfferWindowsRepair);
             if(!paint.Tokyo)Change(body,"Dark mode",options.Dusk,()=>options.Dusk=!options.Dusk);
             Change(body,"Left taskbar",options.Sidebar,()=>options.Sidebar=!options.Sidebar);
             MenuButton(body,"Refit Maple","↻",Refit);

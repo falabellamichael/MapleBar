@@ -28,10 +28,9 @@ internal static class RustyTheme
         int ticket=Interlocked.Increment(ref revision);
         try{
             using var options=Registry.CurrentUser.OpenSubKey(TaskbarPalette.RequestPath);
-            if(options?.GetValue("SyncRustyFiles") is not 1)return;
+            if(!RustySupport.UsesRustyFiles(options,Path.GetDirectoryName(Profile)!))return;
             var paint=new Paint(theme);
             await Task.Run(()=>{
-                if(!File.Exists(Path.Combine(Profile,"..",".portable")))return;
                 for(int attempt=0;;attempt++){
                     try{
                         if(Apply(Profile,paint,()=>ticket==Volatile.Read(ref revision),Addons))
@@ -77,7 +76,12 @@ internal static class RustyTheme
             ["dock_bar_app_theme"]="true",["dock_backdrop_always"]="true",
             ["dock_maximized_backdrop"]="\"solid\"",["dock_backdrop_hide_maximized"]="false"
         };
+        // Automatic popup material uses the process's previous light/dark mode.
+        // Solid popups paint the card colour from the selected theme instead.
         var lines=text.Split('\n');
+        if(lines.TakeWhile(line=>!line.TrimStart().StartsWith('['))
+            .Any(line=>line.Split('=',2)[0].Trim().TrimStart('\ufeff')=="menu_material"))
+            values["menu_material"]="\"solid\"";
         if(lines[0].StartsWith('\ufeff'))lines[0]=lines[0][1..];
         var seen=new HashSet<string>();
         for(int i=0;i<lines.Length;i++){
@@ -168,8 +172,13 @@ internal static class RustyTheme
             File.WriteAllText(tmp,content,Utf8);
             if(original==null)File.Move(tmp,path);
             else{
-                if(!original.AsSpan().SequenceEqual(File.ReadAllBytes(path)))throw new IOException("Settings changed during sync.");
-                File.Replace(tmp,path,null);
+                // Windows can briefly hold the destination open after a save. Check
+                // for a competing settings change again before each replacement.
+                for(int attempt=0;;attempt++){
+                    if(!original.AsSpan().SequenceEqual(File.ReadAllBytes(path)))throw new IOException("Settings changed during sync.");
+                    try{File.Replace(tmp,path,null);break;}
+                    catch(IOException e)when(attempt<3&&(e.HResult&0xffff) is 32 or 1175){Thread.Sleep(40*(attempt+1));}
+                }
             }
         }finally{File.Delete(tmp);}
     }

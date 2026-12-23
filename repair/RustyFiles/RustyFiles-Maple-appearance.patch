@@ -1,0 +1,668 @@
+diff --git a/crates/rf-app/src/addons_page.rs b/crates/rf-app/src/addons_page.rs
+index b0130ca..6067f51 100644
+--- a/crates/rf-app/src/addons_page.rs
++++ b/crates/rf-app/src/addons_page.rs
+@@ -765,7 +765,10 @@ fn remove(id: String, cx: &mut App) {
+ /// `extra`, off the interface thread.
+ fn start_program(exe: std::path::PathBuf, extra: Option<&'static str>, cx: &mut App) {
+     let s = cx.global::<crate::settings::Settings>();
++    // RustyIsland follows Windows app mode only when started in system mode.
++    let follow_apps = crate::themes::follows_maple() && exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rustyisland.exe"));
+     let theme = match s.theme {
++        _ if follow_apps => "system",
+         crate::settings::ThemePref::System => "system",
+         crate::settings::ThemePref::Light => "light",
+         crate::settings::ThemePref::Dark => "dark",
+diff --git a/crates/rf-app/src/dock/icon_contrast.rs b/crates/rf-app/src/dock/icon_contrast.rs
+new file mode 100644
+index 0000000..8aa7e4a
+--- /dev/null
++++ b/crates/rf-app/src/dock/icon_contrast.rs
+@@ -0,0 +1,143 @@
++//! Derived artwork for a light dock. The shell's originals stay available for
++//! dark mode and are never changed on disk.
++use std::sync::{Arc, OnceLock};
++
++use gpui_kit::RenderImage;
++
++use crate::settings::ThemePref;
++use super::look::Palette;
++
++/// One bar can be light while Windows itself is dark. Glass islands without
++/// an app theme use their measured tone instead.
++pub fn light(pal: Palette) -> bool {
++    let pref = super::look::follows_app_theme().then(crate::settings::theme_override);
++    light_for(pal, pref)
++}
++
++fn light_for(pal: Palette, pref: Option<ThemePref>) -> bool {
++    match pref {
++        Some(ThemePref::Light) => true,
++        Some(ThemePref::Dark | ThemePref::Black) => false,
++        Some(ThemePref::System) | None => pal.mix >= 0.5,
++    }
++}
++
++#[derive(Default)]
++pub struct Variant(OnceLock<Option<Arc<RenderImage>>>);
++
++impl Variant {
++    pub fn pick<'a>(&'a self, original: &'a Arc<RenderImage>, light: bool) -> &'a Arc<RenderImage> {
++        if !light {
++            return original;
++        }
++        self.0.get_or_init(|| {
++            let size = original.size(0);
++            let mut data = original.as_bytes(0)?.to_vec();
++            if !darken(&mut data) {
++                return None;
++            }
++            super::icons::to_image(rf_win::thumbs::Bgra { width: size.width.0.max(0) as u32, height: size.height.0.max(0) as u32, data })
++        }).as_ref().unwrap_or(original)
++    }
++
++    pub fn cached(&self) -> Option<Arc<RenderImage>> {
++        self.0.get().cloned().flatten()
++    }
++}
++
++// Straight BGRA. Alpha weighting prevents transparent canvas pixels or a
++// tiny coloured notification dot from changing the treatment of a white glyph.
++fn darken(data: &mut [u8]) -> bool {
++    fn luma(p: &[u8]) -> u32 {
++        (19 * p[0] as u32 + 183 * p[1] as u32 + 54 * p[2] as u32) >> 8
++    }
++    fn neutral(p: &[u8]) -> bool {
++        p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) <= 28
++    }
++    let (mut total, mut gray, mut brightness) = (0u64, 0u64, 0u64);
++    for p in data.chunks_exact(4) {
++        let weight = p[3] as u64;
++        total += weight;
++        if neutral(p) {
++            gray += weight;
++            brightness += weight * luma(p) as u64;
++        }
++    }
++    let reverse = gray * 4 >= total * 3 && brightness > gray * 150;
++    let mut changed = false;
++    for p in data.chunks_exact_mut(4) {
++        if p[3] == 0 {
++            continue;
++        }
++        if neutral(p) {
++            // Invert the shading together so cutouts and fine detail survive.
++            // Keep white lettering inside a coloured app logo white.
++            if reverse {
++                for c in &mut p[..3] {
++                    *c = 30 + ((255 - *c as u32) * 214 / 255) as u8;
++                }
++                changed = true;
++            }
++        } else if !reverse {
++            // Preserve hue. Deepen bright colours more than already dark ones.
++            let y = luma(p);
++            if y > 72 {
++                let target = 72 + (y - 72) * 3 / 10;
++                for c in &mut p[..3] {
++                    *c = ((*c as u32 * target + y / 2) / y) as u8;
++                }
++                changed = true;
++            }
++        }
++    }
++    changed
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn explicit_bar_theme_wins_over_backdrop_tone() {
++        assert!(light_for(Palette::of(true), Some(ThemePref::Light)));
++        assert!(!light_for(Palette::of(false), Some(ThemePref::Dark)));
++        assert!(!light_for(Palette::of(false), Some(ThemePref::Black)));
++        assert!(light_for(Palette::of(false), Some(ThemePref::System)));
++        assert!(!light_for(Palette::of(true), None));
++    }
++
++    #[test]
++    fn white_glyph_keeps_its_alpha_and_notification_dot() {
++        let mut data = [255,255,255,255, 240,240,240,128, 0,0,0,0, 255,255,255,255, 0,0,242,160];
++        assert!(darken(&mut data));
++        assert_eq!(&data[..4], &[30,30,30,255]);
++        assert!(data[4] < 50);
++        assert_eq!(data[7], 128);
++        assert_eq!(&data[8..12], &[0,0,0,0]);
++        assert_eq!(&data[16..], &[0,0,242,160]);
++    }
++
++    #[test]
++    fn bright_logos_retain_hue_white_detail_and_alpha() {
++        let mut data = [242,101,88,255, 255,255,255,255, 64,72,247,127];
++        assert!(darken(&mut data));
++        assert!(data[0] < 242 && data[0] > data[1] && data[1] > data[2]);
++        assert_eq!(&data[3..8], &[255; 5]);
++        assert!(data[10] < 247 && data[10] > data[9] && data[9] >= data[8]);
++        assert_eq!(data[11], 127);
++        assert!(!darken(&mut [42,42,42,255, 240,240,240,0]));
++    }
++
++    #[test]
++    fn dark_theme_returns_the_original_and_light_reuses_its_copy() {
++        let image = super::super::icons::to_image(rf_win::thumbs::Bgra { width: 2, height: 2, data: vec![255; 16] }).unwrap();
++        let variant = Variant::default();
++        assert!(Arc::ptr_eq(variant.pick(&image, false), &image));
++        assert!(variant.cached().is_none());
++        let light = variant.pick(&image, true);
++        assert!(!Arc::ptr_eq(light, &image));
++        assert!(Arc::ptr_eq(light, variant.pick(&image, true)));
++        assert!(Arc::ptr_eq(&image, variant.pick(&image, false)));
++        assert_eq!(image.as_bytes(0).unwrap()[0], 255);
++    }
++}
+diff --git a/crates/rf-app/src/dock/icon_levels.rs b/crates/rf-app/src/dock/icon_levels.rs
+index 8e185a2..207a120 100644
+--- a/crates/rf-app/src/dock/icon_levels.rs
++++ b/crates/rf-app/src/dock/icon_levels.rs
+@@ -24,6 +24,7 @@ pub const LIMIT: usize = 64;
+ pub struct Levels {
+     sizes: Vec<u32>,
+     images: Vec<Arc<RenderImage>>,
++    light_icons: Vec<super::icon_contrast::Variant>,
+     /// Each picture's shadow layer (`icon_shadow`), made when it is first asked for: only with the setting on.
+     shadows: Vec<OnceLock<Option<Arc<RenderImage>>>>,
+ }
+@@ -32,7 +33,8 @@ impl Levels {
+     /// The set for pictures of these sizes (ascending), or `None` when there is nothing to draw.
+     pub fn new(sizes: Vec<u32>, images: Vec<Arc<RenderImage>>) -> Option<Self> {
+         let shadows = images.iter().map(|_| OnceLock::new()).collect();
+-        (!sizes.is_empty() && sizes.len() == images.len()).then_some(Levels { sizes, images, shadows })
++        let light_icons = images.iter().map(|_| Default::default()).collect();
++        (!sizes.is_empty() && sizes.len() == images.len()).then_some(Levels { sizes, images, light_icons, shadows })
+     }
+ 
+     fn at(&self, drawn_px: f32) -> usize {
+@@ -44,6 +46,11 @@ impl Levels {
+         &self.images[self.at(drawn_px)]
+     }
+ 
++    pub fn for_dock(&self, drawn_px: f32, light: bool) -> &Arc<RenderImage> {
++        let i = self.at(drawn_px);
++        self.light_icons[i].pick(&self.images[i], light)
++    }
++
+     /// The shadow layer of the picture `pick` gives (made once).
+     pub fn shadow(&self, drawn_px: f32) -> Option<Arc<RenderImage>> {
+         let i = self.at(drawn_px);
+@@ -63,7 +70,8 @@ impl Levels {
+ 
+     fn into_images(self) -> Vec<Arc<RenderImage>> {
+         let shadows = self.shadows.into_iter().filter_map(|s| s.into_inner().flatten());
+-        self.images.into_iter().chain(shadows).collect()
++        let light = self.light_icons.iter().filter_map(|v| v.cached());
++        self.images.into_iter().chain(shadows).chain(light).collect()
+     }
+ }
+ 
+@@ -131,6 +139,18 @@ mod tests {
+         Levels::new(sizes.to_vec(), sizes.iter().map(|_| picture()).collect()).unwrap()
+     }
+ 
++    #[test]
++    fn dock_variants_follow_the_requested_size_and_retire_with_the_source() {
++        let white = || Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba([255; 4])))]));
++        let set = Levels::new(vec![24, 48], vec![white(), white()]).unwrap();
++        let small = set.for_dock(24.0, true).clone();
++        let big = set.for_dock(36.0, true).clone();
++        assert!(!Arc::ptr_eq(&small, &big));
++        assert!(Arc::ptr_eq(set.for_dock(24.0, false), set.pick(24.0)));
++        assert!(Arc::ptr_eq(set.for_dock(36.0, false), set.top()));
++        assert_eq!(set.into_images().len(), 4);
++    }
++
+     #[test]
+     fn the_picture_drawn_is_the_smallest_that_is_not_smaller_than_the_icon() {
+         let l = set(&[44, 55, 69]);
+diff --git a/crates/rf-app/src/dock/left.rs b/crates/rf-app/src/dock/left.rs
+index 9290c99..6b83810 100644
+--- a/crates/rf-app/src/dock/left.rs
++++ b/crates/rf-app/src/dock/left.rs
+@@ -793,7 +793,7 @@ impl Render for LeftIsland {
+         // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
+         // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
+         let launchers = (self.pins_n > 0)
+-            .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
++            .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor, super::icon_contrast::light(pal))))
+             .flatten()
+             .filter(|p| !p.is_empty())
+             .map(|pins| {
+diff --git a/crates/rf-app/src/dock/middle.rs b/crates/rf-app/src/dock/middle.rs
+index c522599..d2853ad 100644
+--- a/crates/rf-app/src/dock/middle.rs
++++ b/crates/rf-app/src/dock/middle.rs
+@@ -1206,8 +1206,8 @@ impl MiddleIsland {
+     }
+ 
+     /// The left island's launchers: each app with its picture at `px` (device px), when it has come.
+-    pub(super) fn left_pins(&self, px: f32) -> Vec<(rf_win::dock::DockApp, Option<std::sync::Arc<RenderImage>>)> {
+-        self.left_pins.iter().map(|(a, key, _)| (a.clone(), self.levels.get(key).map(|l| l.pick(px).clone()).or_else(|| self.icons.get(key)))).collect()
++    pub(super) fn left_pins(&self, px: f32, light: bool) -> Vec<(rf_win::dock::DockApp, Option<std::sync::Arc<RenderImage>>)> {
++        self.left_pins.iter().map(|(a, key, _)| (a.clone(), self.levels.get(key).map(|l| l.for_dock(px, light).clone()).or_else(|| self.icons.get(key)))).collect()
+     }
+ 
+     /// Win+1 .. Win+9 (issue 91): the `n`-th app of the island (pinned or running; the places and the separator do not count), as a
+@@ -1832,6 +1832,7 @@ impl Render for MiddleIsland {
+         let mut held_cell: Option<AnyElement> = None;
+         let drop_fill = pal.hover_fill().hsla();
+         let shadow_o = super::icon_shadow::opacity(pal, cx);
++        let light_icons = super::icon_contrast::light(pal);
+         for (ix, item) in self.items.iter().enumerate() {
+             let Draw { x, w, held, dx, grow, up, opacity, mark, failed } = draws[ix];
+             // (an app's or a place's picture on whole device pixels: `plan::whole_pixels`)
+@@ -1859,7 +1860,8 @@ impl Render for MiddleIsland {
+                     let show_title = running && w >= plan::TASK_TITLE_MIN_W;
+                     let icon_side = if show_title { plan::TASK_ICON } else { plan::TASK_PIN_ICON };
+                     let drawn_px = icon_side * scale;
+-                    let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.pick(drawn_px).clone()).or_else(|| self.icons.get(key)));
++                    let light = light_icons && matches!(item, DockItem::App(_));
++                    let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.for_dock(drawn_px, light).clone()).or_else(|| self.icons.get(key)));
+                     let picture: AnyElement = match shown {
+                         Some(img) => gpui_kit::img(img).size_full().into_any_element(),
+                         None => div()
+@@ -2010,7 +2012,8 @@ impl Render for MiddleIsland {
+                     // The picture kept at the size nearest above the one this icon is drawn at in this frame (device px: its width in
+                     // dock units times the unit), so it is reduced by a quarter at most - and not at all at rest and at the peak.
+                     let drawn_px = w * scale;
+-                    let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.pick(drawn_px).clone()).or_else(|| self.icons.get(key)));
++                    let light = light_icons && matches!(item, DockItem::App(_));
++                    let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.for_dock(drawn_px, light).clone()).or_else(|| self.icons.get(key)));
+                     // (the icon's own shadow layer, under it: only on the dock's own sets, and only while the glass is light)
+                     let under = shadow_o.zip(self.icon_srcs.get(ix).and_then(|k| k.as_ref())).and_then(|(o, (key, _))| Some((self.levels.get(key)?.shadow(drawn_px)?, o)));
+                     let picture: AnyElement = match shown {
+diff --git a/crates/rf-app/src/dock/mod.rs b/crates/rf-app/src/dock/mod.rs
+index 27ad563..8a6c925 100644
+--- a/crates/rf-app/src/dock/mod.rs
++++ b/crates/rf-app/src/dock/mod.rs
+@@ -67,6 +67,7 @@ pub(crate) mod hyperisland;
+ pub(crate) use host::{dock_edge, secondary_dock_monitors};
+ mod hover_preview;
+ mod island_menu;
++mod icon_contrast;
+ mod icon_levels;
+ mod icon_shadow;
+ mod icons;
+diff --git a/crates/rf-app/src/dock/tray_strip.rs b/crates/rf-app/src/dock/tray_strip.rs
+index 5ebb541..697c12f 100644
+--- a/crates/rf-app/src/dock/tray_strip.rs
++++ b/crates/rf-app/src/dock/tray_strip.rs
+@@ -111,6 +111,14 @@ enum OrderLoad {
+     Done,
+ }
+ 
++// A tray app can change its bitmap for alerts. Both derived layers belong to
++// that exact generation and are released with it.
++type TrayImage = (u64, Arc<RenderImage>, Option<Arc<RenderImage>>, Arc<super::icon_contrast::Variant>);
++
++fn layers((_, original, shadow, light): TrayImage) -> impl Iterator<Item = Arc<RenderImage>> {
++    [Some(original), shadow, light.cached()].into_iter().flatten()
++}
++
+ pub struct TrayState {
+     right: WeakEntity<RightIsland>,
+     snap: Option<TraySnapshot>,
+@@ -132,8 +140,7 @@ pub struct TrayState {
+     /// taller than this.
+     ovf: ts::OvfLimits,
+     /// The pictures converted for the toolkit, with the icon generation they were made from.
+-    /// (and each one's shadow layer, `icon_shadow`: made with it, retired with it)
+-    images: HashMap<IconKey, (u64, Arc<RenderImage>, Option<Arc<RenderImage>>)>,
++    images: HashMap<IconKey, TrayImage>,
+     hover: Option<Source>,
+     press: Option<PressState>,
+     drag: Option<Drag>,
+@@ -210,16 +217,19 @@ impl TrayState {
+         let mut images = HashMap::new();
+         for icon in self.icons() {
+             let Some(pic) = &icon.picture else { continue };
+-            let kept = old.get(&icon.key).filter(|(g, _, _)| *g == icon.generation).cloned();
++            let kept = old.get(&icon.key).filter(|(g, ..)| *g == icon.generation).cloned();
+             if let Some(e) = kept.or_else(|| to_image(pic).map(|img| {
+                 let shadow = super::icon_shadow::of(&img);
+-                (icon.generation, img, shadow)
++                (icon.generation, img, shadow, Default::default())
+             })) {
+                 images.insert(icon.key, e);
+             }
+         }
+         // (a picture that was replaced, or whose icon went, is retired; one that was kept is the same Arc and stays)
+-        let retired: Vec<Arc<RenderImage>> = old.into_values().flat_map(|(_, a, s)| [Some(a), s]).flatten().filter(|a| !images.values().any(|(_, b, s)| Arc::ptr_eq(a, b) || s.as_ref().is_some_and(|s| Arc::ptr_eq(a, s)))).collect();
++        let retired = old.into_iter()
++            .filter(|(key, (_, img, ..))| !images.get(key).is_some_and(|(_, kept, ..)| Arc::ptr_eq(img, kept)))
++            .flat_map(|(_, image)| layers(image))
++            .collect();
+         self.images = images;
+         // what was held or pointed at may be gone
+         if let Some(d) = self.drag
+@@ -341,7 +351,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
+ pub fn shutdown(cx: &mut App) {
+     if cx.has_global::<TrayState>() {
+         let st = cx.remove_global::<TrayState>();
+-        let pictures: Vec<Arc<RenderImage>> = st.images.into_values().flat_map(|(_, a, s)| [Some(a), s]).flatten().collect();
++        let pictures: Vec<Arc<RenderImage>> = st.images.into_values().flat_map(layers).collect();
+         retire(pictures, cx);
+     }
+ }
+@@ -618,7 +628,8 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
+ /// `shadow` is how opaque the shadow under the picture is (`icon_shadow::opacity`), `None` for none.
+ fn picture_of(st: &TrayState, i: usize, size: f32, scale: f32, pal: Palette, shadow: Option<f32>) -> AnyElement {
+     let Some(icon) = st.icons().get(i) else { return div().size(px(size)).into_any_element() };
+-    if let Some((_, img, under)) = st.images.get(&icon.key) {
++    if let Some((_, img, under, variant)) = st.images.get(&icon.key) {
++        let img = variant.pick(img, super::icon_contrast::light(pal));
+         // (at its own pixels when they are close to the place: sharp, not scaled to a blur; `ts::picture_size`)
+         let own = img.size(0).width.0.max(0) as u32;
+         let side = px(ts::picture_size(size, own, scale));
+@@ -1439,6 +1450,24 @@ mod tests {
+         assert_eq!(st.lay.overflow, vec![4, 5]);
+     }
+ 
++    #[test]
++    fn tray_alert_replaces_the_cached_light_picture_even_when_hidden() {
++        let mut st = state(0.0);
++        let _ = st.set_snapshot(Some(tray_source::test_snapshot(0)), Some(2560.0));
++        assert!(st.lay.overflow.contains(&0));
++        let (_, original, _, variant) = &st.images[&101];
++        let shown = variant.pick(original, true).clone();
++        assert!(!Arc::ptr_eq(&shown, original));
++        assert!(st.set_snapshot(Some(tray_source::test_snapshot(0)), Some(2560.0)).is_empty());
++        assert!(Arc::ptr_eq(&shown, &st.images[&101].3.cached().unwrap()));
++        let retired = st.set_snapshot(Some(tray_source::test_snapshot(1)), Some(2560.0));
++        assert!(retired.iter().any(|image| Arc::ptr_eq(image, &shown)));
++        let (_, original, _, variant) = &st.images[&101];
++        assert!(variant.cached().is_none());
++        assert!(!Arc::ptr_eq(&shown, variant.pick(original, true)));
++        assert!(Arc::ptr_eq(original, variant.pick(original, false)));
++    }
++
+     #[test]
+     fn a_picture_is_made_again_only_when_its_generation_moves() {
+         let mut st = loaded(2560.0);
+diff --git a/crates/rf-app/src/lib.rs b/crates/rf-app/src/lib.rs
+index a099f61..745746f 100644
+--- a/crates/rf-app/src/lib.rs
++++ b/crates/rf-app/src/lib.rs
+@@ -1697,6 +1697,7 @@ pub fn main() {
+         // (an update may have written the shortcuts again: the chosen icon goes back on them)
+         if !dock {
+             app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
++            settings::follow_maple(cx);
+         }
+         rf_core::sort::set_turkish_collation(rf_win::encoding::user_locale_is_turkish());
+         // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
+diff --git a/crates/rf-app/src/settings.rs b/crates/rf-app/src/settings.rs
+index 5266090..d56a20b 100644
+--- a/crates/rf-app/src/settings.rs
++++ b/crates/rf-app/src/settings.rs
+@@ -102,26 +102,7 @@ impl SettingsExt for Settings {
+             PlainDrag::Copy => 2,
+         });
+         rf_win::embedded_thumb::set_enabled(self.own_thumbnails);
+-        let wanted_dark = match self.theme {
+-            ThemePref::System => None,
+-            ThemePref::Light => Some(false),
+-            ThemePref::Dark | ThemePref::Black => Some(true),
+-        };
+-        // (Windows' own menus shown by this process: the classic context menu, issue 211)
+-        rf_win::menu_theme::set_wanted(wanted_dark);
+-        // every GPUI window's frame and material from its first frame: a light app on a dark Windows opened its menus black and kept
+-        // them dark-tinted
+-        gpui_platform_windows::set_frame_dark(wanted_dark);
+-        THEME.store(
+-            match self.theme {
+-                ThemePref::System => 0,
+-                ThemePref::Light => 1,
+-                ThemePref::Dark => 2,
+-                ThemePref::Black => 3,
+-            },
+-            Ordering::Relaxed,
+-        );
+-        set_effective_dark(compute_effective_dark());
++        apply_window_mode(self.theme);
+         ICON_THEME.store(match self.icon_theme {
+             IconThemePref::Freedesktop => 2,
+             IconThemePref::Windows | IconThemePref::Legacy => 0,
+@@ -180,6 +161,134 @@ pub fn start_renderer_mode(dock: bool) -> gpui_platform_windows::hybrid::Rendere
+     renderer_mode(pref, dock)
+ }
+ 
++fn apply_window_mode(mode: ThemePref) {
++    let mode = crate::themes::maple_mode().unwrap_or(mode);
++    let wanted_dark = match mode {
++        ThemePref::System => None,
++        ThemePref::Light => Some(false),
++        ThemePref::Dark | ThemePref::Black => Some(true),
++    };
++    // (Windows' own menus shown by this process: the classic context menu, issue 211)
++    rf_win::menu_theme::set_wanted(wanted_dark);
++    // every GPUI window's frame and material from its first frame: a light app on a dark Windows opened its menus black and kept
++    // them dark-tinted
++    gpui_platform_windows::set_frame_dark(wanted_dark);
++    THEME.store(
++        match mode {
++            ThemePref::System => 0,
++            ThemePref::Light => 1,
++            ThemePref::Dark => 2,
++            ThemePref::Black => 3,
++        },
++        Ordering::Relaxed,
++    );
++    set_effective_dark(compute_effective_dark());
++}
++
++// Maple writes the portable profile atomically. Follow only its appearance fields, leaving
++// the open windows, unsaved preferences and the rest of the merge baseline alone.
++#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
++struct MapleLook {
++    theme: ThemePref,
++    theme_folder: String,
++    accent_color: String,
++    menu_material: MenuMaterial,
++}
++
++impl MapleLook {
++    fn current(s: &Settings) -> Self {
++        Self { theme: s.theme, theme_folder: s.theme_folder.clone(), accent_color: s.accent_color.clone(), menu_material: s.menu_material }
++    }
++
++    fn adopt(self, s: &mut Settings, base: &mut Option<toml::Table>) {
++        if let Some(table) = base && let Ok(keys) = toml::Table::try_from(&self) {
++            table.extend(keys);
++        }
++        s.theme = self.theme;
++        s.theme_folder = self.theme_folder;
++        s.accent_color = self.accent_color;
++        s.menu_material = self.menu_material;
++    }
++}
++
++pub(crate) fn follow_maple(cx: &mut App) {
++    let Some(file) = path() else { return };
++    cx.spawn(async move |cx| {
++        let mut seen = None;
++        loop {
++            cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
++            let before = cx.update(|cx| MapleLook::current(cx.global::<Settings>()));
++            let (file, old) = (file.clone(), before.clone());
++            let (stamp, change) = cx.background_spawn(async move {
++                let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
++                if stamp.is_none() || stamp == seen {
++                    return (stamp, None);
++                }
++                let Ok(text) = rf_core::read_config(&file) else { return (None, None) };
++                let Ok(next) = toml::from_str::<MapleLook>(text.trim_start_matches('\u{feff}')) else { return (stamp, None) };
++                if next == old {
++                    return (stamp, None);
++                }
++                let theme = crate::themes::read_choice(&next.theme_folder).filter(|t| t.maple);
++                (stamp, theme.map(|t| (next, t)))
++            }).await;
++            seen = stamp;
++            let Some((next, theme)) = change else { continue };
++            cx.update(|cx| {
++                // A local choice made while reading takes precedence.
++                if MapleLook::current(cx.global::<Settings>()) != before {
++                    seen = None;
++                    return;
++                }
++                log::info!(target: "rustyfiles::start", "MapleLiveTheme-v2 refreshing windows for {}", next.theme_folder);
++                rf_win::accent::set_override(rf_win::accent::parse_hex(&next.accent_color));
++                crate::themes::install(Some(theme));
++                apply_window_mode(next.theme);
++                cx.update_global::<Settings, _>(|s, _| next.adopt(s, &mut BASELINE.lock()));
++                apply_component_theme(cx);
++                crate::icon_theme::clear_caches();
++                crate::image_cache::clear_for_pack_change(cx);
++                crate::icon_theme::refresh_packs();
++                prewarm_icon_pack(cx);
++                crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
++                cx.refresh_windows();
++            });
++        }
++    }).detach();
++}
++
++#[cfg(test)]
++mod maple_follow_tests {
++    use super::{MapleLook, MenuMaterial, Settings, ThemePref};
++
++    #[test]
++    fn appearance_merge_does_not_rewind_another_setting() {
++        let mut s = Settings::default();
++        s.theme = ThemePref::Dark;
++        s.theme_folder = "Tokyo Night".into();
++        s.menu_material = MenuMaterial::Automatic;
++        let mut baseline = Some(toml::Table::try_from(&s).unwrap());
++        let saved_size = s.text_percent;
++        s.text_percent = 123;
++        let next: MapleLook = toml::from_str("theme='light'\ntheme_folder='Pepsi Light'\naccent_color='#0649AB'\nmenu_material='solid'\ntext_percent=50").unwrap();
++        next.clone().adopt(&mut s, &mut baseline);
++        assert!(MapleLook::current(&s) == next);
++        assert_eq!(s.theme, ThemePref::Light);
++        assert_eq!(s.menu_material, MenuMaterial::Solid);
++        assert_eq!(s.text_percent, 123);
++        let saved: Settings = baseline.unwrap().try_into().unwrap();
++        assert_eq!(saved.text_percent, saved_size);
++        assert!(MapleLook::current(&saved) == next);
++    }
++
++    #[test]
++    fn incomplete_or_invalid_appearance_is_ignored() {
++        assert!(toml::from_str::<MapleLook>("theme='dark'").is_err());
++        assert!(toml::from_str::<MapleLook>("theme='bad'\ntheme_folder='Tokyo Night'\naccent_color='#777777'\nmenu_material='solid'").is_err());
++        assert!(crate::themes::read_choice("../foreign").is_none());
++    }
++}
++
+ /// Windows switched between light and dark. With the system's theme the toolkit's widgets (the tooltips' card, menus, inputs) must
+ /// follow as our palette does: their colours were set once, by [`apply_component_theme`] at start, and a hover tooltip kept the
+ /// old background under the new text (issue 954).
+@@ -192,7 +301,7 @@ pub fn follow_system_appearance(cx: &mut App) {
+ /// Keeps gpui-component widgets (inputs, menus) in the same light/dark mode as our palette.
+ pub fn apply_component_theme(cx: &mut App) {
+     use gpui_kit::component::theme::{Theme, ThemeMode};
+-    match cx.global::<Settings>().theme {
++    match crate::themes::maple_mode().unwrap_or(cx.global::<Settings>().theme) {
+         ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
+         ThemePref::Dark | ThemePref::Black => Theme::change(ThemeMode::Dark, None, cx),
+         ThemePref::System => Theme::sync_system_appearance(None, cx),
+@@ -214,11 +323,14 @@ pub fn apply_component_theme(cx: &mut App) {
+     // Tooltips take the menus' grey: the toolkit's dark popover is near-black. The Black theme keeps black.
+     let black = cx.global::<Settings>().theme == ThemePref::Black;
+     Theme::update(cx, |t| {
+-        let p = match (black, t.mode.is_dark()) {
++        let mut p = match (black, t.mode.is_dark()) {
+             (true, _) => crate::theme::Palette::black(),
+             (false, true) => crate::theme::Palette::dark(),
+             (false, false) => crate::theme::Palette::light(),
+         };
++        if crate::themes::follows_maple() {
++            crate::themes::apply(&mut p);
++        }
+         t.popover = p.card_bg;
+         t.tokens.popover = p.card_bg.into();
+         t.popover_foreground = p.text;
+diff --git a/crates/rf-app/src/theme.rs b/crates/rf-app/src/theme.rs
+index d2f5a5e..922c671 100644
+--- a/crates/rf-app/src/theme.rs
++++ b/crates/rf-app/src/theme.rs
+@@ -487,6 +487,9 @@ pub fn popup_material(liquid: bool) -> WindowBackgroundAppearance {
+ /// What a popup paints behind its content: on a Windows that gives it no Acrylic, the plain colour Windows 11 itself uses for a
+ /// flyout without transparency; over the Acrylic, that colour a little see-through.
+ pub fn popup_fill(p: &Palette) -> Option<Hsla> {
++    if crate::themes::follows_maple() {
++        return Some(p.card_bg);
++    }
+     if black_popups() {
+         return Some(p.window_bg);
+     }
+diff --git a/crates/rf-app/src/themes.rs b/crates/rf-app/src/themes.rs
+index 23ea0b8..30c0848 100644
+--- a/crates/rf-app/src/themes.rs
++++ b/crates/rf-app/src/themes.rs
+@@ -35,6 +35,7 @@ const ICON_EXTS: &[&str] = &["png", "svg", "ico"];
+ #[derive(Default, Debug)]
+ pub struct Theme {
+     pub name: String,
++    pub(crate) maple: bool,
+     dark: Vec<(String, Hsla)>,
+     light: Vec<(String, Hsla)>,
+     font: Option<String>,
+@@ -74,15 +75,35 @@ pub fn set(name: &str) {
+     if now == name && !name.is_empty() {
+         return;
+     }
++    install(read_choice(name));
++}
++
++pub(crate) fn read_choice(name: &str) -> Option<Theme> {
+     // a theme is a folder IN the themes folder: one name, no way out of it or onto another drive or server (a private security report:
+     // an imported settings file named "\\host\share" and the theme was read from there)
+     let one_name = !name.is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != "..";
+-    let theme = one_name.then(|| dir().map(|d| load(&d.join(name), name))).flatten().map(Arc::new);
++    one_name.then(|| dir().map(|d| load(&d.join(name), name))).flatten()
++}
++
++pub(crate) fn install(theme: Option<Theme>) {
+     if let Ok(mut c) = CURRENT.write() {
+-        *c = theme;
++        *c = theme.map(Arc::new);
+     }
+ }
+ 
++pub(crate) fn follows_maple() -> bool {
++    current().is_some_and(|t| t.maple)
++}
++
++// Maple folders deliberately contain one fixed colour scheme in both tables.
++// A folder picked by hand can disagree with the last theme mode on disk.
++pub(crate) fn maple_mode() -> Option<crate::settings::ThemePref> {
++    let theme = current().filter(|t| t.maple)?;
++    let color = |key: &str| theme.light.iter().find(|(k, _)| k == key).map(|(_, c)| c.l);
++    let dark = color("card_bg")? < color("text")?;
++    Some(if dark { crate::settings::ThemePref::Dark } else { crate::settings::ThemePref::Light })
++}
++
+ fn current() -> Option<Arc<Theme>> {
+     CURRENT.read().ok()?.clone()
+ }
+@@ -107,7 +128,7 @@ pub fn load(folder: &Path, name: &str) -> Theme {
+     match std::fs::read(&file) {
+         Ok(bytes) => match toml_text(&bytes) {
+             Some(text) => match parse(&text) {
+-                Ok(parsed) => t = Theme { name: t.name, ..parsed },
++                Ok(parsed) => t = Theme { name: t.name, maple: text.lines().next() == Some(format!("# Maple Bar  |  {name}").as_str()), ..parsed },
+                 Err(e) => log::warn!("theme {name}: theme.toml: {e}"),
+             },
+             None => log::warn!("theme {name}: theme.toml is not UTF-8 or UTF-16 text; its colours are not used"),

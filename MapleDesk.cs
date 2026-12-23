@@ -150,6 +150,8 @@ internal sealed partial class MapleDesk:Window
         var top=new StackPanel();
         providerArea=Frame(p,new Border(),3,true,12);
         top.Children.Add(providerArea);
+        top.Children.Add(repairNotice);
+        UpdateRustyNotice();
         modelText=Text("",p.Text,12,true);
         var picker=Ui.Button(p,Line(WithIcon(new ChatIcon(Lucide.Box,p.Soft,15),modelText),
             new ChatIcon(Lucide.ChevronDown,p.Soft,15)),"Choose model",Models,true);

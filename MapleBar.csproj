@@ -19,6 +19,8 @@
   <ItemGroup>
     <Resource Include="Fonts/*.ttf"/>
     <EmbeddedResource Include="Assets/simplerag-icon-master.png" LogicalName="MapleBar.SimpleRagMaster.png"/>
+    <EmbeddedResource Include="repair/RustyFiles/Repair Maple Dock.cmd;repair/RustyFiles/Repair-MapleDock.ps1;repair/RustyFiles/RustyFiles-Maple-appearance.patch;repair/RustyFiles/RustyFiles-LICENSE.txt;repair/RustyFiles/README.txt"
+                      LogicalName="MapleBar.Repair.%(Filename)%(Extension)"/>
     <None Update="native\MapleGpu.exe" ExcludeFromSingleFile="true" TargetPath="MapleGpu.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     <None Update="native\MapleDiscord.mjs" TargetPath="MapleDiscord.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     <None Update="native\MapleWeb.mjs" TargetPath="MapleWeb.mjs" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>

@@ -124,17 +124,33 @@ internal sealed partial class Strip
         test(writes==previous+1&&!area.Reserve&&desktop.Equals(original),"RustyFiles conflicting host cannot cause resize loop");
     }
 
-    static void VerifyWindowsModes(Action<bool,string> test)
+    static void VerifyWindowsModes(string folder,Action<bool,string> test)
     {
         // Exercise the real DWORD writes without changing the user's colors.
         string path=@"Software\MapleBar-ColorCheck-"+Guid.NewGuid().ToString("N");
         using var key=Registry.CurrentUser.CreateSubKey(path,true,RegistryOptions.Volatile);
         try{
             key.SetValue("ColorPrevalence",1);
+            string root=Path.Combine(folder,"Desktop-"+Guid.NewGuid().ToString("N"));
+            key.SetValue("SyncRustyFiles",1);
+            test(!RustySupport.UsesRustyFiles(key,root)&&TaskbarSync.WindowsEnabled(key),"Windows fallback without RustyFiles");
+            Directory.CreateDirectory(Path.Combine(root,"current"));
+            File.WriteAllText(Path.Combine(root,".portable"),"");
+            test(!RustySupport.UsesRustyFiles(key,root),"Windows fallback with stale RustyFiles marker");
+            File.WriteAllText(Path.Combine(root,"current","rustyfiles.exe"),"fixture");
+            test(RustySupport.UsesRustyFiles(key,root),"RustyFiles repair for opted-in portable install");
+            key.SetValue("SyncRustyFiles",0);
+            test(!RustySupport.UsesRustyFiles(key,root),"Windows fallback when RustyFiles sync disabled");
+            key.SetValue("SyncWindowsColors",0);
+            key.SetValue("SyncWindhawk",0);
+            test(!TaskbarSync.WindowsEnabled(key)&&!TaskbarSync.NeedsWindowsRepair(key,BarTheme.PepsiLight),
+                "Windows repair honors disabled color and Windhawk sync");
+            key.SetValue("SyncWindowsColors",1);
             foreach(var theme in Enum.GetValues<BarTheme>()){
                 int light=TaskbarPalette.Values(theme.ToString())["controlStyles[14].styles[0]"]=="RequestedTheme=1"?1:0;
                 key.SetValue("SystemUsesLightTheme",1);
-                test(TaskbarSync.ApplyWindowsModes(key,theme) &&
+                test(TaskbarSync.WindowsMismatch(key,theme)&&TaskbarSync.ApplyWindowsModes(key,theme) &&
+                    !TaskbarSync.WindowsMismatch(key,theme)&&
                     key.GetValue("SystemUsesLightTheme") is 0 && key.GetValue("AppsUseLightTheme") is int apps && apps==light &&
                     key.GetValue("ColorPrevalence") is 1 && !TaskbarSync.ApplyWindowsModes(key,theme),
                     theme+" Windows dark, apps "+(light==1?"light":"dark")+", repeat unchanged");
@@ -161,6 +177,7 @@ internal sealed partial class Strip
             dock_text_color = "#FFFFFF" # user override
             dock_autohide = true
             dock_position = "bottom"
+            menu_material = "automatic" # popup material
             session_tabs = [
                 "A",
             ]
@@ -179,6 +196,7 @@ internal sealed partial class Strip
             string accent=((System.Windows.Media.SolidColorBrush)p.Accent).Color.ToString()[3..];
             string expected=original.Replace("accent_color = \"\"",$"accent_color = \"#{accent}\"")
                 .Replace("dock_backdrop_always = false","dock_backdrop_always = true")
+                .Replace("menu_material = \"automatic\"","menu_material = \"solid\"")
                 .Replace("dock_text_color = \"#FFFFFF\"","dock_text_color = \"\"")
                 .Replace("\"black\"",p.Night?"\"dark\"":"\"light\"").Replace("Sakura Dark",p.Name);
             test(changed && actual==expected && !RustyTheme.Apply(profile,p,()=>true),choice+" RustyFiles One bar and unrelated settings");
@@ -205,6 +223,31 @@ internal sealed partial class Strip
         try{RustyTheme.UpdateSettings(original.Replace("theme_folder","unknown_key"),new Paint(BarTheme.SakuraLight));}
         catch(InvalidDataException){refused=true;}
         test(refused,"unknown RustyFiles layout left alone");
+        foreach(var from in Enum.GetValues<BarTheme>()){
+            var first=new Paint(from);
+            string start=RustyTheme.UpdateSettings(original,first);
+            foreach(var to in Enum.GetValues<BarTheme>()){
+                var next=new Paint(to);
+                string end=RustyTheme.UpdateSettings(start,next);
+                test(end==RustyTheme.UpdateSettings(original,next)&&end.Contains("menu_material = \"solid\" # popup material")
+                    &&end.Contains($"theme_folder = \"{next.Name}\"")&&end.Contains(next.Night?"theme = \"dark\"":"theme = \"light\"")
+                    &&end.Contains("background_image = \"private.webp\"")&&end.Contains("theme = \"original\""),
+                    $"RustyFiles transition {from} to {to}");
+            }
+        }
+        string binary=Path.Combine(profile,"test.bin");
+        File.WriteAllText(binary,"Previous dock icon patch");
+        test(!RustySupport.HasLiveRefresh(binary),"RustyFiles update without live refresh needs repair");
+        File.WriteAllText(binary,new string('x',65533)+"MapleLiveTheme-v2 refreshing windows for ");
+        test(RustySupport.HasLiveRefresh(binary),"RustyFiles live refresh found across a read boundary");
+        string launcher=RustySupport.ExtractKit(Path.Combine(path,"Repair test"));
+        string kit=Path.GetDirectoryName(launcher)!;
+        string script=File.ReadAllText(Path.Combine(kit,"Repair-MapleDock.ps1"));
+        string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(kit,"RustyFiles-Maple-appearance.patch"))));
+        test(File.ReadAllText(launcher).Contains("Repair-MapleDock.ps1")&&script.Contains(hash)&&
+            File.Exists(Path.Combine(kit,"README.txt"))&&File.Exists(Path.Combine(kit,"RustyFiles-LICENSE.txt")),
+            "RustyFiles repair embedded and patch checksum matches");
     }
 
     internal bool VerifyControls(string path,TextWriter report)
@@ -217,7 +260,7 @@ internal sealed partial class Strip
         var display=ShellEdge.Primary();
         report.WriteLine($"Screen {display.Screen} work {display.Work} scale {ShellEdge.GetDpiForSystem()}");
         VerifyRustyArea(Test);
-        VerifyWindowsModes(Test);
+        VerifyWindowsModes(path,Test);
         VerifyRustyThemes(path,Test);
         Test(new Typeface(Paint.Mono,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal).TryGetGlyphTypeface(out var face)
              && face.FamilyNames.Values.Any(n=>n.StartsWith("Maple Mono")), "Maple Mono");

@@ -186,7 +186,7 @@ This optional panel shows public GitHub projects and Hugging Face models on the 
 
 ## RustyFiles One bar
 
-This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The reference layout is [RustyFiles 1.3.2 for Windows x64](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.2).
+This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The live theme repair is tested with [RustyFiles 1.3.3 for Windows x64](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.3).
 
 1. If you already use RustyFiles, locate your profile before proceeding. For a new portable installation, extract **rustyfiles-win-Portable.zip** so that `rustyfiles.exe`, `.portable`, `current` and `data` are directly inside `%LOCALAPPDATA%\Programs\RustyFiles` after the first run. Launch the portable app once. Do not move an existing install or add a fake marker to a nonportable install.
 2. Use **RustyFiles → Settings → Dock** to select **One bar**. Keep your chosen edge, size and auto-hide. A file manager window alone does not replace the Windows taskbar. Use [RustyFiles’ own setup and recovery instructions](https://github.com/gelenmedya/rustyfiles/tree/v1.3.2) if you choose to make it your shell. Maple does not change your shell or configure its recovery mechanism.
@@ -225,11 +225,27 @@ New-ItemProperty -Path $maple -Name SyncRustyFiles -PropertyType DWord -Value 1 
 Select-String -LiteralPath "$env:LOCALAPPDATA\Programs\RustyFiles\data\settings.toml" -Pattern '^(theme|theme_folder|accent_color|dock_bar_app_theme)\s*='
 ```
 
-**What changes** — [RustyTheme.cs](https://github.com/falabellamichael/MapleBar/blob/main/RustyTheme.cs) updates eight root fields. These are `theme`, `theme_folder`, `accent_color`, `dock_text_color`, `dock_bar_app_theme`, `dock_backdrop_always`, `dock_maximized_backdrop` and `dock_backdrop_hide_maximized`. It clears a fixed text override and uses the app palette with a solid maximized backdrop. The script leaves pinned apps, dock placement, sizing and auto-hide alone. The app can create a missing `theme.toml` on demand. The full pack adds artwork and icons.
+**What changes** — [RustyTheme.cs](https://github.com/falabellamichael/MapleBar/blob/main/RustyTheme.cs) updates `theme`, `theme_folder`, `accent_color`, `dock_text_color`, `dock_bar_app_theme`, `dock_backdrop_always`, `dock_maximized_backdrop` and `dock_backdrop_hide_maximized`. When present, `menu_material` is set to `solid` so text and menu backgrounds use the same palette. Maple leaves pinned apps, dock placement, sizing and auto-hide alone. It can create a missing `theme.toml` on demand. The full pack adds artwork and icons.
 
 Maple rechecks on launch, theme change and taskbar recreation. An unfamiliar settings layout is skipped and recorded in `session.log`. For a different RustyFiles profile location, copy the theme folders into that profile’s themes directory and select them manually. Do not enable automatic sync for an unrelated installation.
 
 **HyperTask and HyperSnip** look under `%APPDATA%\rustyfiles`. With RustyFiles sync enabled, Maple can publish a small appearance-only settings file and missing palette there. If a separate profile already owns that file, Maple skips it. Do not delete an independent profile to force sync.
+
+### Repair Windows colors without RustyFiles
+
+When RustyFiles is absent or its sync is off, open Maple’s top-left menu and choose **Repair Windows theme**. Maple reapplies enabled color settings, checks them and refits the desktop without restarting Explorer. Windows mode stays dark and app mode follows Maple when Windows color sync is enabled. Windhawk colors are checked only when the helper and the supported taskbar profile are active.
+
+Maple AI also offers the repair when it detects a mismatch. Disabled sync settings stay off. The action disappears when no Windows color integration is enabled. Use **Refit Maple** for layout alone.
+
+### Repair live themes after a RustyFiles update
+
+If the dock changes color but an open file window stays on its previous theme, choose **Repair RustyFiles themes** in Maple’s top-left menu. Maple checks about every 20 seconds while sync is enabled and shows the action only when the live refresh marker is missing. Both Maple downloads include the repair scripts and patch.
+
+1. Use this optional repair only for portable RustyFiles running **beside Windows Explorer**. If RustyFiles is your Windows shell, keep the standard theme setup above.
+2. For supported 1.3.3 installations, Maple can download an unsigned custom build from MapleBar on GitHub and verify its SHA-256. For offline use, download the [separate repair ZIP](https://github.com/falabellamichael/MapleBar/releases/download/v0.2.2/Maple-RustyFiles-1.3.3-Windows-x64.zip), compare its checksum with `SHA256SUMS.txt`, extract the whole archive and open **Repair Maple Dock.cmd**. No Rust toolchain is needed for this build.
+3. Finish file transfers. Type **YES** to back up and replace `current\rustyfiles.exe` and restart the running file manager and dock. Maple keeps running. Switch from Tokyo Night to Pepsi Light and right-click an empty area in an open folder to check the menu contrast.
+
+Automatic updates stay enabled. Newer releases may require an updated patch. For a version without a matching download, **BUILD** opts into compiling and testing that version’s source locally. Changes to the source or missing build tools can prevent repair. You can keep the stock version and reopen file windows instead. The [repair guide](https://github.com/falabellamichael/MapleBar/blob/main/repair/RustyFiles/README.txt) covers prerequisites, backup and recovery.
 
 ### Reserve space for a pinned panel
 
@@ -320,6 +336,8 @@ These integrations expect external components. The release includes Maple’s ad
 - Reopen Maple, select your model and enable **Discord replies** in Connections. The listener accepts the designated owner’s direct messages or explicit bot mentions. Try `!status`, `!new`, `!search topic` or `!fetch https://example.com/`. If the bot is already active in Studio, turn off one listener. The [adapter](https://github.com/falabellamichael/MapleBar/blob/main/native/MapleDiscord.mjs) checks the binding and the Studio setting.
 
 ### PC tools, review and privacy
+
+**Nemotron greetings.** Maple skips the tool catalog for recognized short greetings, even with repeated spaces or tabs. Your message text is preserved. Open **Details → Tools offered** to see how many tool definitions Maple included. The conversation counter tracks tool requests separately.
 
 **Check the tool card.** Maple shows the requested tool and its status. For a recognized action, a chat message alone cannot mark the tool as completed. If Nemotron stops at a plan before calling a tool, Maple can request a corrected proposal once. When Maple narrows that retry to a tool that could make changes, it asks you to check the arguments, even in YOLO mode. If the tool already ran, open **Tool details** to see its result before repeating the request.
 

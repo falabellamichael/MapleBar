@@ -53,13 +53,12 @@ internal sealed partial class Strip : Window
             Loaded+=(_,_)=>{Rebuild(ActualWidth);UpdateLayout();SampleOnce();tick.Start();TaskbarSync.Request(options.Theme);};
             Loaded+=(_,_)=>{
                 if(Program.ProofFolder!=null||!options.Pinned||side==null)return;
-                void Restore(){
-                    if(edge!.RustyFiles)RestorePinned();
-                }
-                if(edge!.Waiting)edge.Attached+=Restore;
-                else Restore();
+                // A pinned panel also owns space when RustyFiles runs beside Explorer.
+                if(edge!.Waiting)edge.Attached+=RestorePinned;
+                else RestorePinned();
             };
             Loaded+=(_,_)=>Discord.Sync();
+            Loaded+=(_,_)=>{if(Program.ProofFolder==null)MonitorRustyFiles();};
             SizeChanged+=(_,e)=>{if(IsLoaded && e.WidthChanged){CloseMenu();Rebuild(e.NewSize.Width);}};
             tick.Tick+=(_,_)=>{SetClock();SampleOnce();};
             PreviewKeyDown+=Keys;

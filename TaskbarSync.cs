@@ -28,11 +28,36 @@ internal static class TaskbarSync
         return changed;
     }
 
-    static async Task SyncWindowsModes(BarTheme theme)
+    internal static bool WindowsMismatch(RegistryKey? settings,BarTheme theme)=>
+        settings?.GetValue("SystemUsesLightTheme") is not 0 ||
+        settings.GetValue("AppsUseLightTheme") is not int light || light!=(Paint.IsNight(theme)?0:1);
+
+    static bool WindhawkEnabled(RegistryKey? options)
+    {
+        if(options?.GetValue("SyncWindhawk") is 0||!File.Exists(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"MapleBarTaskbar","MapleTaskbar.exe")))return false;
+        using var mod=Registry.LocalMachine.OpenSubKey(TaskbarPalette.ModPath);
+        using var settings=mod?.OpenSubKey("Settings");
+        return mod?.GetValue("Disabled") is 0&&settings?.GetValue("theme") as string=="Blob";
+    }
+
+    internal static bool WindowsEnabled(RegistryKey? options)=>
+        options?.GetValue("SyncWindowsColors") is not 0||WindhawkEnabled(options);
+
+    internal static bool NeedsWindowsRepair(RegistryKey? options,BarTheme theme)
+    {
+        if(options?.GetValue("SyncWindowsColors") is not 0){
+            using var settings=Registry.CurrentUser.OpenSubKey(Personalize);
+            if(WindowsMismatch(settings,theme))return true;
+        }
+        return WindhawkEnabled(options)&&!WindhawkPalette.AllMatches(theme.ToString());
+    }
+
+    static async Task SyncWindowsModes(BarTheme theme,bool refresh)
     {
         try{
             using(var settings=Registry.CurrentUser.CreateSubKey(Personalize)){
-                if(!ApplyWindowsModes(settings,theme))return;
+                if(!ApplyWindowsModes(settings,theme)&&!refresh)return;
             }
             // The timeout is per window. Keep slow apps off the strip's UI thread.
             await Task.Run(()=>SendMessageTimeout(0xffff,SettingChange,0,"ImmersiveColorSet",AbortIfHung,250,out _));
@@ -41,18 +66,22 @@ internal static class TaskbarSync
 
     // Called on the UI thread after loading or saving the active theme.
     // Coalesce rapid clicks and never block the strip waiting for Task Scheduler.
-    internal static async void Request(BarTheme theme)
+    internal static void Request(BarTheme theme)=>_=Apply(theme,false);
+    internal static Task RepairWindows(BarTheme theme)=>Apply(theme,true);
+    static async Task Apply(BarTheme theme,bool repair)
     {
         int ticket=++revision;
         try{
             await Task.Delay(350);
             if(ticket!=revision)return;
             using var options=Registry.CurrentUser.OpenSubKey(TaskbarPalette.RequestPath);
-            if(options?.GetValue("SyncWindowsColors") is not 0)_=SyncWindowsModes(theme);
-            RustyTheme.Request(theme);
-            if(options?.GetValue("SyncWindhawk") is 0)return;
-            if(!File.Exists(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"MapleBarTaskbar","MapleTaskbar.exe")))return;
+            if(options?.GetValue("SyncWindowsColors") is not 0){
+                var sync=SyncWindowsModes(theme,repair);
+                if(repair)await sync;
+            }
+            if(ticket!=revision)return;
+            if(!repair)RustyTheme.Request(theme);
+            if(!WindhawkEnabled(options))return;
             var name=theme.ToString();
             var desired=TaskbarPalette.Values(name);
             using var mod=Registry.LocalMachine.OpenSubKey(TaskbarPalette.ModPath);

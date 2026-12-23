@@ -14,6 +14,14 @@ The optional theme kit, fonts, Windhawk presets and connection instructions
 are in Guide. Run guide commands from Guide unless another folder is specified.
 The installer never replaces your shell or installs an elevated task.
 
+Without RustyFiles, choose Repair Windows theme in Maple's top-left menu
+to reapply enabled colors and refit the desktop. Explorer stays open.
+
+If a RustyFiles update stops open windows from following Maple, the optional
+Repair RustyFiles themes action appears in the Maple menu. See Guide/README.md
+for the supported version and offline instructions. This is an independent
+MapleBar modification for portable RustyFiles running beside Explorer.
+
 To remove the app, quit Maple from its menu and reopen this same installer.
 Choose Remove. Notes, preferences and optional integrations are kept.
 
