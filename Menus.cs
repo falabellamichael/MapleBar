@@ -63,7 +63,8 @@ internal sealed partial class Strip
             else if(windowsRepairAvailable)
                 MenuButton(body,"Repair Windows theme","›",OfferWindowsRepair);
             if(!paint.Tokyo)Change(body,"Dark mode",options.Dusk,()=>options.Dusk=!options.Dusk);
-            Change(body,"Left taskbar",options.Sidebar,()=>options.Sidebar=!options.Sidebar);
+            Change(body,"Sidebar",options.Sidebar,()=>options.Sidebar=!options.Sidebar);
+            if(options.Sidebar)Change(body,"Sidebar on right",options.SidebarRight,()=>options.SidebarRight=!options.SidebarRight);
             MenuButton(body,"Refit Maple","↻",Refit);
             if(options.Sidebar)MenuButton(body,"Maple AI settings",options.YoloMode?"YOLO on  ›":"YOLO off  ›",()=>{
                 OpenSide(Emblem.Assistant,true);

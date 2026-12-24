@@ -13,26 +13,28 @@ internal sealed class SideBar : Window
     internal const int ThicknessDip=ShellEdge.ThicknessDip;
     internal readonly Grid Face=new(){UseLayoutRounding=true,SnapsToDevicePixels=true,ClipToBounds=true};
     readonly Action<Emblem> launch;
+    readonly ShellEdge.Side side;
     readonly List<Button> buttons=[];
     readonly Dictionary<Emblem,Border> marks=[];
     LauncherArt.Badge date=null!;
     ShellEdge? edge;
+    internal bool Right=>side==ShellEdge.Side.Right;
     internal ShellEdge.Box? Bounds=>edge?.Bounds;
     internal void Refit()=>edge?.Refit();
     internal void Reserve(int panelWidth)=>edge?.ReservePanel(panelWidth);
     internal void RefreshDay()=>date.Refresh();
     internal void FocusFirst(){Activate();buttons[0].Focus();}
 
-    internal SideBar(Paint p,bool artwork,Action<Emblem> open)
+    internal SideBar(Paint p,bool artwork,Action<Emblem> open,bool right=false)
     {
-        launch=open;
+        launch=open;side=right?ShellEdge.Side.Right:ShellEdge.Side.Left;
         Title="Maple sidebar";Width=ThicknessDip;Height=SystemParameters.WorkArea.Height;
         WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;
-        Left=0;Top=SystemParameters.WorkArea.Top;
+        Left=right?SystemParameters.PrimaryScreenWidth-ThicknessDip:0;Top=SystemParameters.WorkArea.Top;
         ShowActivated=false;ShowInTaskbar=false;Topmost=true;
         Content=Face;
         StyleBar(p,artwork);
-        SourceInitialized+=(_,_)=>edge=new ShellEdge(this,leftWidth:ThicknessDip);
+        SourceInitialized+=(_,_)=>edge=new ShellEdge(this,null,side);
         Closing+=(_,_)=>edge?.Dispose();
         PreviewKeyDown+=(_,e)=>{
             if(e.Key is not (Key.Down or Key.Up))return;
@@ -51,8 +53,9 @@ internal sealed class SideBar : Window
             p.Tokyo?Paint.Blend(90,"#17183F","#0E102B","#131331","#222052"):
             artwork&&!p.Sakura?p.Night?Paint.Blend(90,"#422837","#2B202B","#34222F","#603348"):
             Paint.Blend(90,"#FFE0BF","#FFF5E5","#FFF4E3","#FFD5AE"):p.Panel;
-        if(artwork)Face.Children.Add(new Hills(p){Height=250*ThicknessDip/48d,VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false});
-        Face.Children.Add(new Border{BorderBrush=p.Stroke,BorderThickness=new Thickness(0,0,1,0),IsHitTestVisible=false});
+        if(artwork)Face.Children.Add(new Hills(p,Right){Height=250*ThicknessDip/48d,VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false});
+        // The boundary line faces the panel: right edge on the left rail, left edge on the right rail.
+        Face.Children.Add(new Border{BorderBrush=p.Stroke,BorderThickness=Right?new Thickness(1,0,0,0):new Thickness(0,0,1,0),IsHitTestVisible=false});
         var stack=new StackPanel{Margin=new Thickness(0,3,0,0)};
         Face.Children.Add(stack);
         void Add(Emblem kind,string label)
@@ -61,11 +64,11 @@ internal sealed class SideBar : Window
             if(kind==Emblem.Calendar)date=icon;
             var button=Ui.Button(p,icon,label,()=>launch(kind));
             button.Height=32;button.Width=ThicknessDip;button.Padding=new Thickness(0);
-            ToolTipService.SetPlacement(button,PlacementMode.Right);
+            ToolTipService.SetPlacement(button,Right?PlacementMode.Left:PlacementMode.Right);
             var row=new Grid{Height=button.Height};
             var mark=new Border{Height=28,Background=p.Sakura||p.Tokyo||p.Scenic?p.Tint:p.Panel,CornerRadius=new CornerRadius(5),Visibility=Visibility.Hidden};
-            var line=new Border{Width=2,Height=16,HorizontalAlignment=HorizontalAlignment.Left,Background=p.Accent,
-                CornerRadius=new CornerRadius(0,2,2,0)};
+            var line=new Border{Width=2,Height=16,HorizontalAlignment=Right?HorizontalAlignment.Right:HorizontalAlignment.Left,
+                Background=p.Accent,CornerRadius=Right?new CornerRadius(2,0,0,2):new CornerRadius(0,2,2,0)};
             line.SetBinding(VisibilityProperty,new System.Windows.Data.Binding("Visibility"){Source=mark});
             marks.Add(kind,mark);buttons.Add(button);
             row.Children.Add(mark);row.Children.Add(line);row.Children.Add(button);stack.Children.Add(row);
@@ -80,9 +83,22 @@ internal sealed class SideBar : Window
         foreach(var (key,mark) in marks)mark.Visibility=key==active?Visibility.Visible:Visibility.Hidden;
     }
 
-    sealed class Hills(Paint p):FrameworkElement
+    sealed class Hills(Paint p,bool right):FrameworkElement
     {
         protected override void OnRender(DrawingContext dc)
+        {
+            // Mirror the scenery so the composition faces the panel on either edge.
+            if(right){
+                dc.PushTransform(new ScaleTransform(-1,1,ActualWidth/2,0));
+                dc.PushTransform(new TranslateTransform(ActualWidth,0));
+            }
+            try{
+                Draw(dc);
+            }finally{
+                if(right){dc.Pop();dc.Pop();}
+            }
+        }
+        void Draw(DrawingContext dc)
         {
             if(p.Scenic){new DrinkArt(p).Side(dc,ActualWidth,ActualHeight);return;}
             if(p.Tokyo){TokyoArt.Side(dc,ActualWidth,ActualHeight);return;}

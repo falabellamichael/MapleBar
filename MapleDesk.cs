@@ -114,7 +114,9 @@ internal sealed partial class MapleDesk:Window
         SourceInitialized+=(_,_)=>{if(!ShowInTaskbar)ShellEdge.MarkToolWindow(this);};
         Width=PanelWidthFor(prefs.SidePanelWidth,SystemParameters.PrimaryScreenWidth-SideBar.ThicknessDip);
         Height=SystemParameters.WorkArea.Height;
-        Left=owner.Left+SideBar.ThicknessDip;Top=owner.Top+owner.Height;
+        // The panel opens away from the launcher: right of a left rail, left of a right rail.
+        Left=prefs.SidebarRight?owner.Left+owner.Width-Width-SideBar.ThicknessDip:owner.Left+SideBar.ThicknessDip;
+        Top=owner.Top+owner.Height;
         var frame=Shell(p,layout);frame.CornerRadius=new CornerRadius(0);Content=Resizable(frame);
         panelTitle=Text("",p.Text,19,true);
         layout.SizeChanged+=(_,e)=>{
@@ -223,7 +225,7 @@ internal sealed partial class MapleDesk:Window
             if(SystemParameters.ClientAreaAnimation){
                 var slide=new TranslateTransform();
                 surface.RenderTransform=slide;
-                slide.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(-32,0,TimeSpan.FromMilliseconds(165)){
+                slide.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(prefs.SidebarRight?32:-32,0,TimeSpan.FromMilliseconds(165)){
                     EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
                 BeginAnimation(OpacityProperty,new DoubleAnimation(.3,1,TimeSpan.FromMilliseconds(135)));
             }

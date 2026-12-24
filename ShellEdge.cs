@@ -54,6 +54,8 @@ internal sealed class ShellEdge : IDisposable
     readonly nint hwnd;
     readonly HwndSource source;
     readonly Action? focus;
+    // 0 = top strip; Side.Left or Side.Right = vertical launcher on that edge.
+    readonly Side side;
     readonly int leftWidth;
     int pinnedWidth;
     Box? reserved;
@@ -81,10 +83,13 @@ internal sealed class ShellEdge : IDisposable
         var h=new WindowInteropHelper(window).Handle;
         SetStyle(h,-20,(GetStyle(h,-20)|0x80)&~0x40000); // WS_EX_TOOLWINDOW, no WS_EX_APPWINDOW
     }
-    public ShellEdge(Window w,Action? focus=null,int leftWidth=0)
+    internal enum Side { Top, Left, Right }
+    public ShellEdge(Window w,Action? focus=null) : this(w,focus,Side.Top) { }
+    public ShellEdge(Window w,Action? focus,Side edge)
     {
         this.focus=focus;
-        this.leftWidth=leftWidth;
+        side=edge;
+        leftWidth=edge==Side.Top?0:ThicknessDip;
         hwnd=new WindowInteropHelper(w).Handle;
         source=HwndSource.FromHwnd(hwnd)!;
         MarkToolWindow(w);
@@ -109,7 +114,7 @@ internal sealed class ShellEdge : IDisposable
         Place();
         HasHotkey=focus!=null&&RegisterHotKey(hwnd,KeyId,0x4009,0x4A); // previous dock's Win+Alt+J
     }
-    AppbarData Data()=>new(){Size=Marshal.SizeOf<AppbarData>(),Window=hwnd,Message=callback,Edge=leftWidth>0?0u:1u};
+    AppbarData Data()=>new(){Size=Marshal.SizeOf<AppbarData>(),Window=hwnd,Message=callback,Edge=side switch{Side.Left=>0u,Side.Right=>2u,_=>1u}};
     internal void Refit()
     {
         if(disposed)return;
@@ -133,7 +138,7 @@ internal sealed class ShellEdge : IDisposable
         registered=SHAppBarMessage(New,ref d)!=0;
         if(!registered&&RustyShell()){
             RustyFiles=true;
-            if(leftWidth>0)rustySide=this;else rustyTop=this;
+            if(side==Side.Top)rustyTop=this;else rustySide=this;
         }
         // A tray can still be starting at sign-in. Keep the windows alive.
         move.Interval=TimeSpan.FromMilliseconds(Waiting?2000:160);
@@ -144,7 +149,7 @@ internal sealed class ShellEdge : IDisposable
     {
         if(RustyFiles){
             RustyFiles=false;
-            if(leftWidth>0)rustySide=null;else rustyTop=null;
+            if(side==Side.Top)rustyTop=null;else rustySide=null;
             LayoutRusty();
         }
         if(!registered)return;
@@ -163,23 +168,34 @@ internal sealed class ShellEdge : IDisposable
             var d=Data();d.Area=display.Screen;
             double scale=GetDpiForWindow(hwnd)/96d;
             int width=(int)Math.Round((leftWidth+pinnedWidth)*scale);
-            if(leftWidth>0)d.Area.R=d.Area.L+width;
+            if(side==Side.Left)d.Area.R=d.Area.L+width;
+            else if(side==Side.Right)d.Area.L=d.Area.R-width;
             else d.Area.B=d.Area.T+Height;
             SHAppBarMessage(Query,ref d);
-            if(leftWidth>0){
+            if(side==Side.Left){
                 d.Area.R=d.Area.L+width;
+                d.Area.T=Math.Max(d.Area.T,display.Work.T);
+                d.Area.B=Math.Min(d.Area.B,display.Work.B);
+            }else if(side==Side.Right){
+                d.Area.L=d.Area.R-width;
                 d.Area.T=Math.Max(d.Area.T,display.Work.T);
                 d.Area.B=Math.Min(d.Area.B,display.Work.B);
             }else d.Area.B=d.Area.T+Height;
             // Explorer notifies the other edge on each SETPOS. A stable rectangle
             // must not cause the two bars to keep renegotiating one another.
             if(!d.Area.Equals(reserved)){
-                SHAppBarMessage(Set,ref d);
-                reserved=d.Area;
+                var r=SHAppBarMessage(Set,ref d);
+                // Only remember a rectangle Windows accepted, so a rejected set is retried.
+                if(r!=0)reserved=d.Area;
+                // Explorer can reject a set while a shell change is in flight. Try
+                // again on the next tick instead of leaving the old reservation.
+                else if(!move.IsEnabled)move.Start();
             }
             var b=d.Area;
             // When pinned, the panel occupies the rest of the reserved width.
-            if(leftWidth>0)b.R=b.L+(int)Math.Round(leftWidth*scale);
+            int rail=(int)Math.Round(leftWidth*scale);
+            if(side==Side.Right)b.L=b.R-rail;
+            else if(side==Side.Left)b.R=b.L+rail;
             Position(b);
         }finally{changing=false;}
     }
@@ -216,16 +232,17 @@ internal sealed class ShellEdge : IDisposable
         Box? applied;
         long lastWrite;
         public bool Reserve {get;private set;}=reserve;
-        internal Box Fit(Box work,int top,int left,Func<Box,bool> set)
+        internal Box Fit(Box work,int top,int left,int right,Func<Box,bool> set)
         {
             if(!Reserve)return work;
             var area=work;
             if(applied is { } last){
                 if(work.L==last.L)area.L=before.L;
                 if(work.T==last.T)area.T=before.T;
+                if(work.R==last.R)area.R=before.R;
                 // A host already running with the old setting can reclaim both
                 // edges. Yield instead of broadcasting an endless resize loop.
-                if(work.L==before.L&&work.T==before.T&&Environment.TickCount64-lastWrite<3000){
+                if(work.L==before.L&&work.T==before.T&&work.R==before.R&&Environment.TickCount64-lastWrite<3000){
                     Reserve=false;
                     applied=null;
                     return work;
@@ -234,12 +251,13 @@ internal sealed class ShellEdge : IDisposable
             var target=area;
             target.T+=top;
             target.L+=left;
+            target.R-=right;
             if(!target.Equals(work)&&target.Width>0&&target.Height>0&&set(target)){
                 before=area;
                 applied=target;
                 lastWrite=Environment.TickCount64;
             }
-            if(top==0&&left==0)applied=null;
+            if(top==0&&left==0&&right==0)applied=null;
             return area;
         }
     }
@@ -268,9 +286,10 @@ internal sealed class ShellEdge : IDisposable
             int top=rustyTop?.Height??0;
             int rail=rustySide?.Height??0;
             int panel=rustySide is { } side?(int)Math.Round(side.pinnedWidth*GetDpiForWindow(side.hwnd)/96d):0;
-            var area=rustyArea.Fit(Primary().Work,top,rail+panel,SetRustyArea);
+            bool right=rustySide?.side==Side.Right;
+            var area=rustyArea.Fit(Primary().Work,top,right?0:rail+panel,right?rail+panel:0,SetRustyArea);
             rustyTop?.Position(new Box{L=area.L,T=area.T,R=area.R,B=area.T+top});
-            rustySide?.Position(new Box{L=area.L,T=area.T+top,R=area.L+rail,B=area.B});
+            rustySide?.Position(right?new Box{L=area.R-rail,T=area.T+top,R=area.R,B=area.B}:new Box{L=area.L,T=area.T+top,R=area.L+rail,B=area.B});
         }finally{arranging=false;}
     }
     nint Callback(nint h,int msg,nint w,nint l,ref bool handled)

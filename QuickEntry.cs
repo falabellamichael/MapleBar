@@ -18,8 +18,11 @@ internal sealed partial class Strip
         if(editor!=null){editor.Activate();return;}
         editor=new QuickEntry(paint,page,selected,draft){Owner=this,Topmost=true,Top=Top+Height+8};
         var panelWidth=assistant?.Width??MapleDesk.PanelWidthFor(options.SidePanelWidth,ActualWidth-SideBar.ThicknessDip);
-        editor.Left=fromSide&&side!=null?side.Left+side.ActualWidth+Math.Max(0,(panelWidth-editor.Width)/2):
-            page==Page.Notes?Left+(side?.ActualWidth??0)+9:Left+Width-editor.Width-9;
+        bool right=side?.Right==true;
+        // Center over the panel, which opens away from the rail.
+        editor.Left=fromSide&&side!=null
+            ?(right?side.Left-Math.Max(0,(panelWidth-editor.Width)/2)-editor.Width:side.Left+side.ActualWidth+Math.Max(0,(panelWidth-editor.Width)/2))
+            :page==Page.Notes?Left+(right?Width-editor.Width-9:(side?.ActualWidth??0)+9):Left+Width-editor.Width-9;
         editor.Closed+=(sender,_)=>{
             editor=null;
             if(closing||((QuickEntry)sender!).Saved is not Entry saved)return;

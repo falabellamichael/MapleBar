@@ -378,5 +378,34 @@ internal sealed partial class MapleDesk
         test(Width==426&&prefs.SidePanelWidth==426,"reset panel to default");
         Switch("Maple AI",Emblem.Assistant,1416,"Side-AI");
         pair.Children.Clear();rail.Close();
+        // The right rail opens the panel in the opposite direction, with its grip on the left.
+        // Test under the left-rail geometry because Resizable() captures the rail side at construction.
+        var rightRail=new SideBar(p,true,kind=>SetPage(kind,events),true);
+        rightRail.Content=null;rightRail.Face.Width=SideBar.ThicknessDip;
+        var flipped=new Grid{UseLayoutRounding=true};
+        flipped.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        flipped.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(SideBar.ThicknessDip)});
+        flipped.Children.Add(view);flipped.Children.Add(rightRail.Face);
+        System.Windows.Controls.Grid.SetColumn(rightRail.Face,1);
+        void FlipSwitch(string name,Emblem kind,int h,string? file=null){
+            Height=h;
+            var button=Strip.Descendants(rightRail.Face).OfType<Button>().Single(b=>AutomationProperties.GetName(b)==name);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            rightRail.Select(kind);
+            int width=SideBar.ThicknessDip+(int)Width;
+            flipped.Measure(new Size(width,h));flipped.Arrange(new Rect(0,0,width,h));flipped.UpdateLayout();
+            test(PageKind==kind&&rightRail.Face.ActualWidth==bar.Height&&rightRail.Face.ActualHeight==h&&
+                view.ActualHeight==h&&view.ActualWidth==Width&&
+                rightRail.Face.TranslatePoint(new Point(),flipped).X==Width&&
+                view.TranslatePoint(new Point(),flipped).X==0&&button.ActualHeight>=24,
+                name+" fits full right edge at "+h);
+            if(file!=null)Verify.Export(flipped,Path.Combine(path,file+suffix+"-right.png"));
+        }
+        CommitWidth(DefaultPanelWidth);
+        FlipSwitch("Maple AI",Emblem.Assistant,1040,"Side-AI");
+        FlipSwitch("Calendar",Emblem.Calendar,1040,"Side-Calendar");
+        test(!rightRail.Right||rightRail.Face.ActualWidth==SideBar.ThicknessDip,
+            "right rail keeps the 24-DIP launcher width");
+        flipped.Children.Clear();rightRail.Close();
     }
 }

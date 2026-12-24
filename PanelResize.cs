@@ -60,9 +60,11 @@ internal sealed partial class MapleDesk
     {
         var root=new Grid{UseLayoutRounding=true,SnapsToDevicePixels=true};
         root.Children.Add(frame);
-        // The 10-DIP hit target fits inside the existing 15-DIP gutter.
-        var edge=new Grid{Width=10,HorizontalAlignment=HorizontalAlignment.Right};
-        var line=new Border{Width=2,HorizontalAlignment=HorizontalAlignment.Right,Background=p.Accent};
+        // The grip sits on the edge that opens away from the launcher: the inner
+        // edge of the panel, right for a left rail and left for a right rail.
+        bool right=prefs.SidebarRight;
+        var edge=new Grid{Width=10,HorizontalAlignment=right?HorizontalAlignment.Left:HorizontalAlignment.Right};
+        var line=new Border{Width=2,HorizontalAlignment=right?HorizontalAlignment.Left:HorizontalAlignment.Right,Background=p.Accent};
         var handle=new Border{Width=3,Height=38,CornerRadius=new CornerRadius(2),Background=p.Soft};
         var hit=new FrameworkElementFactory(typeof(Border));
         hit.SetValue(Border.BackgroundProperty,Brushes.Transparent);
@@ -86,11 +88,16 @@ internal sealed partial class MapleDesk
             e.Handled=true;
             CommitWidth(DefaultPanelWidth);
         };
-        // The Thumb moves with the right edge. Reference the fixed left edge
-        // instead of accumulating relative deltas from a moving control.
-        resizeGrip.DragStarted+=(_,_)=>{BeginResize(Mouse.GetPosition(this).X);Highlight();};
-        resizeGrip.DragDelta+=(_,_)=>ResizeTo(Mouse.GetPosition(this).X);
+        // The Thumb moves with the inner edge. Reference the launcher-side edge
+        // instead of accumulating relative deltas from a moving control. Use
+        // screen coordinates: on a right rail the panel's own left edge moves as
+        // the width changes, so panel-relative X would feed back into the drag.
+        double ScreenX()=>PointToScreen(Mouse.GetPosition(this)).X/VisualTreeHelper.GetDpi(this).DpiScaleX;
+        resizeGrip.DragStarted+=(_,_)=>{BeginResize(ScreenX());Highlight();};
+        resizeGrip.DragDelta+=(_,_)=>ResizeTo(ScreenX());
         resizeGrip.DragCompleted+=(_,e)=>{EndResize(e.Canceled);Highlight();};
+        // A right-rail drag tracks the pointer against the fixed launcher edge.
+        // Width grows as the pointer moves left, so the delta is inverted in ResizeTo.
         resizePulse.Tick+=(_,_)=>{resizePulse.Stop();bar.ReserveSide();};
         return root;
     }
@@ -103,9 +110,15 @@ internal sealed partial class MapleDesk
     }
     void ResizeTo(double x)
     {
-        int next=PanelWidthFor(startWidth+(int)Math.Round(x-grabX),availableWidth);
+        // On a right rail the inner edge moves toward the launcher as the drag
+        // travels left, so the delta is inverted.
+        double delta=x-grabX;
+        int next=PanelWidthFor(startWidth+(int)Math.Round(prefs.SidebarRight?-delta:delta),availableWidth);
         if(Width==next)return;
         Width=next;
+        // A right rail anchors the panel to the rail, so keep its left edge in
+        // place as the width changes.
+        if(prefs.SidebarRight)bar.AnchorPanel();
         // Reflow this window immediately, but coalesce expensive desktop moves.
         if(prefs.Pinned&&!resizePulse.IsEnabled)resizePulse.Start();
     }
@@ -116,12 +129,14 @@ internal sealed partial class MapleDesk
         if(canceled||Width==startWidth){
             Width=startWidth;
             bar.ReserveSide();
+            if(prefs.SidebarRight)bar.AnchorPanel();
         }else CommitWidth((int)Width);
     }
     void CommitWidth(int width)
     {
         Width=PanelWidthFor(width,availableWidth);
         bar.ReserveSide();
+        if(prefs.SidebarRight)bar.AnchorPanel();
         if(prefs.SidePanelWidth==width)return;
         prefs.SidePanelWidth=width;
         SavePrefs();

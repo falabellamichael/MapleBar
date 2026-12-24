@@ -119,20 +119,21 @@ internal sealed partial class Strip
 
     // An opt-in desktop test. Exercise the real Pin button with a temporary
     // appbar and a preview assistant. No model calls or preference writes.
-    internal void ProbePin()
+    internal void ProbePin(bool right=false)
     {
         var baseline=ShellEdge.Primary().Work;
         Opacity=0;ShowActivated=false;IsHitTestVisible=false;
+        if(right)options.SidebarRight=true;
         Loaded+=async (_,_)=>{
             bool passed=true;
             try{
                 // When the main app isn't running, reproduce its top edge too.
                 if(baseline.T==0)edge=new ShellEdge(this);
-                side=new SideBar(paint,true,_=>{}){Owner=this,ShowActivated=false,IsHitTestVisible=false,Opacity=0};
+                side=new SideBar(paint,true,_=>{},right){Owner=this,ShowActivated=false,IsHitTestVisible=false,Opacity=0};
                 side.Show();
                 await Task.Delay(300);
                 bool overlay=edge?.RustyFiles==true&&Environment.GetEnvironmentVariable("RUSTYFILES_SET_WORKAREA")?.Trim()!="0";
-                Console.WriteLine($"Dock mode {edge?.DockMode}, expecting {(overlay?"overlay":"reservation")}");
+                Console.WriteLine($"Dock mode {edge?.DockMode}, expecting {(overlay?"overlay":"reservation")}, sidebar {(right?"right":"left")}");
                 void Open(){
                     assistant=new MapleDesk(this,paint,options,chats,true){
                         Owner=this,ShowActivated=false,IsHitTestVisible=false,Opacity=0};
@@ -147,11 +148,15 @@ internal sealed partial class Strip
                     var work=ShellEdge.Primary().Work;
                     bool read=GetWindowRect(new WindowInteropHelper(assistant!).Handle,out var panel);
                     double scale=ShellEdge.GetDpiForSystem()/96d;
-                    int width=(int)Math.Round(MapleDesk.PanelWidthFor(expected,(baseline.R-rail.R)/scale)*scale);
-                    bool ok=read&&panel.L==rail.R&&panel.T==rail.T&&panel.B==rail.B&&Math.Abs(panel.Width-width)<=1
-                        &&rail.T==(overlay?edge!.Bounds.B:work.T)&&rail.B==work.B&&rail.L==baseline.L
+                    int width=(int)Math.Round(MapleDesk.PanelWidthFor(expected,(right?(rail.L-baseline.L):(baseline.R-rail.R))/scale)*scale);
+                    // The panel opens away from the rail: the opposite edge of the panel touches the rail.
+                    bool ok=read&&panel.T==rail.T&&panel.B==rail.B&&Math.Abs(panel.Width-width)<=1
+                        &&(right?panel.R==rail.L:panel.L==rail.R)
+                        &&rail.T==(overlay?edge!.Bounds.B:work.T)&&rail.B==work.B
+                        &&(right?rail.R==baseline.R:rail.L==baseline.L)
                         &&rail.Width==(edge?.Bounds.Height??(int)Math.Round(Height*ShellEdge.GetDpiForSystem()/96d))
-                        &&(overlay?work.Equals(baseline):Math.Abs(work.L-(options.Pinned?panel.R:rail.R))<=1&&work.R==baseline.R);
+                        &&(overlay?work.Equals(baseline):(right?Math.Abs(work.R-(options.Pinned?panel.L:rail.L))<=1&&work.L==baseline.L
+                            :Math.Abs(work.L-(options.Pinned?panel.R:rail.R))<=1&&work.R==baseline.R));
                     Console.WriteLine($"{(ok?"PASS":"FAIL")} {name} rail {rail} panel {panel} work {work}");
                     passed&=ok;
                 }
@@ -166,7 +171,8 @@ internal sealed partial class Strip
                     await Task.Delay(500);
                     var rail=side.Bounds!.Value;
                     var work=ShellEdge.Primary().Work;
-                    bool ok=assistant==null&&(overlay?work.Equals(baseline):work.L==rail.R&&work.R==baseline.R);
+                    bool ok=assistant==null&&(overlay?work.Equals(baseline):(right?work.L==baseline.L&&work.R==rail.L
+                        :work.L==rail.R&&work.R==baseline.R));
                     Console.WriteLine($"{(ok?"PASS":"FAIL")} {name} rail {rail} work {work}");
                     passed&=ok;
                 }
@@ -267,8 +273,15 @@ internal sealed partial class Strip
 internal sealed partial class MapleDesk
 {
     internal void ProbeDrag(int target,bool hold=false){
-        BeginResize(Width-4);
-        ResizeTo(target-4);
+        if(prefs.SidebarRight){
+            // On a right rail width = start + (grabX - x). Pick x so a drag
+            // from the current width lands on the requested target.
+            BeginResize(Width-4);
+            ResizeTo(Width-4+(Width-target));
+        }else{
+            BeginResize(Width-4);
+            ResizeTo(target-4);
+        }
         if(!hold)ProbeEnd(false);
     }
     internal void ProbeEnd(bool cancel)=>EndResize(cancel);

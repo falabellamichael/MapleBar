@@ -44,6 +44,7 @@ internal sealed class Options
     public bool ShowDate {get;set;}=true;
     public bool Artwork {get;set;}=true;
     public bool Sidebar {get;set;}=true;
+    public bool SidebarRight {get;set;}
     public bool Pinned {get;set;}
     public int SidePanelWidth {get;set;}=MapleDesk.DefaultPanelWidth;
     public bool YoloMode {get;set;}

@@ -47,7 +47,7 @@ internal static class PerfEntry
         if(args is ["--chat-usage"]){Environment.ExitCode=DeskProbe.Usage().GetAwaiter().GetResult();return;}
         if(args is ["--desktop"]){Environment.ExitCode=DeskProbe.Live().GetAwaiter().GetResult();return;}
         if(args is ["--desk-window"]){strip.ProbeWindow();return;}
-        if(args is ["--pin-window"]){strip.ProbePin();return;}
+        if(args is ["--pin-window"] or ["--pin-window-right"]){strip.ProbePin(args[0]=="--pin-window-right");return;}
         if(args is ["--resize-preview"]){strip.ProbeResizeWindow();return;}
         if(args is ["--connect-browser"]){Environment.ExitCode=DeskProbe.Browser().GetAwaiter().GetResult();return;}
 #endif

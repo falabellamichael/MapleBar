@@ -102,7 +102,7 @@ internal sealed partial class Strip
         int writes=0;
         bool Apply(ShellEdge.Box next){desktop=next;writes++;return true;}
         var area=new ShellEdge.RustyArea(true);
-        ShellEdge.Box Fit(int top,int left)=>area.Fit(desktop,top,left,Apply);
+        ShellEdge.Box Fit(int top,int left,int right=0)=>area.Fit(desktop,top,left,right,Apply);
         test(Fit(24,0).Equals(original)&&desktop.T==28&&desktop.L==8,"RustyFiles top only");
         test(Fit(24,24).Equals(original)&&desktop.L==32&&desktop.T==28,"RustyFiles rail");
         test(Fit(24,521).Equals(original)&&desktop.L==529&&desktop.R==2520&&desktop.B==1390,"RustyFiles pinned width and dock");
@@ -122,6 +122,25 @@ internal sealed partial class Strip
         desktop=original;
         Fit(24,521);
         test(writes==previous+1&&!area.Reserve&&desktop.Equals(original),"RustyFiles conflicting host cannot cause resize loop");
+        // Right rail: the same reservation on the opposite edge.
+        desktop=original;writes=0;
+        area=new ShellEdge.RustyArea(true);
+        Fit(24,0,45);
+        test(desktop.T==28&&desktop.R==2475&&desktop.L==8,"RustyFiles right rail reserves the right edge");
+        Fit(24,0,490);
+        test(desktop.R==2030&&desktop.L==8&&writes==2,"RustyFiles pinned right width");
+        Fit(24,0,490);
+        test(writes==2,"RustyFiles right repeat notification does not grow");
+        desktop=original;
+        Fit(24,0,45);
+        desktop=original;
+        Fit(24,0,45);
+        test(!area.Reserve&&desktop.R==2520,"RustyFiles conflicting right host cannot cause resize loop");
+        area=new ShellEdge.RustyArea(true);
+        desktop=original;
+        Fit(24,0,490);
+        Fit(0,0,0);
+        test(desktop.R==2520&&desktop.L==8,"RustyFiles right rail quit restores the right edge");
     }
 
     static void VerifyWindowsModes(string folder,Action<bool,string> test)
@@ -147,7 +166,16 @@ internal sealed partial class Strip
                 "Windows repair honors disabled color and Windhawk sync");
             key.SetValue("SyncWindowsColors",1);
             foreach(var theme in Enum.GetValues<BarTheme>()){
-                int light=TaskbarPalette.Values(theme.ToString())["controlStyles[14].styles[0]"]=="RequestedTheme=1"?1:0;
+                var tray=WindhawkPalette.TaskbarValues(theme.ToString());
+                var toast=WindhawkPalette.NotificationValues(theme.ToString());
+                int light=Paint.IsNight(theme)?0:1;
+                string mode=light==1?"RequestedTheme=1":"RequestedTheme=2";
+                test(tray["controlStyles[14].styles[0]"]==mode &&
+                    tray.GetValueOrDefault("controlStyles[15].styles[0]")?.Contains("MapleClock")==true &&
+                    toast.GetValueOrDefault("controlStyles[10].styles[0]")==mode &&
+                    toast.GetValueOrDefault("controlStyles[11].styles[0]")?.Contains("MapleShellInk")==true &&
+                    toast.GetValueOrDefault("controlStyles[12].styles[0]")?.Contains("MapleShellInk")==true,
+                    theme+" tray icons and notification contrast");
                 key.SetValue("SystemUsesLightTheme",1);
                 test(TaskbarSync.WindowsMismatch(key,theme)&&TaskbarSync.ApplyWindowsModes(key,theme) &&
                     !TaskbarSync.WindowsMismatch(key,theme)&&
@@ -161,8 +189,11 @@ internal sealed partial class Strip
     static void VerifyRustyThemes(string path,Action<bool,string> test)
     {
         // A portable fixture. Never run the desktop sync or touch live settings in --check.
+        // Start clean: a previous run may have left RustyFiles mirror files behind.
         var profile=Path.Combine(path,"RustyFiles","data");
         var addons=Path.Combine(path,"Roaming","rustyfiles");
+        if(Directory.Exists(profile))Directory.Delete(profile,true);
+        if(Directory.Exists(addons))Directory.Delete(addons,true);
         string mirror=Path.Combine(addons,"settings.toml");
         Directory.CreateDirectory(profile);
         string file=Path.Combine(profile,"settings.toml");

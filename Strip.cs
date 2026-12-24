@@ -252,13 +252,17 @@ internal sealed partial class Strip : Window
     void BuildSide()
     {
         if(!options.Sidebar){side?.Close();side=null;return;}
+        if(side!=null&&side.Right!=options.SidebarRight){
+            // Moving the rail to the other edge is a restart of the edge window.
+            side.Close();side=null;
+        }
         if(side!=null){
             side.StyleBar(paint,options.Artwork);
             side.Select(assistant?.PageKind);
             FitPanel();
             return;
         }
-        side=new SideBar(paint,options.Artwork,kind=>OpenSide(kind)){Owner=this};
+        side=new SideBar(paint,options.Artwork,kind=>OpenSide(kind),options.SidebarRight){Owner=this};
         side.SizeChanged+=(_,_)=>FitPanel();
         side.LocationChanged+=(_,_)=>FitPanel();
         side.DpiChanged+=(_,_)=>Dispatcher.BeginInvoke(FitPanel);
@@ -275,18 +279,28 @@ internal sealed partial class Strip : Window
         side?.Refit();
         FitPanel();
     }
-    void FitPanel()
+    internal void FitPanel()
     {
         if(side==null||assistant==null||side.ActualHeight<1)return;
-        assistant.Left=side.Left+side.ActualWidth;
-        assistant.Top=side.Top;
-        assistant.Height=side.ActualHeight;
-        // Work.L includes our own reservation. Measuring from the physical
-        // rail instead keeps pinning or resizing from shrinking the limit.
+        // Work includes our own reservation. Measuring from the physical rail
+        // instead keeps pinning or resizing from shrinking the limit.
+        bool right=side.Right;
         if(side.Bounds is { } rail){
-            double available=(ShellEdge.Primary().Work.R-rail.R)/VisualTreeHelper.GetDpi(side).DpiScaleX;
+            var work=ShellEdge.Primary().Work;
+            double available=(right?rail.L-work.L:work.R-rail.R)/VisualTreeHelper.GetDpi(side).DpiScaleX;
             assistant.FitWidth(available);
         }
+        AnchorPanel();
+    }
+    // Keep the panel flush against the rail after a width change without
+    // re-fitting the width the user just chose.
+    internal void AnchorPanel()
+    {
+        if(side==null||assistant==null)return;
+        bool right=side.Right;
+        assistant.Left=right?side.Left-assistant.Width:side.Left+side.ActualWidth;
+        assistant.Top=side.Top;
+        assistant.Height=side.ActualHeight;
     }
     void PanelClosed(object? sender,EventArgs e)
     {

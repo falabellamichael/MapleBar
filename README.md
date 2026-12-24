@@ -76,7 +76,7 @@ The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and c
 </details>
 
 - Right-click the top strip or open the leaf → **Theme**. **Dark mode** swaps the two members of a family. Tokyo Night stands alone. The artwork switch hides the scenery while retaining the palette and icons.
-- **Left taskbar** shows or hides the rail. Pin the AI panel or calendar, drag the right edge to resize, press **Esc** to cancel a drag, or double-click the edge to return to 426 logical pixels. The two panels share the saved width.
+- **Left taskbar** shows or hides the rail. **Sidebar on right** moves the rail and its panels to the right edge, and the panels then open toward the left. Pin the AI panel or calendar, drag the border that faces the screen interior to resize, press **Esc** to cancel a drag, or double-click the edge to return to 426 logical pixels. The two panels share the saved width.
 - If maximized windows overlap Maple, right-click the top bar and choose **Refit Maple**. It realigns the bars and open panel without restarting Maple or changing your saved width. You can also use **Maple AI settings → Refit Maple** to see how much screen space remains for apps.
 - **Win + Alt + J** focuses the bar when the shortcut is free. Use the arrow keys to move, **Enter** to activate and **Esc** to close a menu. Click a performance meter for 60 seconds of samples.
 - The pencil creates a local note. Save with **Ctrl + Enter**. The clock opens the agenda. A new Google event requires the optional calendar integration below.
@@ -355,7 +355,7 @@ In Maple AI, **run a PC benchmark** requests the same short Vulkan test on a sup
 
 | Symptom | Check first |
 | --- | --- |
-| Maple opens but there is no left panel | Enable **Left taskbar**. Click the sparkle and pin it. For sign-in, check **Win + R → shell:startup** for one Maple Bar shortcut only. |
+| Maple opens but there is no side panel | Enable **Left taskbar** (or **Sidebar on right**). Click the sparkle and pin it. For sign-in, check **Win + R → shell:startup** for one Maple Bar shortcut only. |
 | Windows remains dark with a light Maple theme | Default Windows mode stays dark by design. Check **Default app mode** or disable `SyncWindowsColors` and set both manually. |
 | Windhawk stays on sunset | Check the installed helper, **enabled** Taskbar Styler, Blob selection, the full preset and the task result. Reselect the theme. Stock Blob and portable Windhawk need extra attention. |
 | Only one surface fails to match | Check whether that mod is enabled, whether a custom slot conflicts and whether the running Windows version still exposes that control. Restart only the affected application first. |

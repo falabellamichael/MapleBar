@@ -10,7 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Maple.ico</ApplicationIcon>
     <AssemblyName>MapleBar</AssemblyName>
-    <Version>0.2.2</Version>
+    <Version>0.3.0</Version>
     <StartupObject>MapleBar.Program</StartupObject>
     <Description>Maple Bar for Windows</Description>
     <Product>Maple Bar</Product>
