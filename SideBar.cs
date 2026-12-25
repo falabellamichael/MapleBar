@@ -21,6 +21,7 @@ internal sealed class SideBar : Window
     internal bool Right=>side==ShellEdge.Side.Right;
     internal ShellEdge.Box? Bounds=>edge?.Bounds;
     internal void Refit()=>edge?.Refit();
+    internal void EnsureZOrder(bool force=false)=>edge?.EnsureZOrder(force);
     internal void Reserve(int panelWidth)=>edge?.ReservePanel(panelWidth);
     internal void RefreshDay()=>date.Refresh();
     internal void FocusFirst(){Activate();buttons[0].Focus();}

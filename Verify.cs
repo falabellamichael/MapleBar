@@ -290,6 +290,15 @@ internal sealed partial class Strip
         }
         var display=ShellEdge.Primary();
         report.WriteLine($"Screen {display.Screen} work {display.Work} scale {ShellEdge.GetDpiForSystem()}");
+        var screen=new ShellEdge.Box{L=0,T=0,R=2560,B=1440};
+        Test(ShellEdge.CoversScreen(screen,screen)&&
+            ShellEdge.CoversScreen(new ShellEdge.Box{L=-2,T=0,R=2562,B=1440},screen)&&
+            !ShellEdge.CoversScreen(new ShellEdge.Box{L=0,T=24,R=2560,B=1440},screen)&&
+            !ShellEdge.CoversScreen(new ShellEdge.Box{L=-8,T=16,R=2088,B=1448},screen)&&
+            !ShellEdge.CoversScreen(new ShellEdge.Box{L=0,T=0,R=2560,B=1439},screen)&&
+            ShellEdge.IsShellOrDesktopClass("Progman")&&ShellEdge.IsShellOrDesktopClass("WorkerW")&&
+            ShellEdge.IsShellOrDesktopClass("Shell_TrayWnd")&&!ShellEdge.IsShellOrDesktopClass("Chrome_WidgetWin_1"),
+            "fullscreen screen-coverage and shell-class guards");
         VerifyRustyArea(Test);
         VerifyWindowsModes(path,Test);
         VerifyRustyThemes(path,Test);

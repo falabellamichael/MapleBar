@@ -49,7 +49,10 @@ internal sealed partial class Strip : Window
         TextOptions.SetTextFormattingMode(root,TextFormattingMode.Display);
         TextOptions.SetTextRenderingMode(root,TextRenderingMode.ClearType);
         if(!check){
-            SourceInitialized+=(_,_)=>edge=new ShellEdge(this,Jump);
+            SourceInitialized+=(_,_)=>{
+                edge=new ShellEdge(this,Jump);
+                edge.ZOrderChanged+=behind=>ShellEdge.SyncWindowZOrder(assistant,behind,force:true);
+            };
             Loaded+=(_,_)=>{Rebuild(ActualWidth);UpdateLayout();SampleOnce();tick.Start();TaskbarSync.Request(options.Theme);};
             Loaded+=(_,_)=>{
                 if(Program.ProofFolder!=null||!options.Pinned||side==null)return;
@@ -60,7 +63,7 @@ internal sealed partial class Strip : Window
             Loaded+=(_,_)=>Discord.Sync();
             Loaded+=(_,_)=>{if(Program.ProofFolder==null)MonitorRustyFiles();};
             SizeChanged+=(_,e)=>{if(IsLoaded && e.WidthChanged){CloseMenu();Rebuild(e.NewSize.Width);}};
-            tick.Tick+=(_,_)=>{SetClock();SampleOnce();};
+            tick.Tick+=(_,_)=>{SetClock();SampleOnce();SyncZOrder();};
             PreviewKeyDown+=Keys;
             MouseRightButtonUp+=(_,e)=>{e.Handled=true;ShowMenu("Maple",buttons[0]);};
             Closing+=(_,e)=>{
@@ -248,7 +251,14 @@ internal sealed partial class Strip : Window
     {
         if(options.Pinned&&assistant==null)OpenSide(Emblem.Assistant,activate:false);
     }
-    internal void ReserveSide()=>side?.Reserve(assistant!=null&&options.Pinned?(int)assistant.Width:0);
+    internal void SyncZOrder(bool force=false)
+    {
+        if(closing||check)return;
+        edge?.EnsureZOrder(force);
+        side?.EnsureZOrder(force);
+        if(assistant!=null)ShellEdge.SyncWindowZOrder(assistant,edge?.Behind==true,force);
+    }
+    internal void ReserveSide()=>side?.Reserve(assistant!=null&&options.Pinned?(int)Math.Round(assistant.Width):0);
     void BuildSide()
     {
         if(!options.Sidebar){side?.Close();side=null;return;}
@@ -259,7 +269,9 @@ internal sealed partial class Strip : Window
         if(side!=null){
             side.StyleBar(paint,options.Artwork);
             side.Select(assistant?.PageKind);
+            assistant?.SyncResizeEdge(options.SidebarRight);
             FitPanel();
+            ReserveSide();
             return;
         }
         side=new SideBar(paint,options.Artwork,kind=>OpenSide(kind),options.SidebarRight){Owner=this};
@@ -270,6 +282,9 @@ internal sealed partial class Strip : Window
             if(e.Key==Key.Escape){assistant?.Close();Jump();e.Handled=true;}
         };
         side.Show();
+        assistant?.SyncResizeEdge(options.SidebarRight);
+        FitPanel();
+        ReserveSide();
     }
     internal void Refit()
     {
@@ -278,6 +293,15 @@ internal sealed partial class Strip : Window
         edge?.Refit();
         side?.Refit();
         FitPanel();
+        SyncZOrder(force:true);
+    }
+    internal ShellEdge.Box? PanelFrameFor(int widthDip)
+    {
+        if(side?.Bounds is not { } rail||rail.Height<=0)return null;
+        double scale=VisualTreeHelper.GetDpi(side).DpiScaleX;
+        int widthPx=(int)Math.Round(widthDip*scale);
+        int left=side.Right?rail.L-widthPx:rail.R;
+        return new ShellEdge.Box{L=left,T=rail.T,R=left+widthPx,B=rail.B};
     }
     internal void FitPanel()
     {

@@ -1,8 +1,10 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -10,9 +12,18 @@ namespace MapleBar;
 
 internal sealed partial class MapleDesk
 {
-    internal const int DefaultPanelWidth=426, MinPanelWidth=360;
+    internal const int DefaultPanelWidth=426, MinPanelWidth=360, GripWidth=16;
+    [StructLayout(LayoutKind.Sequential)]
+    struct CursorPoint { public int X, Y; }
+    [DllImport("user32")] static extern bool GetCursorPos(out CursorPoint point);
+    [DllImport("user32")] static extern bool SetWindowPos(nint hwnd,nint insertAfter,int x,int y,int width,int height,int flags);
+    const int SwpNoZOrder=0x0004, SwpNoActivate=0x0010;
+
     readonly Thumb resizeGrip=new(){Focusable=false,Cursor=Cursors.SizeWE};
-    readonly DispatcherTimer resizePulse=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(65)};
+    readonly DispatcherTimer resizePulse=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(110)};
+    Grid? resizeEdge;
+    Border? resizeLine, resizeTint, resizeHandle, widthBadge;
+    TextBlock? widthReadout;
     double availableWidth=SystemParameters.PrimaryScreenWidth-SideBar.ThicknessDip;
     double grabX;
     int startWidth;
@@ -46,14 +57,26 @@ internal sealed partial class MapleDesk
     {
         if(available<=0)return;
         if(resizeGrip.IsDragging){
-            if(Math.Abs(available-availableWidth)<1)return;
+            // Ignore minor work-area jitter while dragging; only cancel on a real display change.
+            if(Math.Abs(available-availableWidth)<24)return;
             resizeGrip.CancelDrag();
         }
         availableWidth=available;
         int fit=PanelWidthFor(prefs.SidePanelWidth,available);
         if(Width==fit)return;
-        Width=fit;
+        ApplyWidth(fit);
         bar.ReserveSide();
+    }
+
+    internal void SyncResizeEdge(bool right)
+    {
+        var edgeAlign=right?HorizontalAlignment.Left:HorizontalAlignment.Right;
+        if(resizeEdge!=null)resizeEdge.HorizontalAlignment=edgeAlign;
+        if(resizeLine!=null)resizeLine.HorizontalAlignment=edgeAlign;
+        if(widthBadge!=null){
+            widthBadge.HorizontalAlignment=edgeAlign;
+            widthBadge.Margin=right?new Thickness(GripWidth+6,0,0,0):new Thickness(0,0,GripWidth+6,0);
+        }
     }
 
     Grid Resizable(Border frame)
@@ -62,23 +85,40 @@ internal sealed partial class MapleDesk
         root.Children.Add(frame);
         // The grip sits on the edge that opens away from the launcher: the inner
         // edge of the panel, right for a left rail and left for a right rail.
-        bool right=prefs.SidebarRight;
-        var edge=new Grid{Width=10,HorizontalAlignment=right?HorizontalAlignment.Left:HorizontalAlignment.Right};
-        var line=new Border{Width=2,HorizontalAlignment=right?HorizontalAlignment.Left:HorizontalAlignment.Right,Background=p.Accent};
-        var handle=new Border{Width=3,Height=38,CornerRadius=new CornerRadius(2),Background=p.Soft};
+        resizeEdge=new Grid{Width=GripWidth};
+        resizeTint=new Border{Background=p.Accent,IsHitTestVisible=false};
+        resizeLine=new Border{Width=2,Background=p.Accent,IsHitTestVisible=false};
+        resizeHandle=new Border{Width=4,Height=56,CornerRadius=new CornerRadius(2),Background=p.Soft,
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
+        widthReadout=Ui.Text("",p.Text,11,true);
+        widthBadge=new Border{
+            Child=widthReadout,Background=p.Panel,BorderBrush=p.Accent,BorderThickness=new Thickness(1),
+            CornerRadius=new CornerRadius(7),Padding=new Thickness(7,3,7,3),
+            VerticalAlignment=VerticalAlignment.Center,Visibility=Visibility.Collapsed,IsHitTestVisible=false
+        };
         var hit=new FrameworkElementFactory(typeof(Border));
         hit.SetValue(Border.BackgroundProperty,Brushes.Transparent);
         resizeGrip.Template=new ControlTemplate(typeof(Thumb)){VisualTree=hit};
         resizeGrip.ToolTip="Drag to resize · Double-click to reset · Esc to cancel";
         AutomationProperties.SetName(resizeGrip,"Resize side panel");
         AutomationProperties.SetHelpText(resizeGrip,(string)resizeGrip.ToolTip);
-        edge.Children.Add(line);edge.Children.Add(handle);edge.Children.Add(resizeGrip);
-        root.Children.Add(edge);
+        resizeEdge.Children.Add(resizeTint);
+        resizeEdge.Children.Add(resizeLine);
+        resizeEdge.Children.Add(resizeHandle);
+        resizeEdge.Children.Add(resizeGrip);
+        root.Children.Add(resizeEdge);
+        root.Children.Add(widthBadge);
+        SyncResizeEdge(prefs.SidebarRight);
         void Highlight(){
-            bool active=resizeGrip.IsDragging||resizeGrip.IsMouseOver;
-            line.Opacity=resizeGrip.IsDragging?1:active?.65:0;
-            handle.Opacity=active?1:.42;
-            handle.Background=active?p.Accent:p.Soft;
+            bool dragging=resizeGrip.IsDragging;
+            bool active=dragging||resizeGrip.IsMouseOver;
+            resizeTint.Opacity=dragging?.14:active?.08:0;
+            resizeLine.Opacity=dragging?1:active?.75:0;
+            resizeHandle.Opacity=active?1:.58;
+            resizeHandle.Height=dragging?72:active?64:56;
+            resizeHandle.Background=active?p.Accent:p.Soft;
+            widthBadge.Visibility=dragging?Visibility.Visible:Visibility.Collapsed;
+            if(dragging)widthReadout.Text=$"{(int)Math.Round(Width)} px";
         }
         Highlight();
         resizeGrip.MouseEnter+=(_,_)=>Highlight();
@@ -88,13 +128,15 @@ internal sealed partial class MapleDesk
             e.Handled=true;
             CommitWidth(DefaultPanelWidth);
         };
-        // The Thumb moves with the inner edge. Reference the launcher-side edge
-        // instead of accumulating relative deltas from a moving control. Use
-        // screen coordinates: on a right rail the panel's own left edge moves as
-        // the width changes, so panel-relative X would feed back into the drag.
-        double ScreenX()=>PointToScreen(Mouse.GetPosition(this)).X/VisualTreeHelper.GetDpi(this).DpiScaleX;
+        // Read the hardware cursor position in screen coordinates so moving the
+        // panel on a right rail never feeds back into the drag delta.
+        double ScreenX(){
+            double scale=VisualTreeHelper.GetDpi(this).DpiScaleX;
+            if(GetCursorPos(out var pt))return pt.X/scale;
+            return PointToScreen(Mouse.GetPosition(this)).X/scale;
+        }
         resizeGrip.DragStarted+=(_,_)=>{BeginResize(ScreenX());Highlight();};
-        resizeGrip.DragDelta+=(_,_)=>ResizeTo(ScreenX());
+        resizeGrip.DragDelta+=(_,_)=>{ResizeTo(ScreenX());if(widthReadout!=null)widthReadout.Text=$"{(int)Math.Round(Width)} px";};
         resizeGrip.DragCompleted+=(_,e)=>{EndResize(e.Canceled);Highlight();};
         // A right-rail drag tracks the pointer against the fixed launcher edge.
         // Width grows as the pointer moves left, so the delta is inverted in ResizeTo.
@@ -102,9 +144,24 @@ internal sealed partial class MapleDesk
         return root;
     }
 
+    void ApplyWidth(int next)
+    {
+        // When the window is live and anchored to a rail, move and resize in a
+        // single Win32 call so a right-rail drag never flickers over the rail.
+        if(IsVisible&&PresentationSource.FromVisual(this)!=null&&bar.PanelFrameFor(next) is { } frame){
+            var hwnd=new WindowInteropHelper(this).Handle;
+            if(hwnd!=0){
+                SetWindowPos(hwnd,0,frame.L,frame.T,frame.Width,frame.Height,SwpNoZOrder|SwpNoActivate);
+                if(Math.Abs(Width-next)<=1)return;
+            }
+        }
+        Width=next;
+        if(prefs.SidebarRight)bar.AnchorPanel();
+    }
+
     void BeginResize(double x)
     {
-        startWidth=(int)Width;
+        startWidth=(int)Math.Round(Width);
         grabX=x;
         ToolTipService.SetIsEnabled(resizeGrip,false);
     }
@@ -114,11 +171,8 @@ internal sealed partial class MapleDesk
         // travels left, so the delta is inverted.
         double delta=x-grabX;
         int next=PanelWidthFor(startWidth+(int)Math.Round(prefs.SidebarRight?-delta:delta),availableWidth);
-        if(Width==next)return;
-        Width=next;
-        // A right rail anchors the panel to the rail, so keep its left edge in
-        // place as the width changes.
-        if(prefs.SidebarRight)bar.AnchorPanel();
+        if(Math.Abs(Width-next)<.5)return;
+        ApplyWidth(next);
         // Reflow this window immediately, but coalesce expensive desktop moves.
         if(prefs.Pinned&&!resizePulse.IsEnabled)resizePulse.Start();
     }
@@ -126,19 +180,19 @@ internal sealed partial class MapleDesk
     {
         resizePulse.Stop();
         ToolTipService.SetIsEnabled(resizeGrip,true);
-        if(canceled||Width==startWidth){
-            Width=startWidth;
+        int current=(int)Math.Round(Width);
+        if(canceled||current==startWidth){
+            ApplyWidth(startWidth);
             bar.ReserveSide();
-            if(prefs.SidebarRight)bar.AnchorPanel();
-        }else CommitWidth((int)Width);
+        }else CommitWidth(current);
     }
     void CommitWidth(int width)
     {
-        Width=PanelWidthFor(width,availableWidth);
+        int fit=PanelWidthFor(width,availableWidth);
+        ApplyWidth(fit);
         bar.ReserveSide();
-        if(prefs.SidebarRight)bar.AnchorPanel();
-        if(prefs.SidePanelWidth==width)return;
-        prefs.SidePanelWidth=width;
+        if(prefs.SidePanelWidth==fit)return;
+        prefs.SidePanelWidth=fit;
         SavePrefs();
     }
 }

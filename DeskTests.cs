@@ -129,7 +129,7 @@ internal sealed partial class MapleDesk
                 .Where(b=>Shown(b)&&b.ActualWidth>0&&b.ActualHeight>0)
                 .Where(b=>{
                     double x=b.TranslatePoint(new Point(),view).X;
-                    return x<0||x+b.ActualWidth>MinPanelWidth-10;
+                    return x<0||x+b.ActualWidth>MinPanelWidth-GripWidth;
                 }).Select(AutomationProperties.GetName).ToList();
             test(outside.Count==0,name+" narrow panel buttons clear resize edge "+string.Join(", ",outside));
             test(panelTitle.TranslatePoint(new Point(panelTitle.ActualWidth,0),brand).X<=
@@ -186,7 +186,7 @@ internal sealed partial class MapleDesk
         test(HasIcon(Model,Lucide.Check)&&HasIcon("sample-model",Lucide.ChevronRight),"model selector marks only the current model");
         Click("Back");
         var initialModel=Model;
-        const string alias=NemotronSession.ModelId,other="qwen4-35b-sample",nemotron="Nemotron-Cascade-3-30b-a3b (AMD)";
+        const string alias=NemotronSession.ModelId,other="qwen4-35b-petpig",nemotron="Nemotron-Cascade-3-30b-a3b (AMD)";
         prefs.Models[active]=alias;
         ApplyCatalog(new([alias,other]));
         var example=new ReplyInfo(active,alias,[],0);
@@ -319,8 +319,8 @@ internal sealed partial class MapleDesk
         void Reflow(int width,int height){
             var size=new Size(SideBar.ThicknessDip+width,height);
             pair.Measure(size);pair.Arrange(new Rect(size));pair.UpdateLayout();
-            test(view.ActualWidth==width&&view.ActualHeight==height&&resizeGrip.ActualWidth==10&&
-                resizeGrip.ActualHeight==height&&resizeGrip.TranslatePoint(new Point(),view).X==width-10&&
+            test(view.ActualWidth==width&&view.ActualHeight==height&&resizeGrip.ActualWidth==GripWidth&&
+                resizeGrip.ActualHeight==height&&resizeGrip.TranslatePoint(new Point(),view).X==width-GripWidth&&
                 new[]{1d,height/2d,height-1d}.All(y=>
                     System.Windows.Media.VisualTreeHelper.HitTest(view,new Point(width-3,y))?.VisualHit is { } hit&&
                     (hit==resizeGrip||resizeGrip.IsAncestorOf(hit))),
@@ -329,7 +329,7 @@ internal sealed partial class MapleDesk
         void CheckArt(){
             var art=Strip.Descendants(view).OfType<ValleyArt>().First(a=>a.ActualHeight>0);
             var area=art.TransformToAncestor(view).TransformBounds(new Rect(art.RenderSize));
-            test(Math.Abs(area.Width/area.Height-390d/126)<.01&&area.Right<Width-10,"banner remains proportional while resizing");
+            test(Math.Abs(area.Width/area.Height-390d/126)<.01&&area.Right<=Width-GripWidth,"banner remains proportional while resizing");
         }
         FitWidth(2536);
         test(Width==426&&PanelWidthFor(int.MinValue,2536)==360&&PanelWidthFor(int.MaxValue,2536)==1690&&
@@ -366,7 +366,7 @@ internal sealed partial class MapleDesk
         BeginResize(740);ResizeTo(-900);EndResize(false);Reflow(360,640);
         test(input.Text=="Draft for REACH"&&composer.ActualWidth==328&&
             Strip.Descendants(composer).OfType<Button>().Count(b=>b.ActualWidth>24&&
-                b.TranslatePoint(new Point(b.ActualWidth,0),view).X<350)>=5,"narrow composer actions fit and preserve draft");
+                b.TranslatePoint(new Point(b.ActualWidth,0),view).X<=MinPanelWidth-GripWidth)>=5,"narrow composer actions fit and preserve draft");
         Verify.Export(pair,Path.Combine(path,"AI-narrow"+suffix+".png"));
         input.Clear();
         Switch("Calendar",Emblem.Calendar,640);
@@ -402,8 +402,12 @@ internal sealed partial class MapleDesk
             if(file!=null)Verify.Export(flipped,Path.Combine(path,file+suffix+"-right.png"));
         }
         CommitWidth(DefaultPanelWidth);
+        SyncResizeEdge(true);
         FlipSwitch("Maple AI",Emblem.Assistant,1040,"Side-AI");
+        test(resizeGrip.ActualWidth==GripWidth&&resizeGrip.TranslatePoint(new Point(),view).X==0,
+            "right rail moves resize grip to the left inner edge");
         FlipSwitch("Calendar",Emblem.Calendar,1040,"Side-Calendar");
+        SyncResizeEdge(false);
         test(!rightRail.Right||rightRail.Face.ActualWidth==SideBar.ThicknessDip,
             "right rail keeps the 24-DIP launcher width");
         flipped.Children.Clear();rightRail.Close();

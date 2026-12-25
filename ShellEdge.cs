@@ -28,17 +28,29 @@ internal sealed class ShellEdge : IDisposable
         public Box Area;
         public nint Param;
     }
+    private readonly record struct TrayId(nint Window,int ProcessId,long Started);
     [DllImport("user32")] static extern nint MonitorFromPoint(long point, int flags);
+    [DllImport("user32")] static extern nint MonitorFromWindow(nint window, int flags);
     [DllImport("user32", EntryPoint="GetMonitorInfoW")] static extern bool MonitorDetails(nint monitor, ref MonitorInfo info);
     [DllImport("user32")] internal static extern uint GetDpiForSystem();
     [DllImport("user32")] static extern uint GetDpiForWindow(nint window);
     [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out Box rect);
     [DllImport("user32")] static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int width, int height, int flags);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern nint GetDesktopWindow();
+    [DllImport("user32")] static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32")] static extern bool IsIconic(nint hwnd);
+    [DllImport("user32")] static extern bool ShowWindow(nint hwnd, int cmd);
+    [DllImport("user32", EntryPoint="GetClassNameW", CharSet=CharSet.Unicode)] static extern int GetClassName(nint hwnd, char[] buffer, int maxCount);
+    delegate void WinEventProc(nint hook, uint evt, nint hwnd, int idObject, int idChild, uint thread, uint time);
+    [DllImport("user32")] static extern nint SetWinEventHook(uint eventMin, uint eventMax, nint hmod, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32")] static extern bool UnhookWinEvent(nint hook);
     [DllImport("user32")] static extern bool RegisterHotKey(nint h, int id, uint mods, uint key);
     [DllImport("user32")] static extern bool UnregisterHotKey(nint h, int id);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string message);
     [DllImport("shell32")] static extern nuint SHAppBarMessage(uint msg, ref AppbarData data);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern nint FindWindow(string className,string? title);
+    [DllImport("user32", EntryPoint="FindWindowExW", CharSet=CharSet.Unicode)] static extern nint FindWindowEx(nint parent,nint after,string className,string? title);
     [DllImport("user32")] static extern nint GetShellWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window,out int pid);
     [DllImport("user32",EntryPoint="SystemParametersInfoW",SetLastError=true)]
@@ -46,11 +58,20 @@ internal sealed class ShellEdge : IDisposable
     [DllImport("user32",EntryPoint="SendNotifyMessageW")] static extern bool Notify(nint window,uint message,nuint param,nint data);
     const uint SetWork=0x002f, SettingChange=0x001A;
     [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(nint h,int k,ref int v,int size);
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint h,int k,out Box v,int size);
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint h,int k,out int v,int size);
     [DllImport("user32",EntryPoint="GetWindowLongPtrW")] static extern nint GetStyle(nint h,int k);
     [DllImport("user32",EntryPoint="SetWindowLongPtrW")] static extern nint SetStyle(nint h,int k,nint v);
     const uint New=0, Remove=1, Query=2, Set=3, Activate=6, Changed=9;
-    const int NoActivate=0x10, NoResizeMove=3;
+    const int NoActivate=0x10, NoResizeMove=3, SwShowNoActivate=4;
+    const nint HwndTopmost=-1, HwndBottom=1;
+    const long WsExTopmost=0x8, WsExTransparent=0x20;
+    const int DwmwaExtendedFrameBounds=9, DwmwaCloaked=14;
+    const uint EventSystemForeground=0x0003, WinEventSkipOwnProcess=0x0002;
     const int KeyId=0x4d42;
+    static readonly List<ShellEdge> activeEdges=[];
+    static readonly WinEventProc foregroundProc=OnForegroundChanged;
+    static nint foregroundHook;
     readonly nint hwnd;
     readonly HwndSource source;
     readonly Action? focus;
@@ -63,8 +84,12 @@ internal sealed class ShellEdge : IDisposable
     readonly uint taskbar=RegisterWindowMessage("TaskbarCreated");
     readonly DispatcherTimer move;
     bool registered, refreshRegistration, changing, behind, disposed;
+    TrayId? trayAtRegistration;
+    int reasserts, registrationFailures;
     internal bool RustyFiles {get;private set;}
+    internal bool Behind => behind;
     internal event Action? Attached;
+    internal event Action<bool>? ZOrderChanged;
     internal bool Waiting=>!registered&&!RustyFiles;
     internal string DockMode=>RustyFiles?(rustyArea.Reserve?"RustyFiles reserved":"RustyFiles overlay"):registered?"appbar":"waiting for tray";
     public bool HasHotkey {get;private set;}
@@ -100,18 +125,14 @@ internal sealed class ShellEdge : IDisposable
         move.Tick+=(_,_)=>{
             move.Stop();
             if(disposed)return;
-            if(refreshRegistration){
-                // TaskbarCreated can arrive while Explorer still owns the old
-                // reservation. ABM_NEW would reject the duplicate window.
-                refreshRegistration=false;
-                if(!RustyFiles || !RustyShell())Unregister();
-            }
             Register();
             Place();
         };
         source.AddHook(Callback);
+        TrackEdge(this);
         Register();
         Place();
+        EnsureZOrder();
         HasHotkey=focus!=null&&RegisterHotKey(hwnd,KeyId,0x4009,0x4A); // previous dock's Win+Alt+J
     }
     AppbarData Data()=>new(){Size=Marshal.SizeOf<AppbarData>(),Window=hwnd,Message=callback,Edge=side switch{Side.Left=>0u,Side.Right=>2u,_=>1u}};
@@ -121,8 +142,11 @@ internal sealed class ShellEdge : IDisposable
         // Windows can lose the reservation without moving the bar itself.
         // Only an explicit refit should bypass the normal SETPOS deduplication.
         reserved=null;
+        reasserts=0;
+        if(!registered)refreshRegistration=true;
         Register();
         Place();
+        EnsureZOrder(force:true);
     }
     public void ReservePanel(int width)
     {
@@ -135,13 +159,31 @@ internal sealed class ShellEdge : IDisposable
     {
         if(registered||RustyFiles)return;
         var d=Data();
-        registered=SHAppBarMessage(New,ref d)!=0;
+        var added=SHAppBarMessage(New,ref d);
+        if(added==0&&refreshRegistration){
+            // A restart announcement can also come from another shell component while
+            // Explorer still holds this registration. Converge on exactly one copy.
+            SHAppBarMessage(Remove,ref d);
+            added=SHAppBarMessage(New,ref d);
+        }
+        registered=added!=0;
+        if(registered){
+            refreshRegistration=false;
+            registrationFailures=0;
+            trayAtRegistration=ExplorerTray();
+        }else{
+            // Closing one edge and opening another can make Explorer reject the
+            // first replacement registration while it processes the removal.
+            // Retry promptly at first, then use the slower sign-in loop.
+            refreshRegistration=true;
+            registrationFailures++;
+        }
         if(!registered&&RustyShell()){
             RustyFiles=true;
             if(side==Side.Top)rustyTop=this;else rustySide=this;
         }
         // A tray can still be starting at sign-in. Keep the windows alive.
-        move.Interval=TimeSpan.FromMilliseconds(Waiting?2000:160);
+        move.Interval=TimeSpan.FromMilliseconds(Waiting?(registrationFailures<8?100:2000):160);
         if(Waiting)move.Start();
         else{Attached?.Invoke();Attached=null;}
     }
@@ -155,9 +197,17 @@ internal sealed class ShellEdge : IDisposable
         if(!registered)return;
         registered=false;
         reserved=null;
+        trayAtRegistration=null;
+        reasserts=0;
+        registrationFailures=0;
         var d=Data();
         SHAppBarMessage(Remove,ref d);
     }
+    bool InEffect(Box area,Box work)=>side switch{
+        Side.Left=>work.L>=area.R,
+        Side.Right=>work.R<=area.L,
+        _=>work.T>=area.B
+    };
     void Place()
     {
         if(RustyFiles){LayoutRusty();return;}
@@ -183,14 +233,15 @@ internal sealed class ShellEdge : IDisposable
             }else d.Area.B=d.Area.T+Height;
             // Explorer notifies the other edge on each SETPOS. A stable rectangle
             // must not cause the two bars to keep renegotiating one another.
-            if(!d.Area.Equals(reserved)){
-                var r=SHAppBarMessage(Set,ref d);
-                // Only remember a rectangle Windows accepted, so a rejected set is retried.
-                if(r!=0)reserved=d.Area;
-                // Explorer can reject a set while a shell change is in flight. Try
-                // again on the next tick instead of leaving the old reservation.
-                else if(!move.IsEnabled)move.Start();
-            }
+            bool changed=!d.Area.Equals(reserved);
+            bool missing=!InEffect(d.Area,display.Work);
+            if(changed)reasserts=0;
+            if(changed||(missing&&reasserts<3)){
+                if(!changed)reasserts++;
+                SHAppBarMessage(Set,ref d);
+                reserved=d.Area;
+                if(!move.IsEnabled)move.Start();
+            }else if(!missing)reasserts=0;
             var b=d.Area;
             // When pinned, the panel occupies the rest of the reserved width.
             int rail=(int)Math.Round(leftWidth*scale);
@@ -201,8 +252,90 @@ internal sealed class ShellEdge : IDisposable
     }
     void Position(Box b)
     {
-        if(b.Width>0 && b.Height>0 && !b.Equals(Bounds))
-            SetWindowPos(hwnd,behind?1:-1,b.L,b.T,b.Width,b.Height,NoActivate);
+        if(b.Width<=0 || b.Height<=0)return;
+        if(!b.Equals(Bounds))
+            SetWindowPos(hwnd,behind?HwndBottom:HwndTopmost,b.L,b.T,b.Width,b.Height,NoActivate);
+        else if(!behind && !IsTopmost(hwnd))
+            SetWindowPos(hwnd,HwndTopmost,0,0,0,0,NoResizeMove|NoActivate);
+    }
+    internal static bool CoversScreen(Box frame,Box screen)=>
+        frame.L<=screen.L && frame.T<=screen.T && frame.R>=screen.R && frame.B>=screen.B;
+    internal static bool IsShellOrDesktopClass(string className)=>
+        className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+    static bool IsTopmost(nint h)=>(GetStyle(h,-20)&WsExTopmost)!=0;
+    static string ClassName(nint h)
+    {
+        var buf=new char[128];
+        int len=GetClassName(h,buf,buf.Length);
+        return len>0?new string(buf,0,len):"";
+    }
+    // Only yield to a genuine, visible, non-cloaked foreground fullscreen window
+    // on the primary monitor. Ignore secondary-monitor fullscreen, desktop shells,
+    // transparent overlays, and maximized windows that stay inside the work area.
+    internal static bool IsPrimaryFullscreen()
+    {
+        nint fg=GetForegroundWindow();
+        if(fg==0||fg==GetDesktopWindow()||fg==GetShellWindow())return false;
+        if(!IsWindowVisible(fg)||IsIconic(fg))return false;
+        if(GetWindowThreadProcessId(fg,out int pid)==0||pid==Environment.ProcessId)return false;
+        if((GetStyle(fg,-20)&WsExTransparent)!=0)return false;
+        if(DwmGetWindowAttribute(fg,DwmwaCloaked,out int cloaked,4)==0&&cloaked!=0)return false;
+        string cls=ClassName(fg);
+        if(IsShellOrDesktopClass(cls))return false;
+        if(cls=="GPUI::Window"&&Owner(fg)=="rustyfiles")return false;
+        nint primary=MonitorFromPoint(0,1);
+        if(MonitorFromWindow(fg,0)!=primary)return false;
+        Box frame;
+        if(DwmGetWindowAttribute(fg,DwmwaExtendedFrameBounds,out frame,Marshal.SizeOf<Box>())!=0
+            &&!GetWindowRect(fg,out frame))return false;
+        return CoversScreen(frame,Primary().Screen);
+    }
+    internal static void SyncWindowZOrder(Window? window,bool yieldBehind,bool force=false)
+    {
+        if(window==null||!window.IsVisible)return;
+        var h=new WindowInteropHelper(window).Handle;
+        if(h==0)return;
+        if(IsIconic(h))ShowWindow(h,SwShowNoActivate);
+        bool top=IsTopmost(h);
+        if(yieldBehind?(top||force):(!top||force))
+            SetWindowPos(h,yieldBehind?HwndBottom:HwndTopmost,0,0,0,0,NoResizeMove|NoActivate);
+    }
+    internal void EnsureZOrder(bool force=false)
+    {
+        if(disposed)return;
+        if(IsIconic(hwnd))ShowWindow(hwnd,SwShowNoActivate);
+        ApplyZOrder(IsPrimaryFullscreen(),force);
+    }
+    void ApplyZOrder(bool wantBehind,bool force=false)
+    {
+        if(disposed)return;
+        bool changed=wantBehind!=behind;
+        bool missingTop=!wantBehind&&!IsTopmost(hwnd);
+        if(!changed&&!force&&!missingTop)return;
+        behind=wantBehind;
+        SetWindowPos(hwnd,behind?HwndBottom:HwndTopmost,0,0,0,0,NoResizeMove|NoActivate);
+        if(changed||force)ZOrderChanged?.Invoke(behind);
+    }
+    static void TrackEdge(ShellEdge edge)
+    {
+        activeEdges.Add(edge);
+        if(foregroundHook==0)
+            foregroundHook=SetWinEventHook(EventSystemForeground,EventSystemForeground,0,foregroundProc,0,0,WinEventSkipOwnProcess);
+    }
+    static void UntrackEdge(ShellEdge edge)
+    {
+        activeEdges.Remove(edge);
+        if(activeEdges.Count==0&&foregroundHook!=0){
+            UnhookWinEvent(foregroundHook);
+            foregroundHook=0;
+        }
+    }
+    static void OnForegroundChanged(nint hook,uint evt,nint hwnd,int idObject,int idChild,uint thread,uint time)
+    {
+        if(activeEdges.Count==0)return;
+        bool fullscreen=IsPrimaryFullscreen();
+        for(int i=activeEdges.Count-1;i>=0;i--)
+            activeEdges[i].ApplyZOrder(fullscreen);
     }
     static string? Owner(nint window)
     {
@@ -211,6 +344,25 @@ internal sealed class ShellEdge : IDisposable
             using var process=System.Diagnostics.Process.GetProcessById(pid);
             return process.ProcessName.ToLowerInvariant();
         }catch(Exception e)when(e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){return null;}
+    }
+    static TrayId? ExplorerTray()
+    {
+        nint after=0;
+        while((after=FindWindowEx(0,after,"Shell_TrayWnd",null))!=0){
+            if(GetWindowThreadProcessId(after,out int pid)==0)continue;
+            try{
+                using var process=System.Diagnostics.Process.GetProcessById(pid);
+                if(process.ProcessName.Equals("explorer",StringComparison.OrdinalIgnoreCase))
+                    return new TrayId(after,pid,process.StartTime.ToFileTimeUtc());
+            }catch(Exception e)when(e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){}
+        }
+        return null;
+    }
+    bool ExplorerRestarted()
+    {
+        if(!registered)return true;
+        var now=ExplorerTray();
+        return trayAtRegistration is not { } then||now is not { } current||!then.Equals(current);
     }
     static bool RustyShell()
     {
@@ -298,14 +450,26 @@ internal sealed class ShellEdge : IDisposable
         if(msg==callback){
             if(w==1 && !changing)move.Start(); // ABN_POSCHANGED
             if(w==2){
-                behind=l!=0;
-                SetWindowPos(h,behind?1:-1,0,0,0,0,NoResizeMove|NoActivate);
+                // Verify fullscreen against the actual primary-monitor foreground window
+                // so false-positive or dropped Explorer notifications never hide the bar.
+                bool fullscreen=l!=0&&IsPrimaryFullscreen();
+                ApplyZOrder(fullscreen,force:true);
+                if(l!=0&&!fullscreen&&!move.IsEnabled)move.Start();
             }
         }else if(msg==taskbar){
-            refreshRegistration=true;move.Start();
+            reasserts=0;
+            // A component can replay this announcement while the existing
+            // reservation is still active. Do not churn a healthy registration.
+            if(ExplorerRestarted()&&!(reserved is { } active&&InEffect(active,Primary().Work))){
+                registered=false;
+                reserved=null;
+                trayAtRegistration=null;
+                refreshRegistration=true;
+            }
+            move.Start();
             RustyTheme.OnTaskbarCreated();
         }
-        else if(msg==0x007E||msg==0x02E0||(RustyFiles&&!arranging&&msg==SettingChange&&w==SetWork)){move.Start();}
+        else if(msg==0x007E||msg==0x02E0||(msg==SettingChange&&w==SetWork&&(RustyFiles?!arranging:(!changing&&registered&&reserved is { } r&&!InEffect(r,Primary().Work))))){move.Start();}
         else if(msg==0x0312 && w==KeyId && focus!=null){source.Dispatcher.BeginInvoke(focus);handled=true;}
         else if(registered && !changing && (msg==0x0006||msg==0x0047)){
             var d=Data();
@@ -318,6 +482,7 @@ internal sealed class ShellEdge : IDisposable
         if(disposed)return;
         disposed=true;
         move.Stop();
+        UntrackEdge(this);
         if(HasHotkey)UnregisterHotKey(hwnd,KeyId);
         Unregister();
         source.RemoveHook(Callback);
