@@ -13,6 +13,10 @@ $daily=Join-Path $source 'themes\Windhawk\Maple-Daily'
 if(!(Test-Path -LiteralPath "$daily\Maple-Daily.js")){throw 'Build the optional Maple Daily preset as described in README.md before packaging.'}
 & pwsh -NoProfile -File "$source\native\Build-Gpu.ps1" -SdkRoot $SdkRoot
 if($LASTEXITCODE){throw 'Native build failed'}
+$null=New-Item -ItemType Directory -Path $stage -Force
+$taskbarHelper="$stage\MapleTaskbar.exe"
+& $compiler /nologo /optimize+ /target:winexe /platform:x64 /define:TASKBAR_HELPER "/out:$taskbarHelper" "$source\TaskbarPalette.cs" "$source\WindhawkPalette.cs"
+if($LASTEXITCODE){throw 'Taskbar helper build failed'}
 foreach($kind in $Edition){
     $bundle="$stage\$kind\Maple Bar"
     $payload="$bundle\Files"
@@ -26,6 +30,7 @@ foreach($kind in $Edition){
     $files=[ordered]@{
         'MapleBar.exe'="$pub\MapleBar.exe"
         'MapleGpu.exe'="$pub\MapleGpu.exe"
+        'MapleTaskbar.exe'=$taskbarHelper
         'MapleDiscord.mjs'="$pub\MapleDiscord.mjs"
         'MapleWeb.mjs'="$pub\MapleWeb.mjs"
         'Maple Mono License.txt'="$source\Fonts\LICENSE.txt"
@@ -51,7 +56,7 @@ foreach($kind in $Edition){
     [IO.File]::WriteAllLines($manifest,[string[]]$entries,[Text.UTF8Encoding]::new($false))
     $setup="$bundle\Install Maple Bar.exe"
     $flags=@('/nologo','/optimize+','/target:winexe','/platform:x64','/r:Microsoft.CSharp.dll',
-        '/r:System.Drawing.dll','/r:System.Windows.Forms.dll',"/win32icon:$source\Maple.ico",
+        '/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll',"/win32icon:$source\Maple.ico",
         "/win32manifest:$source\app.manifest","/resource:$manifest,payload.sha256",
         "/resource:$source\docs\images\Maple-Sunset.png,sunset.png")
     if(!$self){$flags+='/define:COMPACT'}

@@ -5,8 +5,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -155,5 +159,126 @@ internal sealed class MapleInstall
         Verify(folder);
         foreach(string path in new[]{menu,startup})if(Shortcut(path,false))File.Delete(path);
         RemoveKnownFiles(folder);
+    }
+    internal bool HasTaskbarHelper {get {return files.ContainsKey("MapleTaskbar.exe");}}
+    internal static bool WindhawkInstalled(){
+        using(var mods=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Windhawk\Engine\Mods"))
+            return mods!=null;
+    }
+    internal static bool TaskbarSyncInstalled(){
+        return File.Exists(Path.Combine(Special(Environment.SpecialFolder.ProgramFiles),"MapleBarTaskbar","MapleTaskbar.exe"));
+    }
+    internal void EnableUserSyncPreferences(){
+        using(var key=Registry.CurrentUser.CreateSubKey(@"Software\MapleBar")){
+            key.SetValue("SyncWindowsColors",1,RegistryValueKind.DWord);
+            key.SetValue("SyncWindhawk",1,RegistryValueKind.DWord);
+        }
+    }
+    internal void InstallTaskbarSyncElevated(){
+        if(!HasTaskbarHelper)return;
+        EnableUserSyncPreferences();
+        string sid=WindowsIdentity.GetCurrent().User.Value;
+        var psi=new ProcessStartInfo(Application.ExecutablePath,"--install-taskbar-sync "+sid){
+            UseShellExecute=true,Verb="runas",WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory
+        };
+        try{
+            using(var proc=Process.Start(psi)){
+                if(proc==null)throw new IOException("Could not start elevated taskbar sync installer.");
+                proc.WaitForExit();
+                if(proc.ExitCode!=0)throw new IOException("Taskbar sync setup returned code "+proc.ExitCode+".");
+            }
+        }catch(System.ComponentModel.Win32Exception ex){
+            if(ex.NativeErrorCode==1223)
+                throw new InvalidOperationException("Administrator approval was canceled. Maple Bar is installed, without Windows taskbar sync.");
+            throw;
+        }
+    }
+    internal void ApplyTaskbarSyncAdmin(string userSid){
+        VerifySource();
+        if(!HasTaskbarHelper)throw new IOException("This package does not contain MapleTaskbar.exe.");
+        var me=WindowsIdentity.GetCurrent();
+        if(!new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new InvalidOperationException("Administrator approval is required to install taskbar sync.");
+        string helperSrc=Path.Combine(source,"MapleTaskbar.exe");
+        string dir=Path.Combine(Special(Environment.SpecialFolder.ProgramFiles),"MapleBarTaskbar");
+        string dest=Path.Combine(dir,"MapleTaskbar.exe");
+        var security=new DirectorySecurity();
+        security.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)");
+        if(!Directory.Exists(dir)){
+            Directory.CreateDirectory(dir,security);
+        }else{
+            CheckPath(dir);
+            Directory.SetAccessControl(dir,security);
+        }
+        string tmp=Path.Combine(dir,Guid.NewGuid().ToString("N")+".tmp");
+        try{
+            File.Copy(helperSrc,tmp,false);
+            if(File.Exists(dest)){
+                CheckPath(dest);
+                File.Replace(tmp,dest,null);
+            }else{
+                File.Move(tmp,dest);
+            }
+        }finally{
+            if(File.Exists(tmp))File.Delete(tmp);
+        }
+        RegisterTaskbarTask(dest,dir,userSid);
+        ImportWindhawkProfiles();
+    }
+    static void RegisterTaskbarTask(string dest,string dir,string userSid){
+        dynamic scheduler=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+        try{
+            scheduler.Connect();
+            dynamic root=scheduler.GetFolder(@"\");
+            dynamic def=scheduler.NewTask(0);
+            def.RegistrationInfo.Description="Apply the selected Maple Bar palette to the Windhawk Blob taskbar. No automatic triggers.";
+            def.Principal.UserId=userSid;
+            def.Principal.LogonType=3;
+            def.Principal.RunLevel=1;
+            def.Settings.AllowDemandStart=true;
+            def.Settings.DisallowStartIfOnBatteries=false;
+            def.Settings.StopIfGoingOnBatteries=false;
+            def.Settings.ExecutionTimeLimit="PT30S";
+            def.Settings.MultipleInstances=1;
+            dynamic act=def.Actions.Create(0);
+            act.Path=dest;
+            act.WorkingDirectory=dir;
+            string sddl="O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;"+userSid+")";
+            // TASK_CREATE_OR_UPDATE (6) | TASK_DONT_ADD_PRINCIPAL_ACE (0x10) = 0x16
+            root.RegisterTaskDefinition("MapleBar-TaskbarTheme",def,0x16,userSid,null,3,sddl);
+        }finally{
+            Marshal.FinalReleaseComObject(scheduler);
+        }
+    }
+    static void ImportWindhawkProfiles(){
+        string windhawkDir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Guide","themes","Windhawk");
+        if(!Directory.Exists(windhawkDir))return;
+        string[] mods={
+            "windows-11-taskbar-styler",
+            "windows-11-start-menu-styler",
+            "windows-11-notification-center-styler",
+            "windows-11-file-explorer-styler"
+        };
+        var serializer=new JavaScriptSerializer();
+        foreach(string modName in mods){
+            string jsonPath=Path.Combine(windhawkDir,modName+".json");
+            if(!File.Exists(jsonPath))continue;
+            using(var mod=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Windhawk\Engine\Mods\"+modName,true)){
+                if(mod==null)continue;
+                var map=serializer.Deserialize<Dictionary<string,object>>(File.ReadAllText(jsonPath,Encoding.UTF8));
+                if(map==null)continue;
+                using(var settings=mod.CreateSubKey("Settings")){
+                    foreach(var kv in map){
+                        if(kv.Value is int)settings.SetValue(kv.Key,(int)kv.Value,RegistryValueKind.DWord);
+                        else if(kv.Value is bool)settings.SetValue(kv.Key,(bool)kv.Value?1:0,RegistryValueKind.DWord);
+                        else if(kv.Value!=null)settings.SetValue(kv.Key,kv.Value.ToString(),RegistryValueKind.String);
+                    }
+                }
+                int stamp=(int)((long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalSeconds&0x7fffffff);
+                object prev=mod.GetValue("SettingsChangeTime");
+                if(prev is int && (int)prev==stamp)stamp^=1;
+                mod.SetValue("SettingsChangeTime",stamp,RegistryValueKind.DWord);
+            }
+        }
     }
 }
