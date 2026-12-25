@@ -408,6 +408,17 @@ internal sealed partial class MapleDesk
             "right rail moves resize grip to the left inner edge");
         FlipSwitch("Calendar",Emblem.Calendar,1040,"Side-Calendar");
         SyncResizeEdge(false);
+        // Verify the mirrored bottom theme artwork renders inside the right rail (not clipped off-screen).
+        int railX=(int)Width;
+        var rightBmp=new System.Windows.Media.Imaging.RenderTargetBitmap(railX+SideBar.ThicknessDip,1040,96,96,System.Windows.Media.PixelFormats.Pbgra32);
+        rightBmp.Render(flipped);
+        var bgPx=new byte[4];var artPx=new byte[SideBar.ThicknessDip*125*4];
+        rightBmp.CopyPixels(new Int32Rect(railX+SideBar.ThicknessDip/2,500,1,1),bgPx,4,0);
+        rightBmp.CopyPixels(new Int32Rect(railX,1040-125,SideBar.ThicknessDip,125),artPx,SideBar.ThicknessDip*4,0);
+        int artDiff=0;
+        for(int i=0;i<artPx.Length;i+=4)
+            if(Math.Abs(artPx[i]-bgPx[0])+Math.Abs(artPx[i+1]-bgPx[1])+Math.Abs(artPx[i+2]-bgPx[2])>24)artDiff++;
+        test(artDiff>100,p.Name+" right rail renders bottom theme artwork ("+artDiff+" px)");
         test(!rightRail.Right||rightRail.Face.ActualWidth==SideBar.ThicknessDip,
             "right rail keeps the 24-DIP launcher width");
         flipped.Children.Clear();rightRail.Close();

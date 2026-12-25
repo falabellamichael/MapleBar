@@ -88,15 +88,12 @@ internal sealed class SideBar : Window
     {
         protected override void OnRender(DrawingContext dc)
         {
-            // Mirror the scenery so the composition faces the panel on either edge.
-            if(right){
-                dc.PushTransform(new ScaleTransform(-1,1,ActualWidth/2,0));
-                dc.PushTransform(new TranslateTransform(ActualWidth,0));
-            }
+            // Mirror the scenery in-place around the rail center so it faces the panel on either edge.
+            if(right)dc.PushTransform(new ScaleTransform(-1,1,ActualWidth/2,0));
             try{
                 Draw(dc);
             }finally{
-                if(right){dc.Pop();dc.Pop();}
+                if(right)dc.Pop();
             }
         }
         void Draw(DrawingContext dc)
