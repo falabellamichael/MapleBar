@@ -1,10 +1,10 @@
 diff --git a/crates/rf-app/src/addons_page.rs b/crates/rf-app/src/addons_page.rs
-index b0130ca..6067f51 100644
+index 2bcf90e..663d1a6 100644
 --- a/crates/rf-app/src/addons_page.rs
 +++ b/crates/rf-app/src/addons_page.rs
-@@ -765,7 +765,10 @@ fn remove(id: String, cx: &mut App) {
- /// `extra`, off the interface thread.
- fn start_program(exe: std::path::PathBuf, extra: Option<&'static str>, cx: &mut App) {
+@@ -859,7 +859,10 @@ fn start_program(exe: std::path::PathBuf, extra: Option<&'static str>, cx: &mut
+ /// An add-on's program with rustyfiles' theme, language and look, and `extra` arguments after them.
+ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx: &mut App) {
      let s = cx.global::<crate::settings::Settings>();
 +    // RustyIsland follows Windows app mode only when started in system mode.
 +    let follow_apps = crate::themes::follows_maple() && exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rustyisland.exe"));
@@ -15,7 +15,7 @@ index b0130ca..6067f51 100644
          crate::settings::ThemePref::Dark => "dark",
 diff --git a/crates/rf-app/src/dock/icon_contrast.rs b/crates/rf-app/src/dock/icon_contrast.rs
 new file mode 100644
-index 0000000..8aa7e4a
+index 0000000..b0adad2
 --- /dev/null
 +++ b/crates/rf-app/src/dock/icon_contrast.rs
 @@ -0,0 +1,143 @@
@@ -23,7 +23,7 @@ index 0000000..8aa7e4a
 +//! dark mode and are never changed on disk.
 +use std::sync::{Arc, OnceLock};
 +
-+use gpui_kit::RenderImage;
++use gpui::RenderImage;
 +
 +use crate::settings::ThemePref;
 +use super::look::Palette;
@@ -163,7 +163,7 @@ index 0000000..8aa7e4a
 +    }
 +}
 diff --git a/crates/rf-app/src/dock/icon_levels.rs b/crates/rf-app/src/dock/icon_levels.rs
-index 8e185a2..207a120 100644
+index d5e5fa2..8e48d08 100644
 --- a/crates/rf-app/src/dock/icon_levels.rs
 +++ b/crates/rf-app/src/dock/icon_levels.rs
 @@ -24,6 +24,7 @@ pub const LIMIT: usize = 64;
@@ -226,10 +226,10 @@ index 8e185a2..207a120 100644
      fn the_picture_drawn_is_the_smallest_that_is_not_smaller_than_the_icon() {
          let l = set(&[44, 55, 69]);
 diff --git a/crates/rf-app/src/dock/left.rs b/crates/rf-app/src/dock/left.rs
-index 9290c99..6b83810 100644
+index e8d3695..a0eabe4 100644
 --- a/crates/rf-app/src/dock/left.rs
 +++ b/crates/rf-app/src/dock/left.rs
-@@ -793,7 +793,7 @@ impl Render for LeftIsland {
+@@ -820,7 +820,7 @@ impl Render for LeftIsland {
          // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
          // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
          let launchers = (self.pins_n > 0)
@@ -239,10 +239,10 @@ index 9290c99..6b83810 100644
              .filter(|p| !p.is_empty())
              .map(|pins| {
 diff --git a/crates/rf-app/src/dock/middle.rs b/crates/rf-app/src/dock/middle.rs
-index c522599..d2853ad 100644
+index 692dd7a..9ba8aa6 100644
 --- a/crates/rf-app/src/dock/middle.rs
 +++ b/crates/rf-app/src/dock/middle.rs
-@@ -1206,8 +1206,8 @@ impl MiddleIsland {
+@@ -1237,8 +1237,8 @@ impl MiddleIsland {
      }
  
      /// The left island's launchers: each app with its picture at `px` (device px), when it has come.
@@ -253,7 +253,7 @@ index c522599..d2853ad 100644
      }
  
      /// Win+1 .. Win+9 (issue 91): the `n`-th app of the island (pinned or running; the places and the separator do not count), as a
-@@ -1832,6 +1832,7 @@ impl Render for MiddleIsland {
+@@ -1863,6 +1863,7 @@ impl Render for MiddleIsland {
          let mut held_cell: Option<AnyElement> = None;
          let drop_fill = pal.hover_fill().hsla();
          let shadow_o = super::icon_shadow::opacity(pal, cx);
@@ -261,7 +261,7 @@ index c522599..d2853ad 100644
          for (ix, item) in self.items.iter().enumerate() {
              let Draw { x, w, held, dx, grow, up, opacity, mark, failed } = draws[ix];
              // (an app's or a place's picture on whole device pixels: `plan::whole_pixels`)
-@@ -1859,7 +1860,8 @@ impl Render for MiddleIsland {
+@@ -1890,7 +1891,8 @@ impl Render for MiddleIsland {
                      let show_title = running && w >= plan::TASK_TITLE_MIN_W;
                      let icon_side = if show_title { plan::TASK_ICON } else { plan::TASK_PIN_ICON };
                      let drawn_px = icon_side * scale;
@@ -269,9 +269,9 @@ index c522599..d2853ad 100644
 +                    let light = light_icons && matches!(item, DockItem::App(_));
 +                    let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.for_dock(drawn_px, light).clone()).or_else(|| self.icons.get(key)));
                      let picture: AnyElement = match shown {
-                         Some(img) => gpui_kit::img(img).size_full().into_any_element(),
+                         Some(img) => gpui::img(img).size_full().into_any_element(),
                          None => div()
-@@ -2010,7 +2012,8 @@ impl Render for MiddleIsland {
+@@ -2042,7 +2044,8 @@ impl Render for MiddleIsland {
                      // The picture kept at the size nearest above the one this icon is drawn at in this frame (device px: its width in
                      // dock units times the unit), so it is reduced by a quarter at most - and not at all at rest and at the peak.
                      let drawn_px = w * scale;
@@ -282,7 +282,7 @@ index c522599..d2853ad 100644
                      let under = shadow_o.zip(self.icon_srcs.get(ix).and_then(|k| k.as_ref())).and_then(|(o, (key, _))| Some((self.levels.get(key)?.shadow(drawn_px)?, o)));
                      let picture: AnyElement = match shown {
 diff --git a/crates/rf-app/src/dock/mod.rs b/crates/rf-app/src/dock/mod.rs
-index 27ad563..8a6c925 100644
+index 9412e85..2860048 100644
 --- a/crates/rf-app/src/dock/mod.rs
 +++ b/crates/rf-app/src/dock/mod.rs
 @@ -67,6 +67,7 @@ pub(crate) mod hyperisland;
@@ -294,10 +294,10 @@ index 27ad563..8a6c925 100644
  mod icon_shadow;
  mod icons;
 diff --git a/crates/rf-app/src/dock/tray_strip.rs b/crates/rf-app/src/dock/tray_strip.rs
-index 5ebb541..697c12f 100644
+index a97adaa..06792be 100644
 --- a/crates/rf-app/src/dock/tray_strip.rs
 +++ b/crates/rf-app/src/dock/tray_strip.rs
-@@ -111,6 +111,14 @@ enum OrderLoad {
+@@ -110,6 +110,14 @@ enum OrderLoad {
      Done,
  }
  
@@ -312,7 +312,7 @@ index 5ebb541..697c12f 100644
  pub struct TrayState {
      right: WeakEntity<RightIsland>,
      snap: Option<TraySnapshot>,
-@@ -132,8 +140,7 @@ pub struct TrayState {
+@@ -131,8 +139,7 @@ pub struct TrayState {
      /// taller than this.
      ovf: ts::OvfLimits,
      /// The pictures converted for the toolkit, with the icon generation they were made from.
@@ -322,7 +322,7 @@ index 5ebb541..697c12f 100644
      hover: Option<Source>,
      press: Option<PressState>,
      drag: Option<Drag>,
-@@ -210,16 +217,19 @@ impl TrayState {
+@@ -209,16 +216,19 @@ impl TrayState {
          let mut images = HashMap::new();
          for icon in self.icons() {
              let Some(pic) = &icon.picture else { continue };
@@ -345,7 +345,7 @@ index 5ebb541..697c12f 100644
          self.images = images;
          // what was held or pointed at may be gone
          if let Some(d) = self.drag
-@@ -341,7 +351,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
+@@ -340,7 +350,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
  pub fn shutdown(cx: &mut App) {
      if cx.has_global::<TrayState>() {
          let st = cx.remove_global::<TrayState>();
@@ -354,7 +354,7 @@ index 5ebb541..697c12f 100644
          retire(pictures, cx);
      }
  }
-@@ -618,7 +628,8 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
+@@ -617,7 +627,8 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
  /// `shadow` is how opaque the shadow under the picture is (`icon_shadow::opacity`), `None` for none.
  fn picture_of(st: &TrayState, i: usize, size: f32, scale: f32, pal: Palette, shadow: Option<f32>) -> AnyElement {
      let Some(icon) = st.icons().get(i) else { return div().size(px(size)).into_any_element() };
@@ -364,7 +364,7 @@ index 5ebb541..697c12f 100644
          // (at its own pixels when they are close to the place: sharp, not scaled to a blur; `ts::picture_size`)
          let own = img.size(0).width.0.max(0) as u32;
          let side = px(ts::picture_size(size, own, scale));
-@@ -1439,6 +1450,24 @@ mod tests {
+@@ -1438,6 +1449,24 @@ mod tests {
          assert_eq!(st.lay.overflow, vec![4, 5]);
      }
  
@@ -390,10 +390,10 @@ index 5ebb541..697c12f 100644
      fn a_picture_is_made_again_only_when_its_generation_moves() {
          let mut st = loaded(2560.0);
 diff --git a/crates/rf-app/src/lib.rs b/crates/rf-app/src/lib.rs
-index a099f61..745746f 100644
+index 2288e40..78416d3 100644
 --- a/crates/rf-app/src/lib.rs
 +++ b/crates/rf-app/src/lib.rs
-@@ -1697,6 +1697,7 @@ pub fn main() {
+@@ -1792,6 +1792,7 @@ pub fn main() {
          // (an update may have written the shortcuts again: the chosen icon goes back on them)
          if !dock {
              app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
@@ -402,7 +402,7 @@ index a099f61..745746f 100644
          rf_core::sort::set_turkish_collation(rf_win::encoding::user_locale_is_turkish());
          // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
 diff --git a/crates/rf-app/src/settings.rs b/crates/rf-app/src/settings.rs
-index 5266090..d56a20b 100644
+index 333d442..5e3c0e6 100644
 --- a/crates/rf-app/src/settings.rs
 +++ b/crates/rf-app/src/settings.rs
 @@ -102,26 +102,7 @@ impl SettingsExt for Settings {
@@ -433,7 +433,7 @@ index 5266090..d56a20b 100644
          ICON_THEME.store(match self.icon_theme {
              IconThemePref::Freedesktop => 2,
              IconThemePref::Windows | IconThemePref::Legacy => 0,
-@@ -180,6 +161,134 @@ pub fn start_renderer_mode(dock: bool) -> gpui_platform_windows::hybrid::Rendere
+@@ -186,6 +167,134 @@ pub fn start_renderer_mode(dock: bool) -> gpui_platform_windows::hybrid::Rendere
      renderer_mode(pref, dock)
  }
  
@@ -521,7 +521,7 @@ index 5266090..d56a20b 100644
 +                crate::themes::install(Some(theme));
 +                apply_window_mode(next.theme);
 +                cx.update_global::<Settings, _>(|s, _| next.adopt(s, &mut BASELINE.lock()));
-+                apply_component_theme(cx);
++                apply_window_theme(cx);
 +                crate::icon_theme::clear_caches();
 +                crate::image_cache::clear_for_pack_change(cx);
 +                crate::icon_theme::refresh_packs();
@@ -565,50 +565,35 @@ index 5266090..d56a20b 100644
 +    }
 +}
 +
- /// Windows switched between light and dark. With the system's theme the toolkit's widgets (the tooltips' card, menus, inputs) must
- /// follow as our palette does: their colours were set once, by [`apply_component_theme`] at start, and a hover tooltip kept the
+ /// Windows switched between light and dark. With the system's theme the tooltips, menus and inputs must
+ /// follow as our palette does: their colours were set once, by [`apply_window_theme`] at start, and a hover tooltip kept the
  /// old background under the new text (issue 954).
-@@ -192,7 +301,7 @@ pub fn follow_system_appearance(cx: &mut App) {
- /// Keeps gpui-component widgets (inputs, menus) in the same light/dark mode as our palette.
- pub fn apply_component_theme(cx: &mut App) {
-     use gpui_kit::component::theme::{Theme, ThemeMode};
--    match cx.global::<Settings>().theme {
-+    match crate::themes::maple_mode().unwrap_or(cx.global::<Settings>().theme) {
-         ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
-         ThemePref::Dark | ThemePref::Black => Theme::change(ThemeMode::Dark, None, cx),
-         ThemePref::System => Theme::sync_system_appearance(None, cx),
-@@ -214,11 +323,14 @@ pub fn apply_component_theme(cx: &mut App) {
-     // Tooltips take the menus' grey: the toolkit's dark popover is near-black. The Black theme keeps black.
-     let black = cx.global::<Settings>().theme == ThemePref::Black;
-     Theme::update(cx, |t| {
--        let p = match (black, t.mode.is_dark()) {
-+        let mut p = match (black, t.mode.is_dark()) {
-             (true, _) => crate::theme::Palette::black(),
-             (false, true) => crate::theme::Palette::dark(),
-             (false, false) => crate::theme::Palette::light(),
-         };
-+        if crate::themes::follows_maple() {
-+            crate::themes::apply(&mut p);
-+        }
-         t.popover = p.card_bg;
-         t.tokens.popover = p.card_bg.into();
-         t.popover_foreground = p.text;
+@@ -250,7 +359,8 @@ pub fn apply_window_theme(cx: &mut App) {
+     if let Some(panel) = crate::dock::panel_theme(cx) {
+         return panel.install(family, cx);
+     }
+-    let mut p = crate::theme::Palette::for_appearance(cx.global::<Settings>().theme, || cx.window_appearance());
++    let mode = crate::themes::maple_mode().unwrap_or(cx.global::<Settings>().theme);
++    let mut p = crate::theme::Palette::for_appearance(mode, || cx.window_appearance());
+     crate::themes::apply(&mut p);
+     p.install(family, cx);
+     // (the add-ons follow the same look: docs/addons.md)
 diff --git a/crates/rf-app/src/theme.rs b/crates/rf-app/src/theme.rs
-index d2f5a5e..922c671 100644
+index a4f2c49..3e9a86c 100644
 --- a/crates/rf-app/src/theme.rs
 +++ b/crates/rf-app/src/theme.rs
-@@ -487,6 +487,9 @@ pub fn popup_material(liquid: bool) -> WindowBackgroundAppearance {
- /// What a popup paints behind its content: on a Windows that gives it no Acrylic, the plain colour Windows 11 itself uses for a
- /// flyout without transparency; over the Acrylic, that colour a little see-through.
- pub fn popup_fill(p: &Palette) -> Option<Hsla> {
-+    if crate::themes::follows_maple() {
-+        return Some(p.card_bg);
-+    }
-     if black_popups() {
-         return Some(p.window_bg);
+@@ -574,6 +574,9 @@ impl Palette {
+     }
+ 
+     pub fn popup_fill(&self, surface: Popup, glass: Option<&crate::glass_watch::PopupGlass>) -> Hsla {
++        if crate::themes::follows_maple() {
++            return self.card_bg;
++        }
+         let look = Look { dark: self.dark, card: self.card_bg, tint_glass: self.custom_card, black_ground: self.black.then_some(self.window_bg) };
+         look.fill(surface, glass.is_none_or(|g| g.fallback()))
      }
 diff --git a/crates/rf-app/src/themes.rs b/crates/rf-app/src/themes.rs
-index 23ea0b8..30c0848 100644
+index 8deedfa..828c43a 100644
 --- a/crates/rf-app/src/themes.rs
 +++ b/crates/rf-app/src/themes.rs
 @@ -35,6 +35,7 @@ const ICON_EXTS: &[&str] = &["png", "svg", "ico"];
@@ -618,8 +603,8 @@ index 23ea0b8..30c0848 100644
 +    pub(crate) maple: bool,
      dark: Vec<(String, Hsla)>,
      light: Vec<(String, Hsla)>,
-     font: Option<String>,
-@@ -74,15 +75,35 @@ pub fn set(name: &str) {
+     // The dock can read just the glass tint without rebuilding a window palette.
+@@ -76,15 +77,35 @@ pub fn set(name: &str) {
      if now == name && !name.is_empty() {
          return;
      }
@@ -657,7 +642,7 @@ index 23ea0b8..30c0848 100644
  fn current() -> Option<Arc<Theme>> {
      CURRENT.read().ok()?.clone()
  }
-@@ -107,7 +128,7 @@ pub fn load(folder: &Path, name: &str) -> Theme {
+@@ -109,7 +130,7 @@ pub fn load(folder: &Path, name: &str) -> Theme {
      match std::fs::read(&file) {
          Ok(bytes) => match toml_text(&bytes) {
              Some(text) => match parse(&text) {

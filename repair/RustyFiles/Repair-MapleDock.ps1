@@ -14,10 +14,10 @@ $root = Join-Path $env:LOCALAPPDATA 'Programs\RustyFiles'
 $live = Join-Path $root 'current\rustyfiles.exe'
 $state = Join-Path $env:LOCALAPPDATA 'MapleBar\DockRepair'
 $patch = Join-Path $PSScriptRoot 'RustyFiles-Maple-appearance.patch'
-$patchHash = '22E60C286B334AE457DB7FF6C5C43BFB69A12F98F0C9FB53D5840495B2BBD469'
-$stock133 = 'D777C1853EC20584FB5275BCCE94FF44EC20DD4DFAF4873E9951732961FF8FA4'
-$published133 = '6C6A75B7103FEB670B7010B8A6F250A8A236C995B8C160911524EDED3CF12930'
-$releaseUrl = 'https://github.com/falabellamichael/MapleBar/releases/download/v0.2.2/Maple-RustyFiles-1.3.3-Windows-x64.zip'
+$patchHash = 'B68FC98A38651B11EC565F0522363327165B6201D9FB347815F2D1E5C898AEE2'
+$stock134 = 'D9245089D7BD792E18105644F33E765B4066933CC46BEF78004B845292A06CD4'
+$published134 = '459A0FC8CF4598E90D5DC73A1D611788D01A7A2037BE05D0CB093D4E9D9F14EC'
+$releaseUrl = 'https://github.com/falabellamichael/MapleBar/releases/download/v0.3.1/Maple-RustyFiles-1.3.4-Windows-x64.zip'
 $run = [guid]::NewGuid().ToString('N').Substring(0,12)
 
 function Get-HashOfFile($file) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
@@ -38,7 +38,7 @@ function Read-StockHash($package) {
 function Get-ReleaseBuild {
     $local = Join-Path $PSScriptRoot 'Payload\rustyfiles.exe'
     if (Test-Path -LiteralPath $local) {
-        if ((Get-HashOfFile $local) -ne $published133) { throw 'The bundled repair failed verification. Download a fresh copy.' }
+        if ((Get-HashOfFile $local) -ne $published134) { throw 'The bundled repair failed verification. Download a fresh copy.' }
         return $local
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -46,7 +46,7 @@ function Get-ReleaseBuild {
     $temp = Join-Path $state "verified-$run.tmp"
     $client = New-Object Net.WebClient
     try {
-        Write-Host "Downloading the MapleBar repair for RustyFiles 1.3.3 from GitHub..."
+        Write-Host "Downloading the MapleBar repair for RustyFiles 1.3.4 from GitHub..."
         $client.Headers['User-Agent'] = 'MapleBar-RustyFiles-Repair'
         $client.DownloadFile($releaseUrl,$download)
         $zip = [IO.Compression.ZipFile]::OpenRead($download)
@@ -55,7 +55,7 @@ function Get-ReleaseBuild {
             if (!$entry -or $entry.Length -gt 200MB) { throw 'Unexpected repair package.' }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$temp)
         } finally { $zip.Dispose() }
-        if ((Get-HashOfFile $temp) -ne $published133) { throw 'The downloaded repair failed verification.' }
+        if ((Get-HashOfFile $temp) -ne $published134) { throw 'The downloaded repair failed verification.' }
         Copy-Item -LiteralPath $temp -Destination $binary -Force
         return $binary
     } finally {
@@ -137,7 +137,7 @@ function New-PatchedSource {
         '--branch',"v$version",'https://github.com/gelenmedya/rustyfiles.git',$source)
     $revision = git -C $source rev-parse HEAD
     $tag = git -C $source rev-parse --verify "refs/tags/v$version^{commit}"
-    if (!$revision -or $revision -ne $tag -or ($version -eq '1.3.3' -and $revision -ne '48f83e57806906555b5ee7b90ce68cb0fa569a94')) {
+    if (!$revision -or $revision -ne $tag -or ($version -eq '1.3.4' -and $revision -ne '2b7940947639e814be8354182bf47145d4df56d2')) {
         throw 'Source tag mismatch.'
     }
     Invoke-BuildStep git @('-C',$source,'apply','--check',$patch)
@@ -265,21 +265,20 @@ if ($CheckPatch) {
 }
 $package = "$root\packages\rustyfiles-$version-full.nupkg"
 $stock = if (Test-Path -LiteralPath $package) { Read-StockHash $package }
-    elseif ($version -eq '1.3.3') { $stock133 }
+    elseif ($version -eq '1.3.4') { $stock134 }
     else { throw "No matching RustyFiles $version update package. The installation is unchanged." }
-$supported = $version -eq '1.3.3' -and $stock -eq $stock133
+$supported = $version -eq '1.3.4' -and $stock -eq $stock134
 $cache = Join-Path $state "live-v2-$version-$stock"
-$known = if ($supported) { $published133 }
+$known = if ($supported) { $published134 }
     elseif (Test-Path -LiteralPath "$cache\tested.sha256") { (Get-Content -LiteralPath "$cache\tested.sha256" -Raw).Trim() }
-if ($liveHash -eq $known -or ($supported -and $liveHash -eq '3C277A4D996B837DCF50C8F6A26EDA97AF97198ECCCE49165C047B6EB7230ACC')) {
+if ($liveHash -eq $known) {
     Write-Host "Maple live themes and the icon fix are installed for RustyFiles $version. No restart needed."
     return
 }
-$iconOnly = $supported -and $liveHash -eq 'E59FA60338D2BDBF14C3649057AF36680229B57909EDAE02DF1B5D85551CE107'
-if ($liveHash -ne $stock -and !$iconOnly) { throw "Unrecognized custom build of RustyFiles $version. Left untouched." }
+if ($liveHash -ne $stock) { throw "Unrecognized custom build of RustyFiles $version. Left untouched." }
 if (!$Repair) { Write-Host "RustyFiles $version lacks live refresh. Run with -Repair to restore Maple themes and icons."; return }
 
-if ($version -eq '1.3.3' -and !$supported) { throw 'The 1.3.3 package does not match the tested Windows x64 release.' }
+if ($version -eq '1.3.4' -and !$supported) { throw 'The 1.3.4 package does not match the tested Windows x64 release.' }
 New-Item -ItemType Directory -Path $cache -Force | Out-Null
 $binary = Join-Path $cache 'rustyfiles.exe'
 if (!$known -or !(Test-Path -LiteralPath $binary) -or (Get-HashOfFile $binary) -ne $known) {
