@@ -162,9 +162,31 @@ internal sealed partial class Strip
             test(!RustySupport.UsesRustyFiles(key,root),"Windows fallback when RustyFiles sync disabled");
             key.SetValue("SyncWindowsColors",0);
             key.SetValue("SyncWindhawk",0);
+            test(TaskbarSync.NeedsHelper("EspressoDark","IcedCappLight",true)&&
+                TaskbarSync.NeedsHelper(null,"IcedCappLight",false)&&
+                !TaskbarSync.NeedsHelper(null,"IcedCappLight",true)&&
+                !TaskbarSync.NeedsHelper("IcedCappLight","IcedCappLight",true),
+                "rapid light-dark-light queues the final palette without reloading a settled match");
             test(!TaskbarSync.WindowsEnabled(key)&&!TaskbarSync.NeedsWindowsRepair(key,BarTheme.PepsiLight),
                 "Windows repair honors disabled color and Windhawk sync");
+            string profile=Path.Combine(root,"data"),addons=Path.Combine(root,"addons");
+            var off=RustySupport.Check(0,null,BarTheme.PepsiLight,key,profile,addons);
+            test(!off.Enabled&&!off.Mismatch,"all sync switches off suppress repair");
+            key.SetValue("SyncRustyFiles",1);
+            var dock=RustySupport.Check(0,null,BarTheme.PepsiLight,key,profile,addons);
+            test(dock.Enabled&&dock.Mismatch&&dock.Issue!=null,"missing dock profile and missing live refresh both reported");
+            Directory.CreateDirectory(profile);
+            File.WriteAllText(Path.Combine(profile,"settings.toml"),
+                "theme = \"dark\"\ntheme_folder = \"\"\naccent_color = \"\"\ndock_text_color = \"\"\n"+
+                "dock_bar_app_theme = false\ndock_backdrop_always = false\ndock_maximized_backdrop = \"solid\"\ndock_backdrop_hide_maximized = false\n");
             key.SetValue("SyncWindowsColors",1);
+            foreach(var choice in new[]{BarTheme.PepsiLight,BarTheme.CocaColaDark}){
+                RustyTheme.Apply(profile,new Paint(choice),()=>true,addons);
+                var both=RustySupport.Check(dock.Stamp,dock.Issue,choice,key,profile,addons);
+                test(both.Enabled&&both.Issue==dock.Issue&&both.Mismatch==TaskbarSync.NeedsWindowsRepair(key,choice),
+                    choice+" Windows color check remains active beside cached RustyFiles support");
+            }
+            key.SetValue("SyncRustyFiles",0);
             foreach(var theme in Enum.GetValues<BarTheme>()){
                 var tray=WindhawkPalette.TaskbarValues(theme.ToString());
                 var toast=WindhawkPalette.NotificationValues(theme.ToString());
@@ -186,7 +208,7 @@ internal sealed partial class Strip
         }finally{Registry.CurrentUser.DeleteSubKey(path);}
     }
 
-    static void VerifyRustyThemes(string path,Action<bool,string> test)
+    void VerifyRustyThemes(string path,Action<bool,string> test)
     {
         // A portable fixture. Never run the desktop sync or touch live settings in --check.
         // Start clean: a previous run may have left RustyFiles mirror files behind.
@@ -231,10 +253,12 @@ internal sealed partial class Strip
                 .Replace("dock_text_color = \"#FFFFFF\"","dock_text_color = \"\"")
                 .Replace("\"black\"",p.Night?"\"dark\"":"\"light\"").Replace("Sakura Dark",p.Name);
             test(changed && actual==expected && !RustyTheme.Apply(profile,p,()=>true),choice+" RustyFiles One bar and unrelated settings");
+            test(RustyTheme.NeedsRepair(profile,addons,p),choice+" missing or stale add-on profile detected");
             string toml=File.ReadAllText(Path.Combine(profile,"themes",p.Name,"theme.toml"));
             test(toml.Split("accent = \"#"+accent+"\"").Length==3 && toml.Split("card_bg = ").Length==3,
                 choice+" RustyFiles light and dark palettes");
             test(RustyTheme.Apply(profile,p,()=>true,addons) && !RustyTheme.Apply(profile,p,()=>true,addons)
+                && !RustyTheme.NeedsRepair(profile,addons,p)
                 && File.ReadAllText(Path.Combine(addons,"themes",p.Name,"theme.toml"))==toml,
                 choice+" matching profile repairs add-on palette once");
             var lines=File.ReadAllLines(mirror);
@@ -243,10 +267,16 @@ internal sealed partial class Strip
                 lines[4]=="backdrop = \"acrylic\"" && !File.ReadAllText(mirror).Contains("private.webp"),
                 choice+" add-ons get only the appearance");
         }
+        var last=new Paint(BarTheme.PoisonDartFrog);
+        File.Delete(Path.Combine(profile,"themes",last.Name,"theme.toml"));
+        test(RustyTheme.NeedsRepair(profile,addons,last)&&RustyTheme.Apply(profile,last,()=>true,addons)&&
+            !RustyTheme.NeedsRepair(profile,addons,last)&&!RustyTheme.Apply(profile,last,()=>true,addons),
+            "reselecting the same theme restores a missing portable palette once");
         var custom=File.ReadAllText(mirror)+"language = \"en\"\n";
         File.WriteAllText(mirror,custom);
         RustyTheme.Apply(profile,new Paint(BarTheme.MapleDusk),()=>true,addons);
-        test(File.ReadAllText(mirror)==custom,"never replace independent add-on settings");
+        test(File.ReadAllText(mirror)==custom&&!RustyTheme.NeedsRepair(profile,addons,new Paint(BarTheme.MapleDusk)),
+            "never replace or flag independent add-on settings");
         File.WriteAllText(mirror,"theme = \"system\"\n");
         RustyTheme.Apply(profile,new Paint(BarTheme.SakuraDark),()=>true,addons);
         test(File.ReadAllText(mirror)=="theme = \"system\"\n","never take over a nonportable RustyFiles profile");
@@ -254,6 +284,15 @@ internal sealed partial class Strip
         try{RustyTheme.UpdateSettings(original.Replace("theme_folder","unknown_key"),new Paint(BarTheme.SakuraLight));}
         catch(InvalidDataException){refused=true;}
         test(refused,"unknown RustyFiles layout left alone");
+        themeRepairAvailable=true;
+        RustyRepairVersion="fixture";
+        var repairs=PanelFor("Maple");
+        repairs.Measure(new Size(338,900));repairs.Arrange(new Rect(repairs.DesiredSize));repairs.UpdateLayout();
+        var labels=Descendants(repairs).OfType<Button>().Select(AutomationProperties.GetName).ToArray();
+        test(labels.Contains("Repair theme sync")&&labels.Contains("Repair RustyFiles themes"),
+            "color repair and dock binary repair are independently available");
+        themeRepairAvailable=false;
+        RustyRepairVersion=null;
         foreach(var from in Enum.GetValues<BarTheme>()){
             var first=new Paint(from);
             string start=RustyTheme.UpdateSettings(original,first);
@@ -431,12 +470,14 @@ internal sealed partial class Strip
             PressMenu("Themes",title);
             var saved=System.Text.Json.JsonSerializer.Deserialize<Options>(System.Text.Json.JsonSerializer.Serialize(options));
             Test(paint.Name==title&&saved!=null&&paint.Matches(saved),title+" picker and serialized preference");
-            if(!paint.Scenic)continue;
+            if(paint.Tokyo)continue;
             var original=paint;
             PressMenu("Maple","Dark mode");
-            Test(paint.Scenic&&paint.Soda==original.Soda&&paint.Nature==original.Nature&&paint.Night!=original.Night,title+" switches within its pair");
+            Test(!paint.Tokyo&&paint.Sakura==original.Sakura&&paint.Soda==original.Soda&&paint.Coffee==original.Coffee&&
+                paint.Nature==original.Nature&&paint.Night!=original.Night,title+" switches within its pair");
             PressMenu("Maple","Dark mode");
             Test(paint.Name==title,title+" switches back");
+            if(!paint.Scenic)continue;
             PressMenu("Maple","Scenic artwork");Gaps();
             Test(!options.Artwork&&horizon.MidLeft==horizon.LeftEnd&&horizon.MidRight==horizon.RightStart,title+" hides scenery");
             PressMenu("Maple","Scenic artwork");Gaps();

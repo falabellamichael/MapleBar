@@ -100,6 +100,8 @@ try {
     $jsCheckDir = Join-Path $env:TEMP ('maple-wh-js-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $jsCheckDir | Out-Null
     try {
+        # Start the clone on a different palette even if the live theme is Maple Sunset.
+        if ($applyAll.Invoke($null,@($testHive,$themes[-1])) -ne 0) { throw 'Could not seed Windhawk test profiles' }
         foreach ($name in $themes) {
             $stampsBefore = @{}
             foreach ($m in $mods) {
@@ -217,6 +219,19 @@ try {
         Remove-Item -Recurse -Force $jsCheckDir -ErrorAction SilentlyContinue
     }
 
+    # Every ordered pair, including rapid returns to a palette used a moment ago.
+    $pairs = 0
+    foreach ($from in $themes) {
+        foreach ($to in $themes) {
+            foreach ($choice in $from,$to) {
+                if ($applyAll.Invoke($null,@($testHive,$choice)) -ne 0 -or
+                    !$allMatches.Invoke($null,@($testHive,$choice))) { throw "Incomplete Windhawk transition $from -> $to" }
+            }
+            $pairs++
+        }
+    }
+    "PASS $pairs Windhawk theme transitions across six mods"
+
     # Test disabled optional mod does not block others.
     $feMod = $testHive.OpenSubKey('SOFTWARE\Windhawk\Engine\Mods\windows-11-file-explorer-styler', $true)
     $feMod.SetValue('Disabled', 1)
@@ -259,6 +274,23 @@ try {
             $ns.SetValue($slot,$old)
         }
     } finally { $ns.Dispose() }
+
+    # Missing settings on an enabled mod are not evidence of a successful refresh.
+    $firstMismatch = $wp.GetMethod('FirstMismatch',[Reflection.BindingFlags]'NonPublic,Static')
+    if ($firstMismatch) {
+        foreach ($mod in $mods) {
+            $path = if ($mod -in $writableMods) { "SOFTWARE\Windhawk\Engine\ModsWritable\$mod\LocalStorage" }
+                    else { "SOFTWARE\Windhawk\Engine\Mods\$mod\Settings" }
+            $testHive.DeleteSubKeyTree($path)
+            if ($allMatches.Invoke($null,@($testHive,'MapleDusk')) -or
+                $firstMismatch.Invoke($null,@($testHive,'MapleDusk')) -ne $mod) { throw "Missed unavailable settings for $mod" }
+            $source = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+            $copy = $testHive.CreateSubKey($path)
+            try { Copy-Key $source $copy } finally { $source.Dispose(); $copy.Dispose() }
+            if ($applyAll.Invoke($null,@($testHive,'MapleDusk')) -ne 0) { throw "Restore failed for $mod" }
+        }
+        'PASS enabled mod with unavailable settings identified for each of the six mods'
+    }
 
     # Test unknown theme rejected cleanly.
     $rejected = $false

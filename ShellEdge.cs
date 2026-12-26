@@ -89,12 +89,18 @@ internal sealed class ShellEdge : IDisposable
     internal bool RustyFiles {get;private set;}
     internal bool Behind => behind;
     internal event Action? Attached;
+    internal event Action? TaskbarCreated;
     internal event Action<bool>? ZOrderChanged;
     internal bool Waiting=>!registered&&!RustyFiles;
     internal string DockMode=>RustyFiles?(rustyArea.Reserve?"RustyFiles reserved":"RustyFiles overlay"):registered?"appbar":"waiting for tray";
     public bool HasHotkey {get;private set;}
     public int Height => (int)Math.Round(ThicknessDip * GetDpiForWindow(hwnd)/96d);
-    public Box Bounds { get { GetWindowRect(hwnd,out var b);return b; } }
+    public Box Bounds=>WindowBounds(hwnd);
+    internal static Box WindowBounds(nint window)
+    {
+        GetWindowRect(window,out var bounds);
+        return bounds;
+    }
     public static (Box Screen, Box Work) Primary()
     {
         var info=new MonitorInfo{Size=Marshal.SizeOf<MonitorInfo>()};
@@ -467,7 +473,7 @@ internal sealed class ShellEdge : IDisposable
                 refreshRegistration=true;
             }
             move.Start();
-            RustyTheme.OnTaskbarCreated();
+            TaskbarCreated?.Invoke();
         }
         else if(msg==0x007E||msg==0x02E0||(msg==SettingChange&&w==SetWork&&(RustyFiles?!arranging:(!changing&&registered&&reserved is { } r&&!InEffect(r,Primary().Work))))){move.Start();}
         else if(msg==0x0312 && w==KeyId && focus!=null){source.Dispatcher.BeginInvoke(focus);handled=true;}

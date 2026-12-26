@@ -9,31 +9,21 @@ namespace MapleBar;
 // The portable RustyFiles profile lives beside the replaceable current directory.
 internal static class RustyTheme
 {
-    static readonly string Profile=Path.Combine(Environment.GetFolderPath(
+    internal static readonly string Profile=Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData),"Programs","RustyFiles","data");
-    static readonly string Addons=Path.Combine(Environment.GetFolderPath(
+    internal static readonly string Addons=Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.ApplicationData),"rustyfiles");
     static readonly UTF8Encoding Utf8=new(false,true);
-    static BarTheme? selected;
-    static int revision;
-
-    internal static void OnTaskbarCreated()
+    internal static async Task Request(BarTheme theme,Func<bool> current)
     {
-        if(selected is BarTheme theme)Request(theme);
-    }
-
-    internal static async void Request(BarTheme theme)
-    {
-        selected=theme;
-        int ticket=Interlocked.Increment(ref revision);
         try{
             using var options=Registry.CurrentUser.OpenSubKey(TaskbarPalette.RequestPath);
             if(!RustySupport.UsesRustyFiles(options,Path.GetDirectoryName(Profile)!))return;
             var paint=new Paint(theme);
             await Task.Run(()=>{
-                for(int attempt=0;;attempt++){
+                for(int attempt=0;current();attempt++){
                     try{
-                        if(Apply(Profile,paint,()=>ticket==Volatile.Read(ref revision),Addons))
+                        if(Apply(Profile,paint,current,Addons))
                             Program.Note("RustyFiles appearance applied "+theme);
                         return;
                     }catch(IOException)when(attempt<3){Thread.Sleep(150*(attempt+1));}
@@ -124,19 +114,46 @@ internal static class RustyTheme
             string folder=Path.Combine(profile,"themes",paint.Name);
             Directory.CreateDirectory(folder);
             string colors=Path.Combine(folder,"theme.toml");
-            if(!File.Exists(colors))WriteAtomic(colors,Colors(paint),null);
+            bool missing=!File.Exists(colors);
+            if(missing)WriteAtomic(colors,Colors(paint),null);
             if(!current())return false;
             bool changed=updated!=text;
             if(changed)WriteAtomic(file,updated,original);
             // A matching primary profile still needs to populate a missing add-on profile at startup.
             if(addons!=null && current())changed|=PublishAddons(addons,paint,updated);
-            return changed;
+            return changed||missing;
         }finally{gate.ReleaseMutex();}
     }
 
     // HyperTask and HyperSnip poll the standard profile even for a portable RustyFiles install.
     // Publish only the appearance. Never replace a separate installation's settings or palettes.
     const string AddonHeader="# Maple Bar | RustyFiles add-ons\n";
+    static bool ManagedAddons(string prior)=>prior.StartsWith(AddonHeader,StringComparison.Ordinal) &&
+        Regex.IsMatch(prior[AddonHeader.Length..],"""\Atheme = "(light|dark)"\ntheme_folder = "[^"\r\n]+"\naccent_color = "#[0-9A-F]{6}"\nbackdrop = "(mica|micaalt|acrylic|glass|solid)"\n\z""");
+
+    static string AddonSettings(Paint p,string portable)
+    {
+        var material=Regex.Match(portable,"""(?m)^backdrop\s*=\s*"(mica|micaalt|acrylic|glass|solid)"\s*(?:#.*)?$""");
+        string backdrop=material.Success?material.Groups[1].Value:"mica";
+        return AddonHeader+$"theme = \"{(p.Night?"dark":"light")}\"\ntheme_folder = \"{p.Name}\"\n"+
+            $"accent_color = \"{Hex(p.Accent)}\"\nbackdrop = \"{backdrop}\"\n";
+    }
+
+    // Check only what Apply owns. Custom palettes and independent profiles are intentional.
+    internal static bool NeedsRepair(string profile,string addons,Paint p)
+    {
+        try{
+            string text=Utf8.GetString(File.ReadAllBytes(Path.Combine(profile,"settings.toml")));
+            if(UpdateSettings(text,p)!=text||!File.Exists(Path.Combine(profile,"themes",p.Name,"theme.toml")))return true;
+            string file=Path.Combine(addons,"settings.toml");
+            if(!File.Exists(file))return true;
+            string prior=Utf8.GetString(File.ReadAllBytes(file));
+            return ManagedAddons(prior)&&(prior!=AddonSettings(p,text)||!File.Exists(Path.Combine(addons,"themes",p.Name,"theme.toml")));
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or DecoderFallbackException){
+            return true;
+        }
+    }
+
     static bool PublishAddons(string dir,Paint p,string portable)
     {
         string file=Path.Combine(dir,"settings.toml");
@@ -146,15 +163,11 @@ internal static class RustyTheme
         try{
             var old=File.Exists(file)?File.ReadAllBytes(file):null;
             string prior=old==null?"":Utf8.GetString(old);
-            if(old!=null && (!prior.StartsWith(AddonHeader,StringComparison.Ordinal) ||
-                !Regex.IsMatch(prior[AddonHeader.Length..],"""\Atheme = "(light|dark)"\ntheme_folder = "[^"\r\n]+"\naccent_color = "#[0-9A-F]{6}"\nbackdrop = "(mica|micaalt|acrylic|glass|solid)"\n\z"""))){
+            if(old!=null&&!ManagedAddons(prior)){
                 Program.Note("RustyFiles add-on sync skipped to preserve independent settings.");
                 return false;
             }
-            var material=Regex.Match(portable,"""(?m)^backdrop\s*=\s*"(mica|micaalt|acrylic|glass|solid)"\s*(?:#.*)?$""");
-            string backdrop=material.Success?material.Groups[1].Value:"mica";
-            string next=AddonHeader+$"theme = \"{(p.Night?"dark":"light")}\"\ntheme_folder = \"{p.Name}\"\n"+
-                $"accent_color = \"{Hex(p.Accent)}\"\nbackdrop = \"{backdrop}\"\n";
+            string next=AddonSettings(p,portable);
             string folder=Path.Combine(dir,"themes",p.Name);
             Directory.CreateDirectory(folder);
             string colors=Path.Combine(folder,"theme.toml");

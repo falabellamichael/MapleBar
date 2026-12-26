@@ -585,14 +585,18 @@ namespace MapleBar
 
         internal static bool AllMatches(RegistryKey hive, string name)
         {
-            if (hive == null) return false;
-            if (!CheckStyler(hive, TaskbarMod, TaskbarValues(name), null, null)) return false;
-            if (!CheckStyler(hive, ExplorerMod, ExplorerValues(name), null, null)) return false;
-            if (!CheckStyler(hive, NotificationMod, NotificationValues(name), null, null)) return false;
-            if (!CheckStyler(hive, StartMenuMod, StartMenuValues(name), name, null)) return false;
-            if (!CheckStyler(hive, DynamicIslandMod, DynamicIslandSettings(name), null, DynamicIslandWritable())) return false;
-            if (!CheckMacIsland(hive, MacIslandWritable(name))) return false;
-            return true;
+            return hive != null && FirstMismatch(hive, name) == null;
+        }
+
+        internal static string FirstMismatch(RegistryKey hive, string name)
+        {
+            if (!CheckStyler(hive, TaskbarMod, TaskbarValues(name), null, null)) return TaskbarMod;
+            if (!CheckStyler(hive, ExplorerMod, ExplorerValues(name), null, null)) return ExplorerMod;
+            if (!CheckStyler(hive, NotificationMod, NotificationValues(name), null, null)) return NotificationMod;
+            if (!CheckStyler(hive, StartMenuMod, StartMenuValues(name), name, null)) return StartMenuMod;
+            if (!CheckStyler(hive, DynamicIslandMod, DynamicIslandSettings(name), null, DynamicIslandWritable())) return DynamicIslandMod;
+            if (!CheckMacIsland(hive, MacIslandWritable(name))) return MacIslandMod;
+            return null;
         }
 
         static bool CheckStyler(RegistryKey hive, string modName, Dictionary<string, string> values, string dailyThemeName, Dictionary<string, int> writable)
@@ -602,7 +606,6 @@ namespace MapleBar
                 if (mod == null || !object.Equals(mod.GetValue("Disabled"), 0)) return true; // skip disabled/missing mods
                 using (RegistryKey settings = mod.OpenSubKey("Settings"))
                 {
-                    if (settings == null) return true;
                     if (!MatchesStrings(settings, values)) return false;
                     if (dailyThemeName != null)
                     {
@@ -616,7 +619,7 @@ namespace MapleBar
             {
                 using (RegistryKey storage = hive.OpenSubKey(WritableRoot + "\\" + modName + "\\LocalStorage"))
                 {
-                    if (storage != null && !MatchesInts(storage, writable)) return false;
+                    if (!MatchesInts(storage, writable)) return false;
                 }
             }
             return true;
@@ -630,7 +633,6 @@ namespace MapleBar
             }
             using (RegistryKey storage = hive.OpenSubKey(WritableRoot + "\\" + MacIslandMod + "\\LocalStorage"))
             {
-                if (storage == null) return true;
                 return MatchesInts(storage, writable);
             }
         }

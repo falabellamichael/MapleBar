@@ -8,6 +8,7 @@ namespace MapleBar;
 internal static class TaskbarSync
 {
     static int revision;
+    static string? submittedPalette;
     const string Personalize=@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     const uint SettingChange=0x001A, AbortIfHung=0x0002;
 
@@ -50,7 +51,8 @@ internal static class TaskbarSync
             using var settings=Registry.CurrentUser.OpenSubKey(Personalize);
             if(WindowsMismatch(settings,theme))return true;
         }
-        return WindhawkEnabled(options)&&!WindhawkPalette.AllMatches(theme.ToString());
+        return WindhawkEnabled(options)&&(options?.GetValue(TaskbarPalette.Selector) as string!=theme.ToString()||
+            !WindhawkPalette.AllMatches(theme.ToString()));
     }
 
     static async Task SyncWindowsModes(BarTheme theme,bool refresh)
@@ -66,50 +68,54 @@ internal static class TaskbarSync
 
     // Called on the UI thread after loading or saving the active theme.
     // Coalesce rapid clicks and never block the strip waiting for Task Scheduler.
-    internal static void Request(BarTheme theme)=>_=Apply(theme,false);
-    internal static Task RepairWindows(BarTheme theme)=>Apply(theme,true);
-    static async Task Apply(BarTheme theme,bool repair)
+    internal static Task Pending {get;private set;}=Task.CompletedTask;
+    internal static void Request(BarTheme theme,bool refresh=false)=>Pending=Apply(theme,refresh);
+    static async Task Apply(BarTheme theme,bool refresh)
     {
-        int ticket=++revision;
+        int ticket=Interlocked.Increment(ref revision);
+        bool Current()=>ticket==Volatile.Read(ref revision);
         try{
             await Task.Delay(350);
-            if(ticket!=revision)return;
+            if(!Current())return;
             using var options=Registry.CurrentUser.OpenSubKey(TaskbarPalette.RequestPath);
-            if(options?.GetValue("SyncWindowsColors") is not 0){
-                var sync=SyncWindowsModes(theme,repair);
-                if(repair)await sync;
-            }
-            if(ticket!=revision)return;
-            if(!repair)RustyTheme.Request(theme);
+            // A slow Windows broadcast must not postpone the dock or shell palette.
+            var modes=options?.GetValue("SyncWindowsColors") is 0?Task.CompletedTask:SyncWindowsModes(theme,refresh);
+            await Task.WhenAll(modes,RustyTheme.Request(theme,Current),SyncWindhawk(options,theme,Current));
+        }catch(Exception ex){Program.Note("Theme sync failed: "+ex.Message);}
+    }
+
+    static async Task SyncWindhawk(RegistryKey? options,BarTheme theme,Func<bool> current)
+    {
+        try{
             if(!WindhawkEnabled(options))return;
             var name=theme.ToString();
-            var desired=TaskbarPalette.Values(name);
-            using var mod=Registry.LocalMachine.OpenSubKey(TaskbarPalette.ModPath);
-            using var settings=mod?.OpenSubKey("Settings");
-            if(settings==null || mod?.GetValue("Disabled") is not 0 || settings.GetValue("theme") as string!="Blob")return;
             using(var request=Registry.CurrentUser.CreateSubKey(TaskbarPalette.RequestPath)){
                 if(request.GetValue(TaskbarPalette.Selector) as string!=name)
                     request.SetValue(TaskbarPalette.Selector,name,RegistryValueKind.String);
             }
-            if(WindhawkPalette.AllMatches(name))return;
+            // A → B → A may still show A while a helper that read B is finishing.
+            // Queue A behind it. Only the newest request may acknowledge completion.
+            if(!NeedsHelper(submittedPalette,name,WindhawkPalette.AllMatches(name)))return;
             var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"schtasks.exe"),
                 @"/Run /TN \MapleBar-TaskbarTheme"){UseShellExecute=false,CreateNoWindow=true};
             using var task=Process.Start(start)??throw new InvalidOperationException("Cannot start task.");
+            submittedPalette=name;
             await task.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
             if(task.ExitCode!=0)throw new InvalidOperationException("Task Scheduler returned "+task.ExitCode);
-            for(int i=0;i<40 && ticket==revision;i++){
+            for(int i=0;i<40;i++){
                 await Task.Delay(150);
+                if(!current())return;
                 if(WindhawkPalette.AllMatches(name)){
+                    submittedPalette=null;
                     Program.Note("Windhawk colors applied for "+name);
                     return;
                 }
             }
-            if(ticket==revision){
-                if(TaskbarPalette.Matches(settings,desired))
-                    Program.Note("Taskbar matched "+name+" but another Windhawk mod did not. Check MapleBar-TaskbarTheme helper version and mod profiles.");
-                else
-                    Program.Note("Taskbar did not match "+name+". Check MapleBar-TaskbarTheme and the Windhawk Blob settings.");
-            }
+            if(WindhawkPalette.FirstMismatch(Registry.LocalMachine,name) is string mod)
+                Program.Note(mod+" did not match "+name+". Check MapleBar-TaskbarTheme and the mod profile.");
         }catch(Exception ex){Program.Note("Taskbar sync failed: "+ex.Message);}
     }
+
+    internal static bool NeedsHelper(string? submitted,string name,bool matches)=>
+        !matches||(submitted!=null&&submitted!=name);
 }

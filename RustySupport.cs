@@ -46,42 +46,53 @@ internal static class RustySupport
         key?.GetValue("SyncRustyFiles") is 1&&File.Exists(Path.Combine(root,".portable"))&&
         File.Exists(Path.Combine(root,"current","rustyfiles.exe"));
 
-    internal static (long Stamp,string? Issue,bool Windows,bool Mismatch) Check(long previous,string? issue,BarTheme theme)
+    internal static (long Stamp,string? Issue,bool Enabled,bool Mismatch) Check(long previous,string? issue,BarTheme theme)
     {
         using var key=Registry.CurrentUser.OpenSubKey(TaskbarPalette.RequestPath);
-        var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","RustyFiles");
-        if(!UsesRustyFiles(key,root)){
-            bool enabled=TaskbarSync.WindowsEnabled(key);
-            return (0,null,enabled,enabled&&TaskbarSync.NeedsWindowsRepair(key,theme));
-        }
+        return Check(previous,issue,theme,key,RustyTheme.Profile,RustyTheme.Addons);
+    }
+
+    internal static (long Stamp,string? Issue,bool Enabled,bool Mismatch) Check(long previous,string? issue,
+        BarTheme theme,RegistryKey? key,string profile,string addons)
+    {
+        // Explorer, Windhawk and the portable dock can all run at the same time.
+        bool windows=TaskbarSync.WindowsEnabled(key);
+        bool mismatch=windows&&TaskbarSync.NeedsWindowsRepair(key,theme);
+        var root=Path.GetDirectoryName(profile)!;
+        if(!UsesRustyFiles(key,root))return (0,null,windows,mismatch);
+        mismatch|=RustyTheme.NeedsRepair(profile,addons,new Paint(theme));
         var exe=new FileInfo(Path.Combine(root,"current","rustyfiles.exe"));
-        if(!exe.Exists)return (0,issue,false,false);
+        if(!exe.Exists)return (0,issue,true,mismatch);
         long stamp=exe.LastWriteTimeUtc.Ticks^exe.CreationTimeUtc.Ticks^exe.Length;
-        if(previous!=0&&previous==stamp)return (stamp,issue,false,false);
+        if(previous!=0&&previous==stamp)return (stamp,issue,true,mismatch);
         var version=FileVersionInfo.GetVersionInfo(exe.FullName).ProductVersion;
-        return (stamp,HasLiveRefresh(exe.FullName)?null:version??"unknown",false,false);
+        return (stamp,HasLiveRefresh(exe.FullName)?null:version??"unknown",true,mismatch);
     }
 }
 
 internal sealed partial class Strip
 {
     internal string? RustyRepairVersion {get;private set;}
-    internal bool WindowsRepairNeeded {get;private set;}
-    bool windowsRepairAvailable;
+    internal bool ThemeRepairNeeded {get;private set;}
+    bool themeRepairAvailable;
     async void MonitorRustyFiles()
     {
         long stamp=0;
         while(!closing){
             try{
+                var pending=TaskbarSync.Pending;
+                await pending;
+                if(closing)return;
                 string? prior=RustyRepairVersion;
                 var theme=options.Theme;
                 var result=await Task.Run(()=>RustySupport.Check(stamp,prior,theme));
                 if(closing)return;
+                if(pending!=TaskbarSync.Pending)continue;
                 stamp=result.Stamp;
-                windowsRepairAvailable=result.Windows;
-                if(result.Issue!=prior||result.Mismatch!=WindowsRepairNeeded){
+                themeRepairAvailable=result.Enabled;
+                if(result.Issue!=prior||result.Mismatch!=ThemeRepairNeeded){
                     RustyRepairVersion=result.Issue;
-                    WindowsRepairNeeded=result.Mismatch;
+                    ThemeRepairNeeded=result.Mismatch;
                     assistant?.UpdateRustyNotice();
                     if(result.Issue!=prior)Program.Note(result.Issue==null?"RustyFiles repair notice cleared.":
                         "RustyFiles "+result.Issue+" lacks Maple live refresh. Repair available in the Maple menu.");
@@ -93,32 +104,34 @@ internal sealed partial class Strip
             await Task.Delay(TimeSpan.FromSeconds(20));
         }
     }
-    internal async void OfferWindowsRepair()
+    internal async void OfferThemeRepair()
     {
-        if(check||!windowsRepairAvailable)return;
+        if(check||!themeRepairAvailable)return;
         CloseMenu();
-        if(MessageBox.Show("Reapply Maple’s enabled Windows color settings and refit the desktop? "+
-            "Maple keeps disabled sync options off and only uses Windhawk if its helper is configured. "+
-            "Explorer and your apps stay open.","Repair Windows theme",MessageBoxButton.YesNo,
+        if(MessageBox.Show("Reapply "+paint.Name+" to enabled Windows, Windhawk and RustyFiles settings and refit the desktop? "+
+            "Disabled sync options stay off. Your apps stay open.","Repair theme sync",MessageBoxButton.YesNo,
             MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
         try{
             var theme=options.Theme;
-            await TaskbarSync.RepairWindows(theme);
-            if(closing||theme!=options.Theme)return;
+            TaskbarSync.Request(theme,refresh:true);
+            var pending=TaskbarSync.Pending;
+            await pending;
+            if(closing||pending!=TaskbarSync.Pending)return;
             Refit();
-            using var key=Registry.CurrentUser.OpenSubKey(TaskbarPalette.RequestPath);
-            WindowsRepairNeeded=TaskbarSync.NeedsWindowsRepair(key,theme);
+            var result=await Task.Run(()=>RustySupport.Check(0,null,theme));
+            if(closing||pending!=TaskbarSync.Pending)return;
+            ThemeRepairNeeded=result.Mismatch;
             assistant?.UpdateRustyNotice();
-            MessageBox.Show(WindowsRepairNeeded?"Some colors still differ. Check Maple’s session.log and the taskbar helper.":
-                "Enabled Windows colors match Maple. The desktop layout was refreshed.","Repair Windows theme");
-        }catch(Exception ex){Program.Note("Windows theme repair failed: "+ex.Message);}
+            MessageBox.Show(ThemeRepairNeeded?"Some settings still differ. Check Maple’s session.log and the affected profiles.":
+                "Enabled color settings match Maple. The desktop layout was refreshed.","Repair theme sync");
+        }catch(Exception ex){Program.Note("Theme repair failed: "+ex.Message);}
     }
     internal void OfferRustyRepair()
     {
         if(check||RustyRepairVersion==null)return;
         CloseMenu();
         string prompt="RustyFiles "+RustyRepairVersion+" is missing Maple’s live theme refresh. Saved palettes are still available.\n\n"+
-            "Check for a matching repair? For portable 1.3.3 on Windows x64, Maple can download a verified custom build from MapleBar on GitHub. Other versions may require a local build. Incompatible versions are left alone.\n\n"+
+            "Check for a matching repair? For portable 1.3.4 on Windows x64, Maple can check for a matching build from MapleBar on GitHub. Other versions may require a local build. Incompatible versions are left alone.\n\n"+
             "Use this only when RustyFiles runs beside Windows Explorer. Finish file operations first. You’ll be asked before RustyFiles restarts. Automatic updates stay enabled.";
         if(MessageBox.Show(prompt,"Repair RustyFiles themes",MessageBoxButton.YesNo,MessageBoxImage.Question,
             MessageBoxResult.No)!=MessageBoxResult.Yes)return;
@@ -135,8 +148,8 @@ internal sealed partial class MapleDesk
 {
     readonly Border repairNotice=new();
     internal void UpdateRustyNotice(){
-        repairNotice.Child=preview?null:bar.WindowsRepairNeeded?
-            MapleControls.Tap(p,"Repair Windows theme",bar.OfferWindowsRepair,
+        repairNotice.Child=preview?null:bar.ThemeRepairNeeded?
+            MapleControls.Tap(p,"Repair theme sync",bar.OfferThemeRepair,
                 hint:"Reapply enabled color settings and refit the desktop",icon:Lucide.Wrench):
             bar.RustyRepairVersion==null?null:
             MapleControls.Tap(p,"Repair RustyFiles theme sync",bar.OfferRustyRepair,

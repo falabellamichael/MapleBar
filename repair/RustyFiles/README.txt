@@ -11,8 +11,8 @@ set One bar as described in the MapleBar README.
 
 1. When Maple reports missing support, choose Repair RustyFiles themes
    in the Maple menu. The helper checks your current release.
-2. For the supported 1.3.3 build it can fetch the matching unsigned
-   MapleBar modification from the v0.2.2 GitHub release and verify the
+2. For the supported 1.3.4 build it can request the matching unsigned
+   MapleBar modification from the v0.3.2 GitHub release and verify the
    executable's SHA-256. To work offline, download the separate repair ZIP
    first, verify its SHA-256 against SHA256SUMS.txt, extract all files and
    run Repair Maple Dock.cmd from that folder. Keep Payload beside the
@@ -40,7 +40,7 @@ A missing release, a changed source layout or a failed test stops repair.
 If local policy blocks PowerShell, keep the stock app and reopen file windows
 after changing themes. Do not change security policy to run the helper.
 
-Based on RustyFiles v1.3.3 by gelenmedya, under the included MIT license.
-https://github.com/gelenmedya/rustyfiles/tree/48f83e57806906555b5ee7b90ce68cb0fa569a94
+Based on RustyFiles v1.3.4 by gelenmedya, under the included MIT license.
+https://github.com/gelenmedya/rustyfiles/tree/2b7940947639e814be8354182bf47145d4df56d2
 Maple changes are provided in RustyFiles-Maple-appearance.patch.
 Source and releases at https://github.com/falabellamichael/MapleBar

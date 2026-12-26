@@ -60,8 +60,8 @@ internal sealed partial class Strip
             MenuButton(body,"Theme",paint.Name+"  ›",()=>OpenFromMaple("Themes"));
             if(RustyRepairVersion!=null)
                 MenuButton(body,"Repair RustyFiles themes",RustyRepairVersion+"  ›",OfferRustyRepair);
-            else if(windowsRepairAvailable)
-                MenuButton(body,"Repair Windows theme","›",OfferWindowsRepair);
+            if(themeRepairAvailable)
+                MenuButton(body,"Repair theme sync","›",OfferThemeRepair);
             if(!paint.Tokyo)Change(body,"Dark mode",options.Dusk,()=>options.Dusk=!options.Dusk);
             Change(body,"Sidebar",options.Sidebar,()=>options.Sidebar=!options.Sidebar);
             if(options.Sidebar)Change(body,"Sidebar on right",options.SidebarRight,()=>options.SidebarRight=!options.SidebarRight);
@@ -170,7 +170,8 @@ internal sealed partial class Strip
         if(!check){
             try{
                 options.Save();
-                if(themeSelected||previous!=options.Theme)TaskbarSync.Request(options.Theme);
+                if(themeSelected||previous!=options.Theme)
+                    TaskbarSync.Request(options.Theme,refresh:themeSelected&&previous==options.Theme);
             }catch(Exception e)when(e is IOException or UnauthorizedAccessException){Program.Note(e.Message);}
         }
         Rebuild(check?root.Width:ActualWidth);UpdateLayout();

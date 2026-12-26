@@ -2,8 +2,12 @@ MAPLE BAR   /   Windows 11 x64
 
 1. Extract the entire ZIP. Keep the Files folder next to Install Maple Bar.exe.
 2. Open Install Maple Bar.exe as your normal Windows user. Choose whether to
-   start at sign-in, then choose Install and open. The Compact edition needs
-   .NET 10 Desktop Runtime x64. Offline includes the runtime.
+   start at sign-in. Review the optional Windhawk checkbox before installing.
+   Leave it clear to keep existing styles and sync preferences. If selected,
+   setup enables Windows and Windhawk sync and requests administrator approval
+   to install the helper and import bundled styles. Back up your styles first.
+   Choose Install and open. Compact needs .NET 10 Desktop Runtime x64.
+   Offline includes the runtime.
 3. Open the top-left menu and select Theme. The sparkle opens Maple AI.
    No account is needed for the bar, graphs, calendar view or local notebook.
 
@@ -12,10 +16,10 @@ See Guide/README.md before launch for backup, opt-out and rollback details.
 
 The optional theme kit, fonts, Windhawk presets and connection instructions
 are in Guide. Run guide commands from Guide unless another folder is specified.
-The installer never replaces your shell or installs an elevated task.
+The optional Windhawk helper uses an elevated on-demand task.
 
-Without RustyFiles, choose Repair Windows theme in Maple's top-left menu
-to reapply enabled colors and refit the desktop. Explorer stays open.
+Choose Repair theme sync in Maple's top-left menu to reapply the enabled
+Windows, Windhawk and RustyFiles colors and refit the desktop. Apps stay open.
 
 If a RustyFiles update stops open windows from following Maple, the optional
 Repair RustyFiles themes action appears in the Maple menu. See Guide/README.md

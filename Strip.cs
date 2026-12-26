@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using static MapleBar.Ui;
@@ -51,6 +52,8 @@ internal sealed partial class Strip : Window
         if(!check){
             SourceInitialized+=(_,_)=>{
                 edge=new ShellEdge(this,Jump);
+                // Only the strip listens. The rail receives the same shell broadcast.
+                edge.TaskbarCreated+=()=>TaskbarSync.Request(options.Theme);
                 edge.ZOrderChanged+=behind=>ShellEdge.SyncWindowZOrder(assistant,behind,force:true);
             };
             Loaded+=(_,_)=>{Rebuild(ActualWidth);UpdateLayout();SampleOnce();tick.Start();TaskbarSync.Request(options.Theme);};
@@ -130,6 +133,7 @@ internal sealed partial class Strip : Window
         Program.Note($"Ready pid {Environment.ProcessId} bar {bounds} screen {display.Screen} work {display.Work} hotkey {edge.HasHotkey} controls {buttons.Count} gaps {horizon.MidLeft-horizon.LeftEnd:F0}/{horizon.RightStart-horizon.MidRight:F0} " +
             $"CPU {s.Cpu:F1} RAM {s.Ram:F1} GPU {s.Gpu:F1} Disk {s.Disk:F1} Up {s.Up:F0} Down {s.Down:F0}");
         if(side!=null)Program.Note($"Sidebar {side.Bounds} theme {paint.Name} mode {edge.DockMode} panel {assistant?.ActualWidth??0}");
+        if(assistant?.IsVisible==true)Program.Note($"Panel bounds {ShellEdge.WindowBounds(new WindowInteropHelper(assistant).Handle)}");
         if(Program.ProofFolder!=null){
             Verify.Export(root,Path.Combine(Program.ProofFolder,$"live-{samples}.png"));
             if(side!=null)Verify.Export(side.Face,Path.Combine(Program.ProofFolder,$"rail-{samples}.png"));
@@ -140,10 +144,10 @@ internal sealed partial class Strip : Window
         bool restore=assistant!=null&&options.Sidebar&&!paint.Matches(options);
         var previous=assistant?.PageKind;
         if(!options.Sidebar||restore)assistant?.Close();
-        if(restore&&previous.HasValue)Dispatcher.BeginInvoke(()=>{if(!closing&&assistant==null)OpenSide(previous.Value);});
+        if(restore&&previous.HasValue)Dispatcher.BeginInvoke(()=>{if(!closing&&assistant==null)OpenSide(previous.Value,activate:false);});
         mode=width>=1800?4:width>=1500?3:width>=1230?2:width>=980?1:0;
         if(!paint.Matches(options))paint=new Paint(options.Theme);
-        if(!check)BuildSide();
+        if(!check)BuildSide(restore);
         Background=paint.Panel;
         root.Children.Clear();buttons.Clear();values.Clear();graphs.Clear();
         horizon=new Panorama(paint){IsHitTestVisible=false};
@@ -259,7 +263,7 @@ internal sealed partial class Strip : Window
         if(assistant!=null)ShellEdge.SyncWindowZOrder(assistant,edge?.Behind==true,force);
     }
     internal void ReserveSide()=>side?.Reserve(assistant!=null&&options.Pinned?(int)Math.Round(assistant.Width):0);
-    void BuildSide()
+    void BuildSide(bool replacingPanel=false)
     {
         if(!options.Sidebar){side?.Close();side=null;return;}
         if(side!=null&&side.Right!=options.SidebarRight){
@@ -271,7 +275,8 @@ internal sealed partial class Strip : Window
             side.Select(assistant?.PageKind);
             assistant?.SyncResizeEdge(options.SidebarRight);
             FitPanel();
-            ReserveSide();
+            // The old panel has just closed. Keep its reservation until OpenSide replaces it.
+            if(!replacingPanel)ReserveSide();
             return;
         }
         side=new SideBar(paint,options.Artwork,kind=>OpenSide(kind),options.SidebarRight){Owner=this};

@@ -44,10 +44,10 @@ Check CPU and GPU activity, jump into your calendar, or ask an assistant about t
 1. On Windows 11 x64, open [Releases](https://github.com/falabellamichael/MapleBar/releases/latest). Download **Maple-Bar-Offline-Windows-x64.zip** for a bundled runtime or **Maple-Bar-Compact-Windows-x64.zip** if you already have the [Microsoft .NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Both contain the same theme and connection kit.
 2. Compare `Get-FileHash .\Maple-Bar-Offline-Windows-x64.zip -Algorithm SHA256` with the corresponding line of `SHA256SUMS.txt`. Adjust the name for Compact. The packages are unsigned. Inspect the [setup source](https://github.com/falabellamichael/MapleBar/tree/main/packaging) or [build locally](#build-from-source) if you prefer.
 3. Extract the whole ZIP. Keep `Files` beside `Install Maple Bar.exe`. **Before the first launch**, note your current Windows and app colors in **Settings → Personalization → Colors**. Maple normally sets Windows mode to dark and matches app mode to its current theme. To keep both unchanged, use the opt-out below first.
-4. Open **Install Maple Bar.exe** as your usual Windows user. Choose **Start Maple Bar when I sign in** if wanted, then **Install and open**. Keep the installer for removal. If an older build is installed, use [the update steps](#restore-or-remove).
+4. Open **Install Maple Bar.exe** as your usual Windows user. Review the sign-in and Windhawk options. **Leave the Windhawk box clear to keep existing profiles and sync preferences.** If you want the bundled styles, back up your Windhawk settings first. Choose **Install and open**. Keep the installer for removal. If an older build is installed, use [the update steps](#restore-or-remove).
 5. Open the maple leaf at top left → **Theme**. Select **Lemonade Light**. Click the sparkle on the left rail to open Maple AI. Try the calendar and pencil without signing in to any AI service.
 
-The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and creates a Start menu entry. It leaves Windhawk, the shell, system fonts, account sign-ins and the elevated sync task to you. The runtime and local features work offline. Online services need an internet connection.
+The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and creates a Start menu entry. Selecting the Windhawk option enables Windows and Windhawk sync and requests administrator approval to install the helper, register its task and import the bundled styles for installed stylers. The runtime and local features work offline. Online services need an internet connection.
 
 **Where to run commands** — use the extracted `Maple Bar\Guide` folder or the root of a Git clone. Open PowerShell in that folder. Use a normal 64-bit PowerShell window unless a step explicitly asks for elevation. Build commands require the source checkout.
 
@@ -76,7 +76,8 @@ The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and c
 </details>
 
 - Right-click the top strip or open the leaf → **Theme**. **Dark mode** swaps the two members of a family. Tokyo Night stands alone. The artwork switch hides the scenery while retaining the palette and icons.
-- **Left taskbar** shows or hides the rail. **Sidebar on right** moves the rail and its panels to the right edge, and the panels then open toward the left. Pin the AI panel or calendar, drag the border that faces the screen interior to resize, press **Esc** to cancel a drag, or double-click the edge to return to 426 logical pixels. The two panels share the saved width.
+- **Sidebar** shows or hides the rail. **Sidebar on right** moves the rail and its panels to the right edge, and the panels then open toward the left. Pin the AI panel or calendar, drag the border that faces the screen interior to resize, press **Esc** to cancel a drag, or double-click the edge to return to 426 logical pixels. The two panels share the saved width.
+- **[Repair theme sync](#repair-theme-sync)** reapplies your theme to enabled integrations and refits the desktop. You can also select the current theme again to refresh its colors.
 - If maximized windows overlap Maple, right-click the top bar and choose **Refit Maple**. It realigns the bars and open panel without restarting Maple or changing your saved width. You can also use **Maple AI settings → Refit Maple** to see how much screen space remains for apps.
 - **Win + Alt + J** focuses the bar when the shortcut is free. Use the arrow keys to move, **Enter** to activate and **Esc** to close a menu. Click a performance meter for 60 seconds of samples.
 - The pencil creates a local note. Save with **Ctrl + Enter**. The clock opens the agenda. A new Google event requires the optional calendar integration below.
@@ -186,7 +187,7 @@ This optional panel shows public GitHub projects and Hugging Face models on the 
 
 ## RustyFiles One bar
 
-This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The live theme repair is tested with [RustyFiles 1.3.3 for Windows x64](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.3).
+This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The live theme repair is tested with [RustyFiles 1.3.4 for Windows x64](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.4).
 
 1. If you already use RustyFiles, locate your profile before proceeding. For a new portable installation, extract **rustyfiles-win-Portable.zip** so that `rustyfiles.exe`, `.portable`, `current` and `data` are directly inside `%LOCALAPPDATA%\Programs\RustyFiles` after the first run. Launch the portable app once. Do not move an existing install or add a fake marker to a nonportable install.
 2. Use **RustyFiles → Settings → Dock** to select **One bar**. Keep your chosen edge, size and auto-hide. A file manager window alone does not replace the Windows taskbar. Use [RustyFiles’ own setup and recovery instructions](https://github.com/gelenmedya/rustyfiles/tree/v1.3.2) if you choose to make it your shell. Maple does not change your shell or configure its recovery mechanism.
@@ -231,18 +232,18 @@ Maple rechecks on launch, theme change and taskbar recreation. An unfamiliar set
 
 **HyperTask and HyperSnip** look under `%APPDATA%\rustyfiles`. With RustyFiles sync enabled, Maple can publish a small appearance-only settings file and missing palette there. If a separate profile already owns that file, Maple skips it. Do not delete an independent profile to force sync.
 
-### Repair Windows colors without RustyFiles
+### Repair theme sync
 
-When RustyFiles is absent or its sync is off, open Maple’s top-left menu and choose **Repair Windows theme**. Maple reapplies enabled color settings, checks them and refits the desktop without restarting Explorer. Windows mode stays dark and app mode follows Maple when Windows color sync is enabled. Windhawk colors are checked only when the helper and the supported taskbar profile are active.
+Open Maple’s top-left menu and choose **Repair theme sync**. Maple reapplies the selected colors, checks the enabled integrations and refits the desktop. Explorer and RustyFiles stay open. You can use Windows and RustyFiles sync together. Windhawk requires the helper and a supported taskbar profile.
 
-Maple AI also offers the repair when it detects a mismatch. Disabled sync settings stay off. The action disappears when no Windows color integration is enabled. Use **Refit Maple** for layout alone.
+Maple AI also offers the repair when it detects a mismatch. Disabled sync settings stay off. The action disappears when no supported integration is enabled. Use **Refit Maple** for layout alone.
 
 ### Repair live themes after a RustyFiles update
 
 If the dock changes color but an open file window stays on its previous theme, choose **Repair RustyFiles themes** in Maple’s top-left menu. Maple checks about every 20 seconds while sync is enabled and shows the action only when the live refresh marker is missing. Both Maple downloads include the repair scripts and patch.
 
 1. Use this optional repair only for portable RustyFiles running **beside Windows Explorer**. If RustyFiles is your Windows shell, keep the standard theme setup above.
-2. For supported 1.3.3 installations, Maple can download an unsigned custom build from MapleBar on GitHub and verify its SHA-256. For offline use, download the [separate repair ZIP](https://github.com/falabellamichael/MapleBar/releases/download/v0.2.2/Maple-RustyFiles-1.3.3-Windows-x64.zip), compare its checksum with `SHA256SUMS.txt`, extract the whole archive and open **Repair Maple Dock.cmd**. No Rust toolchain is needed for this build.
+2. For supported 1.3.4 installations, Maple can download an unsigned custom build from MapleBar on GitHub and verify its SHA-256. For offline use, download the [separate repair ZIP](https://github.com/falabellamichael/MapleBar/releases/download/v0.3.2/Maple-RustyFiles-1.3.4-Windows-x64.zip), compare its checksum with `SHA256SUMS.txt`, extract the whole archive and open **Repair Maple Dock.cmd**. No Rust toolchain is needed for this build.
 3. Finish file transfers. Type **YES** to back up and replace `current\rustyfiles.exe` and restart the running file manager and dock. Maple keeps running. Switch from Tokyo Night to Pepsi Light and right-click an empty area in an open folder to check the menu contrast.
 
 Automatic updates stay enabled. Newer releases may require an updated patch. For a version without a matching download, **BUILD** opts into compiling and testing that version’s source locally. Changes to the source or missing build tools can prevent repair. You can keep the stock version and reopen file windows instead. The [repair guide](https://github.com/falabellamichael/MapleBar/blob/main/repair/RustyFiles/README.txt) covers prerequisites, backup and recovery.
@@ -258,7 +259,7 @@ For a reserved top strip and pinned left panel under RustyFiles, first record th
 [Environment]::SetEnvironmentVariable('RUSTYFILES_SET_WORKAREA','0','User')
 ```
 
-Save work, sign out of Windows and sign back in. Restarting Maple alone cannot change the environment inherited by a running shell. Enable **Left taskbar**, open the sparkle and pin the panel. Maximize a window, wait a few seconds, then resize and unpin. The window should follow the reserved edge and regain the panel width. If another shell reclaims the area, Maple yields.
+Save work, sign out of Windows and sign back in. Restarting Maple alone cannot change the environment inherited by a running shell. Enable **Sidebar**, open the sparkle and pin the panel. Maximize a window, wait a few seconds, then resize and unpin. The window should follow the reserved edge and regain the panel width. If another shell reclaims the area, Maple yields.
 
 ## Use the editor and slash commands
 
@@ -355,7 +356,7 @@ In Maple AI, **run a PC benchmark** requests the same short Vulkan test on a sup
 
 | Symptom | Check first |
 | --- | --- |
-| Maple opens but there is no side panel | Enable **Left taskbar** (or **Sidebar on right**). Click the sparkle and pin it. For sign-in, check **Win + R → shell:startup** for one Maple Bar shortcut only. |
+| Maple opens but there is no side panel | Enable **Sidebar**. Click the sparkle and pin it. For sign-in, check **Win + R → shell:startup** for one Maple Bar shortcut only. |
 | Windows remains dark with a light Maple theme | Default Windows mode stays dark by design. Check **Default app mode** or disable `SyncWindowsColors` and set both manually. |
 | Windhawk stays on sunset | Check the installed helper, **enabled** Taskbar Styler, Blob selection, the full preset and the task result. Reselect the theme. Stock Blob and portable Windhawk need extra attention. |
 | Only one surface fails to match | Check whether that mod is enabled, whether a custom slot conflicts and whether the running Windows version still exposes that control. Restart only the affected application first. |
