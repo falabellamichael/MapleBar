@@ -12,7 +12,7 @@ set One bar as described in the MapleBar README.
 1. When Maple reports missing support, choose Repair RustyFiles themes
    in the Maple menu. The helper checks your current release.
 2. For the supported 1.3.4 build it can request the matching unsigned
-   MapleBar modification from the v0.3.2 GitHub release and verify the
+   MapleBar modification from the v0.3.3 GitHub release and verify the
    executable's SHA-256. To work offline, download the separate repair ZIP
    first, verify its SHA-256 against SHA256SUMS.txt, extract all files and
    run Repair Maple Dock.cmd from that folder. Keep Payload beside the

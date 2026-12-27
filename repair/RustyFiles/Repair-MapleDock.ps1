@@ -17,7 +17,7 @@ $patch = Join-Path $PSScriptRoot 'RustyFiles-Maple-appearance.patch'
 $patchHash = 'B68FC98A38651B11EC565F0522363327165B6201D9FB347815F2D1E5C898AEE2'
 $stock134 = 'D9245089D7BD792E18105644F33E765B4066933CC46BEF78004B845292A06CD4'
 $published134 = '459A0FC8CF4598E90D5DC73A1D611788D01A7A2037BE05D0CB093D4E9D9F14EC'
-$releaseUrl = 'https://github.com/falabellamichael/MapleBar/releases/download/v0.3.2/Maple-RustyFiles-1.3.4-Windows-x64.zip'
+$releaseUrl = 'https://github.com/falabellamichael/MapleBar/releases/download/v0.3.3/Maple-RustyFiles-1.3.4-Windows-x64.zip'
 $run = [guid]::NewGuid().ToString('N').Substring(0,12)
 
 function Get-HashOfFile($file) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
