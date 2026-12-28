@@ -1,0 +1,392 @@
+namespace maple
+
+const CHAT_TOP: i32 = 130
+// DT_EDITCONTROL | DT_NOPREFIX | DT_EXPANDTABS | DT_WORDBREAK. Use identical
+// physical widths and flags for measurement and painting, including long URLs.
+priv const CHAT_WRAP: u32 = 0x2850
+
+priv struct TranscriptRow {
+    l: i32, r: i32, height: i32 = 0, body: i32 = 0, apply: bool = false, waiting: bool = false,
+    display: str = ""
+}
+
+priv fn message_time(at: str) -> str {
+    if at.len() != 19 || at.byte(10) != 32 || at.byte(13) != 58 { return "" }
+    for i in 11..16 { if i != 13 && (at.byte(i) < 48 || at.byte(i) > 57) { return "" } }
+    at[11..16].clone()
+}
+
+priv fn ChatMessage.can_open(m: ChatMessage) -> bool {
+    m.role == "tool" && !m.trace.name.is_empty() && !m.trace.status.is_empty() && m.trace.status != "Running" &&
+        (m.trace.status != "Completed" || !m.trace.data.is_empty() || m.trace.discarded)
+}
+
+fn Chats.open_tool_details(mut chats: Chats, index: u64) {
+    let id = chats.active.to_u64()
+    if chats.busy() || chats.sheet.kind != .Closed || chats.picker ||
+        chats.launcher.opened || index >= chats.threads[id].messages.len() { return }
+    let item = chats.threads[id].messages[index]
+    if !item.can_open() { return }
+    chats.inspect_row(index, 0, 2)
+}
+
+priv fn chat_measure(c: Canvas, text: str, width: i32) -> Rect needs { Gdi } {
+    let r = Rect { r: std.num.max(1i32, px(width, c.dpi)) }
+    let _ = Gdi.text(c.dc, wide(text), -1, mut r, CHAT_WRAP | 0x400)
+    Rect { r: logical(r.r, c.dpi) + 2, b: std.num.max(20i32, logical(r.b, c.dpi) + 2) }
+}
+
+priv fn chat_body(c: Canvas, color: u32, text: str, x: i32, y: i32, width: i32, height: i32) needs { Gdi } {
+    let r = Rect { l: px(x, c.dpi), t: px(y, c.dpi), r: px(x, c.dpi) + px(width, c.dpi), b: px(y + height, c.dpi) }
+    let _ = Gdi.color(c.dc, color)
+    let _ = Gdi.text(c.dc, wide(text), -1, mut r, CHAT_WRAP)
+}
+
+priv fn message_row(c: Canvas, thread: Chat, i: u64, l: i32, r: i32) -> TranscriptRow needs { Gdi } {
+    let m = thread.messages[i]
+    let row = TranscriptRow { l, r }
+    if m.role == "tool" {
+        row.height = 57
+        if !m.error.is_empty() {
+            row.body = chat_measure(c, m.error, r - l - 26).b
+            row.height += row.body + 8
+        }
+        return move row
+    }
+    let me = m.role == "user"
+    let pending = !me && i + 1 == thread.messages.len() && thread.pending != 0
+    if m.content.is_empty() {
+        row.waiting = pending && m.error.is_empty()
+        row.display = if !m.error.is_empty() { m.error.clone() } else if row.waiting { "Waiting for a reply…" } else { "Empty response" }
+    } else if pending {
+        row.display = if thread.run.needs_call && thread.run.actions.is_empty() { "Checking the requested action…" }
+            else { tool_visible(m.content) }
+        if row.display.is_empty() { row.display = "Preparing action…" }
+    } else if !m.error.is_empty() { row.display = "${m.content}\n\n${m.error}" }
+    let width = if me { (r - l) * 87 / 100 - 26 } else { r - l - 4 }
+    let extent = if row.display.is_empty() { chat_measure(c, m.content, width) } else { chat_measure(c, row.display, width) }
+    row.body = extent.b
+    if me {
+        row.l = r - 26 - std.num.clamp(extent.r, 82, width)
+        row.height = row.body + 39
+    } else {
+        row.apply = m.edit.ready && m.error.is_empty() && !m.content.is_empty() && thread.pending == 0
+        row.height = row.body + 29
+        if row.apply { row.height += 39 }
+    }
+    move row
+}
+
+priv fn draw_tool(c: Canvas, p: Palette, m: ChatMessage, row: TranscriptRow, y: i32, link: bool) needs { Gdi } {
+    let d = c.dpi
+    let l = row.l
+    let r = row.r
+    let trace = m.trace
+    let ink = if !m.error.is_empty() { p.plots[1] } else if trace.status == "Completed" { p.plots[2] } else { p.accent }
+    let mode = if trace.automatic { "YOLO" } else { "Manual" }
+    let share = if trace.shared { "Shared" } else { "Local" }
+    let detail = if trace.status == "Running" { "Running  ·  $mode" } else { "${trace.status}  ·  $mode  ·  $share  ·  ${m.elapsed_ms} ms" }
+    c.rounded(l, y, r, y + row.height, 10, p.stroke)
+    c.rounded(l + 1, y + 1, r - 1, y + row.height - 1, 9, p.well)
+    c.rounded(l + 13, y + 15, l + 21, y + 23, 4, ink)
+    let right = if link { r - 81 } else { r - 13 }
+    c.label(scaled(l + 29, y + 7, right, y + 30, d), trace.name, p.text, 13, 0, true)
+    c.label(scaled(l + 13, y + 28, r - 12, y + 50, d), detail, p.soft, 12, 0, false, false)
+    if link { c.label(scaled(right, y + 7, r - 13, y + 30, d), "Details  ›", p.accent, 12, 2) }
+    if !m.error.is_empty() { chat_body(c, ink, m.error, l + 13, y + 53, r - l - 26, row.body) }
+}
+
+priv fn draw_message(c: Canvas, art: Atlas, p: Palette, provider: i32, m: ChatMessage, row: TranscriptRow, y: i32, inspect: bool) needs { Gdi } {
+    let d = c.dpi
+    let l = row.l
+    let r = row.r
+    let time = message_time(m.at)
+    let me = m.role == "user"
+    if me {
+        c.rounded(l, y, r, y + row.height, 12, p.tint)
+        c.label(scaled(l + 13, y + 6, r - 13, y + 27, d), "You", p.accent, 12, 0)
+        if !time.is_empty() { c.label(scaled(r - 58, y + 6, r - 13, y + 27, d), time, p.soft, 11, 2, false, false) }
+    } else {
+        art.draw(c, if m.local { 0 } else { 1 }, scaled(l + 1, y + 2, l + 21, y + 22, d))
+        let source = if m.local { "Maple  ·  Local" } else if m.model.is_empty() { provider_name(provider) }
+            else { "${provider_name(provider)}  ·  ${m.model}" }
+        let edge = if time.is_empty() { r - 2 } else { r - 53 }
+        let end = if inspect { edge - 86 } else { edge }
+        c.label(scaled(l + 29, y, end, y + 24, d), source, p.accent, 13, 0)
+        if inspect {
+            let sample = m.timing.sample()
+            let label = if sample.ms > 0.0 { "${sample.display()}  ›" } else { "Details  ›" }
+            c.label(scaled(end, y, edge, y + 24, d), label, p.accent, 12, 2)
+        }
+        if !time.is_empty() { c.label(scaled(edge, y, r - 2, y + 24, d), time, p.soft, 11, 2, false, false) }
+    }
+    let inset = if me { 13i32 } else { 2i32 }
+    let top = if me { y + 28 } else { y + 29 }
+    let ink = if !m.error.is_empty() { p.plots[1] } else if row.waiting { p.soft } else { p.text }
+    if row.display.is_empty() { chat_body(c, ink, m.content, l + inset, top, r - l - 2 * inset, row.body) }
+    else { chat_body(c, ink, row.display, l + inset, top, r - l - 2 * inset, row.body) }
+}
+
+// Anchor to the top while reading. Follow new text only from the previous bottom.
+@derive(Copy)
+struct TranscriptScroll {
+    offset: i32 = 0, limit: i32 = 0, viewport: i32 = 0, remainder: i32 = 0
+}
+
+fn TranscriptScroll.fit(mut s: TranscriptScroll, extent: i32, viewport: i32) {
+    let follow = s.offset == s.limit
+    s.viewport = viewport
+    s.limit = std.num.max(0i32, extent - viewport)
+    s.offset = if follow { s.limit } else { std.num.min(s.offset, s.limit) }
+}
+
+fn TranscriptScroll.shift(mut s: TranscriptScroll, delta: i32) -> bool {
+    let prior = s.offset
+    s.offset = std.num.clamp(s.offset.saturating_add(delta), 0, s.limit)
+    prior != s.offset
+}
+
+fn TranscriptScroll.wheel(mut s: TranscriptScroll, delta: i32) -> bool {
+    // Three lines per notch. Carry fractional motion from precision touchpads.
+    if (s.remainder < 0) != (delta < 0) { s.remainder = 0 }
+    s.remainder += delta
+    let step = s.remainder / 2
+    s.remainder %= 2
+    s.shift(-step)
+}
+
+fn TranscriptScroll.page(mut s: TranscriptScroll, down: bool) {
+    let step = std.num.max(20i32, s.viewport - 36)
+    let _ = s.shift(if down { step } else { -step })
+}
+
+fn TranscriptScroll.thumb(s: TranscriptScroll, width: i32) -> Rect {
+    if s.limit <= 0 || s.viewport <= 32 { return Rect {} }
+    let track = s.viewport - 14
+    let size = std.num.max(15i32, (track.to_i64() * s.viewport.to_i64() / (s.viewport + s.limit).to_i64()).to_i32())
+    let travel = track - size
+    let y = CHAT_TOP + 7 + ((travel.to_i64() * s.offset.to_i64() + s.limit.to_i64() / 2) / s.limit.to_i64()).to_i32()
+    Rect { l: width - 28, t: y, r: width - 16, b: y + size }
+}
+
+fn TranscriptScroll.drag(mut s: TranscriptScroll, top: i32, size: i32) {
+    let travel = s.viewport - 14 - size
+    if travel <= 0 || size <= 0 { return }
+    let pos = std.num.clamp(top - CHAT_TOP - 7, 0, travel)
+    s.offset = ((pos.to_i64() * s.limit.to_i64() + travel.to_i64() / 2) / travel.to_i64()).to_i32()
+}
+
+fn paint_transcript(c: Canvas, art: Atlas, o: Options, p: Palette, mut chats: Chats, bottom: i32) needs { Gdi } {
+    let d = c.dpi
+    let w = logical(c.width, d)
+    if w < 180 || bottom <= CHAT_TOP { return }
+    let id = chats.active.to_u64()
+    let saved = Gdi.save_state(c.dc)
+    if saved == 0 { return }
+    let _ = Gdi.clip(c.dc, px(17, d), px(CHAT_TOP, d), c.width - px(17, d), px(bottom, d))
+    let count = chats.threads[id].messages.len()
+    if count == 0 {
+        chats.top = CHAT_TOP
+        chats.threads[id].scroll = TranscriptScroll {}
+        paint_home(c, art, o, p, chats.threads[id])
+        let _ = Gdi.restore_state(c.dc, saved)
+        return
+    }
+    let font = Gdi.font(-px(14, d), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+    defer { let _ = Gdi.restore_state(c.dc, saved); let _ = Gdi.delete(font) }
+    let _ = Gdi.select(c.dc, font)
+    let left = std.num.max(22i32, (w - 720) / 2)
+    let rows: Vec<TranscriptRow> = []
+    let extent: i32 = 7
+    for i in 0..count {
+        let row = message_row(c, chats.threads[id], i, left, w - left)
+        extent += row.height + 15
+        rows.push(move row)
+    }
+    chats.threads[id].scroll.fit(extent, bottom - CHAT_TOP)
+    chats.top = CHAT_TOP - chats.threads[id].scroll.offset
+    let y = chats.top + 15
+    let ready = !chats.busy()
+    for i in 0..count {
+        let row = rows[i]
+        if y >= bottom { break }
+        if y + row.height > CHAT_TOP {
+            let m = chats.threads[id].messages[i]
+            if m.role == "tool" {
+                let link = ready && m.can_open()
+                draw_tool(c, p, m, row, y, link)
+                if link {
+                    let rect = Rect { l: row.l, t: y, r: row.r, b: y + row.height }
+                    chats.tool_details.push(EditButton { rect, message: i })
+                }
+            } else {
+                let inspect = ready && !m.local && m.role == "assistant" && !row.waiting
+                draw_message(c, art, p, chats.active, m, row, y, inspect)
+                if inspect {
+                    let end = if message_time(m.at).is_empty() { row.r - 2 } else { row.r - 53 }
+                    let rect = Rect { l: end - 86, t: y, r: end, b: y + 24 }
+                    chats.reply_details.push(EditButton { rect, message: i })
+                }
+            }
+            if row.apply {
+                let rect = Rect { l: row.l, t: y + row.height - 32, r: row.l + 132, b: y + row.height }
+                c.rounded(rect.l, rect.t, rect.r, rect.b, 8, p.tint)
+                c.label(scaled(rect.l, rect.t, rect.r, rect.b, d), "Apply to editor", p.accent, 13, 1)
+                chats.edits.push(EditButton { rect, message: i })
+            }
+        }
+        y += row.height + 15
+    }
+    let thumb = chats.threads[id].scroll.thumb(w)
+    if thumb.height() > 0 {
+        let held = chats.thumb_grab >= 0
+        c.rounded(w - 21, thumb.t, w - 17, thumb.b, 2, if held { p.accent } else { p.soft })
+    }
+}
+
+test "message labels and result links require complete public metadata" {
+    assert message_time("2026-12-27 19:45:02") == "19:45"
+    assert message_time("bad timestamp").is_empty() && message_time("2026-12-27 ١٢:00:07").is_empty()
+    let row = ChatMessage { role: "tool", content: "", trace: ToolRecord { name: "pc_status", status: "Running" } }
+    assert !row.can_open()
+    row.trace.status = "Completed"
+    assert !row.can_open()
+    row.trace.data = "sample"
+    assert row.can_open()
+    row.role = "assistant"
+    assert !row.can_open()
+}
+
+test "streaming follows the tail until the reader scrolls and preserves that position across tools" {
+    let c = Chat {}
+    c.scroll.fit(320, 350)
+    assert c.scroll.limit == 0
+    c.scroll.fit(2000, 350)
+    assert c.scroll.offset == 1650
+    assert !c.scroll.wheel(1) && c.scroll.wheel(1) && c.scroll.offset == 1649
+    assert c.scroll.wheel(120) && c.scroll.offset == 1589
+    c.begin_action(Proposal { name: "pc_status" }, 7, "")
+    c.scroll.fit(9000, 400)
+    assert c.scroll.offset == 1589
+    c.scroll.page(false)
+    assert c.scroll.offset == 1225
+    assert c.scroll.shift(50000)
+    c.scroll.fit(10000, 400)
+    assert c.scroll.offset == 9600
+    c.scroll.page(false)
+    c.begin_turn(.Model, false)
+    c.scroll.fit(12000, 400)
+    assert c.scroll.offset == 11600
+}
+
+test "the transcript thumb reaches both edges of a very long chat at any panel width" {
+    let s = TranscriptScroll {}
+    s.fit(12000000, 620)
+    let thumb = s.thumb(426)
+    assert thumb.b == CHAT_TOP + 620 - 7 && thumb.contains(406, thumb.t)
+    assert !thumb.contains(410, thumb.t)
+    s.drag(-500, thumb.height())
+    assert s.offset == 0 && s.thumb(360).t == CHAT_TOP + 7
+    s.drag(300, thumb.height())
+    assert s.offset > 0 && s.offset < s.limit && s.thumb(720).t == 300
+    s.drag(9000, thumb.height())
+    assert s.offset == s.limit
+    s.fit(100, 400)
+    assert s.offset == 0 && s.thumb(360).height() == 0
+}
+
+test "tool details preserve the draft and attachment and open only as read-only info" {
+    let chats = chat_state(Options {})
+    chats.threads[0].draft = "Unsent text"
+    chats.threads[0].attachment = "Existing attachment"
+    chats.threads[0].messages.push(ChatMessage { role: "tool", local: true, content: "pc_status",
+        trace: ToolRecord { name: "pc_status", data: "Private result", status: "Completed", clipped: true } })
+    chats.threads[0].pending = 42
+    chats.open_tool_details(0)
+    assert chats.sheet.kind == .Closed
+    chats.threads[0].pending = 0
+    chats.open_tool_details(0)
+    assert chats.sheet.kind == .Info && chats.sheet.text == "Private result" && chats.sheet.note.contains("9,000")
+    assert chats.threads[0].draft == "Unsent text" && chats.threads[0].attachment == "Existing attachment"
+    assert !chats.threads[0].request("").contains("Private result")
+}
+
+// Run on the hidden test desktop after returning from the calendar with a draft.
+fn Desktop.probe_scroll(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.panel.page != 0 || read_field(app.chats.input) != CONTINUE_GOAL { return false }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    let h = app.panel.window
+    let d = app.panel.surface.dpi
+    let id = app.chats.active.to_u64()
+    if step == 138 {
+        let body = ""
+        for i in 0..100 { body.push("Line $i of a long response.\n") }
+        app.chats.threads[id].messages.push(ChatMessage { role: "assistant", content: move body })
+        app.chats.threads[id].scroll = TranscriptScroll {}
+        app.dirty = true
+        return true
+    }
+    let s = app.chats.threads[id].scroll
+    if s.limit <= 120 { return false }
+    if step == 139 {
+        return s.offset == s.limit && Win.post(app.chats.input, 0x20a, 0x00780000, (px(210, d).to_u64() << 16) | 70) != 0
+    }
+    if step == 140 {
+        return s.offset == s.limit - 60 && Win.post(h, 0x20a, 0x00780000, 0) != 0
+    }
+    let x = px(app.panel.width - 20, d).to_u64()
+    if step == 141 {
+        let y = s.thumb(app.panel.width).t + 4
+        return s.offset == s.limit - 120 && Win.post(h, 0x201, 1, (px(y, d).to_u64() << 16) | x) != 0
+    }
+    if step == 142 {
+        return app.chats.thumb_grab >= 0 && Win.post(h, 0x200, 1, x) != 0 && Win.post(h, 0x202, 0, x) != 0
+    }
+    s.offset == 0 && app.chats.thumb_grab == -1 && !app.panel.dragging
+}
+
+// Exercise real wrapping and hit targets on isolated, synthetic conversations.
+fn check_transcript(mut panel: Panel, art: Atlas, o: Options, out: str) -> bool needs { Gdi, std.sys.Fs } {
+    let width = panel.width
+    let chats = chat_state(o)
+    chats.active = REACH
+    chats.threads[0].messages = [
+        ChatMessage { role: "user", at: "2026-12-27 09:42:01", content: "How much memory is in use?" },
+        ChatMessage { role: "tool", at: "2026-12-27 09:42:02", content: "pc_status", local: true, elapsed_ms: 74,
+            trace: ToolRecord { name: "pc_status", status: "Completed", data: "Memory  ·  58%" } },
+        ChatMessage { role: "local", content: "Memory  ·  58% in use\n37.1 GB of 64 GB", local: true },
+        ChatMessage { role: "user", at: "2026-12-27 09:42:15", content: "Can I see which apps are open?" },
+        ChatMessage { role: "assistant", at: "2026-12-27 09:42:16", model: "Preview", content: "Type /pc apps to review the list here." }
+    ]
+    paint_panel(mut panel, art, o)
+    paint_chat(panel.surface, art, o, mut chats)
+    if chats.tool_details.len() != 1 || chats.tool_details[0].message != 1 ||
+        !chats.tool_details[0].rect.contains(75, chats.tool_details[0].rect.t + 10) ||
+        !panel.surface.save(std.path.join(out, "chat-tools-$width.bmp")) { return false }
+    chats.threads[0].pending = 1
+    chats.threads[0].messages[4].content = ""
+    paint_panel(mut panel, art, o)
+    paint_chat(panel.surface, art, o, mut chats)
+    if !chats.tool_details.is_empty() || !panel.surface.save(std.path.join(out, "chat-waiting-$width.bmp")) { return false }
+    chats.threads[0].pending = 0
+    let long = ""
+    for _ in 0..64 { long.push("0123456789abcdef&0123456789abcdef") }
+    chats.threads[0].messages[4].content = move long
+    paint_panel(mut panel, art, o)
+    paint_chat(panel.surface, art, o, mut chats)
+    if chats.top >= 0 || !chats.tool_details.is_empty() { return false }
+    let _ = chats.threads[0].scroll.shift(-50000)
+    paint_panel(mut panel, art, o)
+    paint_chat(panel.surface, art, o, mut chats)
+    if chats.top != CHAT_TOP || chats.threads[0].scroll.limit <= 0 || chats.tool_details.len() != 1 { return false }
+    chats.threads[0].scroll.page(true)
+    let anchor = chats.threads[0].scroll.offset
+    let old_limit = chats.threads[0].scroll.limit
+    chats.threads[0].pending = 1
+    for i in 0..160 { chats.threads[0].messages[4].content.push("\nMore text in the same reply, line $i.") }
+    paint_panel(mut panel, art, o)
+    paint_chat(panel.surface, art, o, mut chats)
+    chats.top == CHAT_TOP - anchor && chats.threads[0].scroll.limit > old_limit &&
+        panel.surface.save(std.path.join(out, "chat-scroll-$width.bmp"))
+}

@@ -1,0 +1,160 @@
+namespace maple
+
+struct SetupPlan {
+    source: str, programs: str, menu: str, login: str
+}
+
+fn SetupPlan.folder(p: SetupPlan) -> str { std.path.join(p.programs, "MapleBar") }
+priv fn setup_link(dir: str) -> str { std.path.join(dir, "Maple Bar.lnk") }
+
+priv fn setup_matches(dir: str) -> bool needs { SetupWin, Win, Devices, std.sys.Fs } {
+    if !setup_path(dir) || !setup_path(std.path.join(dir, "Art")) || !setup_path(std.path.join(dir, "DockRepair")) { return false }
+    for i in 0..SETUP_FILES.len() {
+        let path = std.path.join(dir, SETUP_FILES[i])
+        if !normal_file(path) || !verified_binary(path, SETUP_HASHES[i]) { return false }
+    }
+    true
+}
+
+priv fn setup_dir(path: str) -> bool needs { SetupWin, Win, std.sys.Fs } {
+    setup_path(path, true) && (try std.sys.Fs.make_dir_all(path)) is .Ok && setup_path(path)
+}
+
+// Only the release allowlist is eligible for deletion. Never recurse through
+// unknown files. A pre-existing file that changed since verification stays put.
+priv fn clean_payload(dir: str) -> bool needs { SetupWin, Win, Devices, std.sys.Fs } {
+    if !setup_path(dir) { return false }
+    let ok = true
+    for i in 0..SETUP_FILES.len() {
+        let name = SETUP_FILES[i]
+        let path = std.path.join(dir, name)
+        if setup_missing(path) { continue }
+        if !setup_path(std.path.parent(path.replace("\\", "/")) ?? "") || !normal_file(path) ||
+            !verified_binary(path, SETUP_HASHES[i]) || (try std.sys.Fs.remove(path)) is .Err { ok = false }
+    }
+    for folder in [std.path.join(dir, "Art"), std.path.join(dir, "DockRepair"), dir.clone()] {
+        if setup_path(folder) { let _ = SetupWin.empty(wide(folder)) }
+    }
+    ok
+}
+
+priv fn SetupPlan.publish(p: SetupPlan) -> bool needs { Win, SetupWin, Vault, Appearance, Devices, std.sys.Fs } {
+    let id = fresh_id()
+    if id.is_empty() || !setup_dir(p.programs) { return false }
+    let stage = std.path.join(p.programs, "MapleBar-setup-$id")
+    if (try std.sys.Fs.create_dir_mode(stage, 0o700)) is .Err { return false }
+    let moved = false
+    defer { if !moved { let _ = clean_payload(stage) } }
+    if !setup_dir(std.path.join(stage, "Art")) || !setup_dir(std.path.join(stage, "DockRepair")) { return false }
+    for name in SETUP_FILES {
+        if SetupWin.copy(wide(std.path.join(p.source, name)), wide(std.path.join(stage, name)), 1) == 0 { return false }
+    }
+    if !setup_matches(stage) || !setup_path(p.programs) { return false }
+    moved = Appearance.rename(wide(stage), wide(p.folder())) != 0
+    moved
+}
+
+priv fn make_link(dir: str, target: str) -> bool needs { SetupWin, Win, Mixer, Vault, Appearance, std.sys.Fs } {
+    if !setup_dir(dir) { return false }
+    let id = fresh_id()
+    if id.is_empty() { return false }
+    let tmp = std.path.join(dir, "Maple-$id.lnk")
+    if !setup_missing(tmp) || !shortcut_file(tmp, target, true) { return false }
+    if shortcut_file(tmp, target, false) && Appearance.rename(wide(tmp), wide(setup_link(dir))) != 0 { return true }
+    if normal_file(tmp) && (try std.sys.Fs.remove(tmp)) is .Err { return false }
+    false
+}
+
+priv fn remove_link(dir: str, target: str) -> bool needs { SetupWin, Win, Mixer, std.sys.Fs } {
+    if !setup_path(dir, true) { return false }
+    let file = setup_link(dir)
+    if setup_missing(file) { return true }
+    if !shortcut_file(file, target, false) { return true }
+    (try std.sys.Fs.remove(file)) is .Ok
+}
+
+const DIFFERENT_BUILD: str = "This folder contains a different or incomplete installation. Setup left it alone. Use the matching installer or the checkpoint updater."
+const INVALID_ZIP: str = "Setup could not verify the Files folder. Extract the complete original ZIP and try again."
+const BAD_LINK: str = "An existing Maple Bar shortcut belongs to another installation. It was left alone."
+
+fn SetupPlan.install(p: SetupPlan, login: bool) -> str
+    needs { SetupWin, Win, Mixer, Vault, Appearance, Devices, std.sys.Fs } {
+    if !setup_matches(p.source) { return INVALID_ZIP }
+    let folder = p.folder()
+    if !setup_path(p.programs, true) || wide(folder).len() > 190 { return "Check the local Programs folder and its path length." }
+    let links: Vec<str> = [p.menu.clone()]
+    if login { links.push(p.login.clone()) }
+    let missing: Vec<str> = []
+    for dir in links {
+        if !setup_path(dir, true) { return "Windows could not locate a personal shortcut folder." }
+        let path = setup_link(dir)
+        if setup_missing(path) { missing.push(dir.clone()) }
+        else if !shortcut_file(path, folder, false) { return BAD_LINK }
+    }
+    let fresh = setup_missing(folder)
+    if !fresh && !setup_matches(folder) { return DIFFERENT_BUILD }
+    if fresh && !p.publish() { return "Could not copy and verify Maple Bar. Check free space and folder access." }
+    let added: Vec<str> = []
+    let complete = false
+    defer {
+        if !complete {
+            for dir in added.clone() { let _ = remove_link(dir, folder) }
+            if fresh { let _ = clean_payload(folder) }
+        }
+    }
+    for dir in missing {
+        if !make_link(dir, folder) { return "Could not create a Windows shortcut. Check Start menu access." }
+        added.push(dir.clone())
+    }
+    for dir in links {
+        if !shortcut_file(setup_link(dir), folder, false) { return "The installed shortcut could not be verified." }
+    }
+    if !setup_matches(folder) { return DIFFERENT_BUILD }
+    complete = true
+    ""
+}
+
+// Move the verified files out together before deleting anything. If Windows
+// reports an in-use helper midway, restore every file already moved.
+fn SetupPlan.remove(p: SetupPlan) -> str needs { Win, SetupWin, Mixer, Devices, Vault, Appearance, std.sys.Fs } {
+    let folder = p.folder()
+    if !setup_matches(folder) { return DIFFERENT_BUILD }
+    let id = fresh_id()
+    let problem = "Could not remove Maple Bar. Close all running copies and check folder access."
+    if id.is_empty() { return problem }
+    let stage = std.path.join(p.programs, "MapleBar-remove-$id")
+    if (try std.sys.Fs.create_dir_mode(stage, 0o700)) is .Err { return problem }
+    if !setup_dir(std.path.join(stage, "Art")) || !setup_dir(std.path.join(stage, "DockRepair")) {
+        let _ = clean_payload(stage)
+        return problem
+    }
+    let moved: u64 = 0
+    for file in SETUP_FILES {
+        let from = std.path.join(folder, file)
+        let to = std.path.join(stage, file)
+        if !normal_file(from) || Appearance.rename(wide(from), wide(to)) == 0 { break }
+        moved += 1
+    }
+    if moved != SETUP_FILES.len() || !setup_matches(stage) {
+        while moved > 0 {
+            moved -= 1
+            let name = SETUP_FILES[moved]
+            let from = std.path.join(stage, name)
+            let to = std.path.join(folder, name)
+            if Appearance.rename(wide(from), wide(to)) == 0 {
+                return "Some files could not be restored. Keep this recovery folder:\n$stage"
+            }
+        }
+        let _ = clean_payload(stage)
+        return problem
+    }
+    let removed = clean_payload(stage)
+    for dir in [std.path.join(folder, "Art"), std.path.join(folder, "DockRepair"), folder.clone()] {
+        if setup_path(dir) { let _ = SetupWin.empty(wide(dir)) }
+    }
+    let menu = remove_link(p.menu, folder)
+    let login = remove_link(p.login, folder)
+    if !removed { return "Maple Bar was removed. Some files remain in:\n$stage" }
+    if !menu || !login { return "Check the Start menu and sign-in shortcuts." }
+    ""
+}

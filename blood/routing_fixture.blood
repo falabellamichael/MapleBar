@@ -1,0 +1,80 @@
+namespace maple
+
+// Only metadata goes over the wire. Simulate tools/call locally. Keep connection data, names
+// and schema text out of stdout.
+fn audit_catalog() -> u8 needs { std.sys.Env, std.sys.Fs, Http, std.sys.Stdio } fails { std.sys.IoError } {
+    let token = bridge_key()
+    defer token.zeroize()
+    let ready = !token.is_empty() && bridge_health(BRIDGE)
+    let (tools, issue) = if ready { fetch_catalog(BRIDGE, token) } else { (pc_tools(), BRIDGE_OFFLINE) }
+    if !issue.is_empty() { std.sys.Stdio.write_out("Bridge catalog unavailable. Checking local tools only.\n")? }
+    let commands = command_catalog(tools)
+    let start = std.perf.now_ns()
+    let checked: u64 = 0
+    let paths: u64 = 0
+    for spec in tools {
+        let names = search_tools(spec.name, tools)
+        if names.len() != 1 || names[0].name != spec.name || !(complete_record(spec.parameters()) ?? false) ||
+            !(spec.schema_valid() ?? false) { return 132 }
+        let matched = false
+        for command in commands.items {
+            if command.tool != spec.name { continue }
+            let (resolved, _) = commands.resolve("/${command.path}")
+            if resolved.tool != spec.name { return 133 }
+            matched = true
+            paths += 1
+        }
+        if !matched { return 134 }
+        if !(audit_proposal(spec, tools) ?? false) {
+            std.sys.Stdio.write_out("Proposal audit failed at index $checked.\n")?
+            return 152
+        }
+        checked += 1
+    }
+    let us = (std.perf.now_ns() - start) / 1000
+    let local = pc_tools().len()
+    std.sys.Stdio.write_out("Catalog checked $checked tools ($local local, ${checked - local} bridge) and $paths command paths in $us microseconds. Manual and automatic proposals simulated. No actions requested.\n")?
+    0
+}
+
+fn routing_fixture(root: str, tools: Vec<ToolSpec>) -> u8 needs { Http, std.sys.Fs, std.sys.Process } {
+    let req = Request { root: root.clone(), local: true, path: "/sample/route", token: "test", reach: "test-reach" }
+    let route = NativeRoute { step: .Chat, base: [wire_turn("user", "synthetic request")] }
+    let job = Job { ticket: 1, provider: REACH, model: CASCADE, http: move req, messages: "", program_files: "",
+        native: move route, catalog_tools: tools.clone() }
+    let stop = std.sync.Atomic.new<u64>(0)
+    let output = std.sync.Channel.new<Delivery>(1)
+    defer std.sync.Channel.release(move output)
+    let reply = native_delivery(job, output, stop)
+    if !reply.issue.is_empty() || reply.native.call.name != "vivaldi_list_tabs" || reply.native.call.id != "r2" ||
+        reply.native.call.args != "{\"window\":3}" { return 135 }
+    if reply.attempts.len() != 3 || reply.attempts[0].stage != "Chat" || reply.attempts[1].stage != "Tool discovery" ||
+        reply.attempts[1].offered_count != 1 || reply.attempts[2].context_count != 2 ||
+        reply.attempts[2].stage != "Tool request" { return 148 }
+    let thread = Chat { pending: 1 }
+    thread.messages.push(ChatMessage { role: "assistant", content: "", model: CASCADE })
+    thread.receive(reply)
+    let usage = thread.report()
+    if usage.all.total != 72 || usage.all.input != 60 || usage.all.output != 12 ||
+        usage.all.requests != 3 || usage.all.reported != 3 || thread.transcript(REACH, true).contains("window") { return 149 }
+    job.native = reply.native.clone()
+    job.native.pair(ToolRecord { name: "vivaldi_list_tabs", data: "Sample tab", shared: true, automatic: true })
+    let result = native_delivery(job, output, stop)
+    if !result.issue.is_empty() || result.delta != "One sample tab." || result.native.call.seen { return 136 }
+    job.native = NativeRoute { step: .Act, base: [wire_turn("user", "test missing call")],
+        required: "pc_status", available: search_tools("pc_status", tools) }
+    if result.attempts.len() != 1 || result.attempts[0].stage != "Follow-up" || result.attempts[0].context_count != 4 ||
+        result.attempts[0].offered_count != 0 || result.attempts[0].timing.input != 40 { return 150 }
+    let retry = native_delivery(job, output, stop)
+    if retry.attempts.len() != 2 || retry.attempts[1].stage != "Retry" || retry.attempts[1].timing.output != 12 { return 151 }
+    if !retry.issue.is_empty() || !retry.native.repaired || retry.native.call.name != "pc_status" { return 137 }
+    let broken = native_delivery(job, output, stop)
+    if broken.issue.is_empty() || broken.native.call.seen { return 138 }
+    stop.store(job.ticket, .Release)
+    let stopped = native_delivery(job, output, stop)
+    stop.store(0, .Release)
+    if !stopped.attempts.is_empty() || stopped.issue != "Request stopped." { return 139 }
+    job.discord = true
+    if native_delivery(job, output, stop).issue.is_empty() { return 140 }
+    0
+}

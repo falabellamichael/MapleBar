@@ -1,0 +1,177 @@
+namespace maple
+
+@derive(Copy, Eq)
+enum ThemeOperation { Sync, Inspect, Repair, Kit }
+
+@derive(Copy, Eq)
+enum ThemeMatch { Off, Match, Different, Unavailable }
+
+fn ThemeMatch.caption(status: ThemeMatch) -> str {
+    match status {
+        .Off => "Off", .Match => "Matches", .Different => "Needs attention", .Unavailable => "Unavailable"
+    }
+}
+
+struct ThemeReport {
+    revision: u64 = 0, operation: ThemeOperation = .Inspect, theme: i32 = 0,
+    windows: ThemeMatch = .Off, windhawk: ThemeMatch = .Off, rusty: ThemeMatch = .Off,
+    live: ThemeMatch = .Off, kit: str = "", files: HelperFiles = HelperFiles {}
+}
+
+fn ThemeReport.enabled(report: ThemeReport) -> bool {
+    report.windows != .Off || report.windhawk != .Off || report.rusty != .Off
+}
+
+fn ThemeReport.drift(report: ThemeReport) -> bool {
+    for status in [report.windows, report.windhawk, report.rusty] {
+        if status == .Different || status == .Unavailable { return true }
+    }
+    false
+}
+
+fn ThemeReport.details(report: ThemeReport) -> str {
+    let name = palette(report.theme).name
+    let lines = "$name\nWindows colors    ${report.windows.caption()}\nWindhawk    ${report.windhawk.caption()}\nRustyFiles profiles    ${report.rusty.caption()}"
+    if report.live != .Off {
+        let support = match report.live { .Match => "Detected", .Different => "Missing", _ => "Could not check" }
+        lines.push("\nRustyFiles live refresh    $support")
+    }
+    move lines
+}
+
+fn windows_status(theme: i32, system: i64, apps: i64) -> ThemeMatch {
+    if system == 0 && apps == (if night(theme) { 0 } else { 1 }) { .Match } else { .Different }
+}
+
+// Compare only the keys Maple owns. Both the user's existing palettes and
+// independent add-on settings are intentionally outside the comparison.
+fn rusty_status(root: str, addon: str, theme: i32) -> ThemeMatch needs { std.sys.Fs } {
+    let primary: Option<str> = try std.sys.Fs.read_text(std.path.join(root, "settings.toml"))
+    let .Some(text) = primary else { return .Unavailable }
+    let patch = rusty_patch(text, theme)
+    if !patch.valid { return .Unavailable }
+    let file = "themes/${palette(theme).name}/theme.toml"
+    if patch.text != text || !(std.sys.Fs.exists(std.path.join(root, file)) ?? false) { return .Different }
+    if addon.is_empty() { return .Match }
+    let path = std.path.join(addon, "settings.toml")
+    if !(std.sys.Fs.exists(path) ?? true) { return .Different }
+    let secondary: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(prior) = secondary else { return .Unavailable }
+    if !managed_addon(prior) { return .Match }
+    if prior != addon_text(theme, patch.backdrop) || !(std.sys.Fs.exists(std.path.join(addon, file)) ?? false) { return .Different }
+    .Match
+}
+
+struct RefreshCache {
+    stamp: str = "", result: ThemeMatch = .Unavailable
+}
+
+// A file can change during an automatic RustyFiles update. An incomplete
+// read cannot trigger a repair offer. Check again on the next interval.
+priv fn refresh_stamp(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return "" }
+    if info.len == 0 || info.len > 1073741824 { return "" }
+    "${info.inode}:${info.inode_hi}:${info.len}:${info.modified.ns}:${info.changed.ns}"
+}
+
+priv fn refresh_marker(path: str) -> ThemeMatch needs { std.sys.Fs } {
+    let marker = "MapleLiveTheme-v2"
+    let .Ok(file) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return .Unavailable }
+    defer { let _ = try std.sys.Fs.close(move file) }
+    let .Ok(info) = try std.sys.Fs.stat_fd(file) else { return .Unavailable }
+    let buffer = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    while offset < info.len {
+        let request = std.num.min(65536u64, info.len - offset)
+        let .Ok(count) = try std.sys.Fs.read_at(file, offset, request, mut buffer) else { return .Unavailable }
+        if count != request { return .Unavailable }
+        if std.bytes.find(buffer.view_of(), 0, buffer.len(), marker) < buffer.len() { return .Match }
+        if offset + count == info.len { break }
+        offset += count - (marker.len() - 1)
+        buffer.clear()
+    }
+    .Different
+}
+
+fn RefreshCache.check(mut cache: RefreshCache, path: str) -> ThemeMatch needs { std.sys.Fs } {
+    let stamp = refresh_stamp(path)
+    if stamp.is_empty() { cache.stamp = ""; return .Unavailable }
+    if cache.stamp == stamp { return cache.result }
+    let result = refresh_marker(path)
+    if result == .Unavailable || stamp != refresh_stamp(path) { cache.stamp = ""; return .Unavailable }
+    cache.stamp = move stamp
+    cache.result = result
+    result
+}
+
+fn windhawk_enabled(program_files: str) -> bool needs { Meters, std.sys.Fs } {
+    if program_files.is_empty() || registry_number(HKCU, MAPLE_OPTIONS, "SyncWindhawk") == 0 { return false }
+    let helper = std.path.join(program_files, "MapleBarTaskbar/MapleTaskbar.exe")
+    let path = "${MODS}\\windows-11-taskbar-styler"
+    (std.sys.Fs.exists(helper) ?? false) && registry_number(HKLM, path, "Disabled") == 0 &&
+        registry_text(HKLM, "$path\\Settings", "theme") == "Blob"
+}
+
+fn rusty_portable(local: str) -> str needs { Meters, std.sys.Fs } {
+    if local.is_empty() || registry_number(HKCU, MAPLE_OPTIONS, "SyncRustyFiles") != 1 { return "" }
+    let root = std.path.join(local, "Programs/RustyFiles")
+    if !(std.sys.Fs.exists(std.path.join(root, ".portable")) ?? false) ||
+        !(std.sys.Fs.exists(std.path.join(root, "current/rustyfiles.exe")) ?? false) { return "" }
+    move root
+}
+
+fn inspect_theme(req: ThemeRequest, mut cache: RefreshCache) -> ThemeReport needs { Meters, std.sys.Fs } {
+    let theme = req.theme
+    let report = ThemeReport { revision: req.revision, operation: req.operation, theme, files: helper_files(req) }
+    if registry_number(HKCU, MAPLE_OPTIONS, "SyncWindowsColors") != 0 {
+        report.windows = windows_status(theme, registry_number(HKCU, PERSONALIZE, "SystemUsesLightTheme"),
+            registry_number(HKCU, PERSONALIZE, "AppsUseLightTheme"))
+    }
+    if windhawk_enabled(req.program_files) {
+        let json = std.sys.Fs.read_text(std.path.join(req.dir, "Art/$theme.json")) ?? ""
+        report.windhawk = if json.is_empty() { .Unavailable }
+            else if registry_text(HKCU, MAPLE_OPTIONS, "TaskbarTheme") == theme_key(theme) &&
+                (palette_matches(std.json.Cursor.new(json), theme) ?? false) { .Match } else { .Different }
+    }
+    let root = rusty_portable(req.local)
+    if !root.is_empty() {
+        let addon = if req.roaming.is_empty() { "" } else { std.path.join(req.roaming, "rustyfiles") }
+        report.rusty = rusty_status(std.path.join(root, "data"), addon, theme)
+        report.live = cache.check(std.path.join(root, "current/rustyfiles.exe"))
+    }
+    move report
+}
+
+fn theme_job(dir: str, theme: i32, revision: u64, operation: ThemeOperation, refresh: bool) -> ThemeRequest needs { std.sys.Env } {
+    ThemeRequest { dir: dir.clone(), theme, revision, operation, refresh,
+        program_files: std.os.env("ProgramFiles") ?? "", system: std.os.env("SystemRoot") ?? "",
+        local: std.os.env("LOCALAPPDATA") ?? "", roaming: std.os.env("APPDATA") ?? "" }
+}
+
+fn read_theme_status(dir: str) -> u8 needs { std.sys.Env, std.sys.Fs, Meters, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = std.os.env("LOCALAPPDATA") ?? ""
+    if root.is_empty() || dir.is_empty() { return 1 }
+    let prefs = load_options(std.path.join(root, "MapleBar/preferences.json"))
+    if !prefs.valid { return 2 }
+    let cache = RefreshCache {}
+    let report = inspect_theme(theme_job(dir, prefs.theme(), 1, .Inspect, false), mut cache)
+    std.sys.Stdio.write_out("${report.details()}\n")?
+    if report.drift() || report.live == .Different || report.live == .Unavailable { 3 } else { 0 }
+}
+
+test "theme readback keeps system dark, apps on the palette and optional integrations independent" {
+    for i in 0..11 {
+        let t = i.to_i32()
+        assert windows_status(t, 0, if night(t) { 0 } else { 1 }) == .Match
+        assert windows_status(t, 1, 0) == .Different && windows_status(t, 0, -1) == .Different
+    }
+    let report = ThemeReport {}
+    assert !report.enabled() && !report.drift()
+    report.windhawk = .Match
+    assert report.enabled() && !report.drift()
+    report.rusty = .Unavailable
+    assert report.drift()
+    report.rusty = .Match
+    report.live = .Different
+    assert !report.drift() && report.details().contains("Missing")
+}

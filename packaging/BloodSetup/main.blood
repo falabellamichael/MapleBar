@@ -1,0 +1,31 @@
+namespace maple
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if false { let _ = window_proc(0, 0, 0, 0) }
+    let args = std.os.args()
+    provide { std.Unsafe } {
+        provide { Win, SetupWin, Mixer, Vault, Devices, Appearance, Gdi, Shell } {
+            let _ = Win.dpi_mode(-4)
+            let dir = app_dir()
+            if dir.is_empty() || Win.initialize_com(0, 2) < 0 { return 1 }
+            defer Win.close_com()
+            let source = std.path.join(dir, "Files")
+            if args.len() == 2 && args[0] == "--check" { return check_setup(source, args[1])? }
+            if !args.is_empty() { return 2 }
+            let local = user_folder(28)
+            let menu = user_folder(2)
+            let login = user_folder(7)
+            if local.is_empty() || menu.is_empty() || login.is_empty() {
+                let _ = Win.alert(0, wide("Check your Windows profile and personal Start menu folders."), wide(SETUP_TITLE), 0x30)
+                return 3
+            }
+            let p = SetupPlan { source: move source, programs: std.path.join(local, "Programs"), menu: move menu, login: move login }
+            let issue = setup_window(p, "")
+            if !issue.is_empty() {
+                let _ = Win.alert(0, wide(issue), wide(SETUP_TITLE), 0x30)
+                return 4
+            }
+            0
+        }
+    }
+}

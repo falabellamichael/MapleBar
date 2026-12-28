@@ -1,0 +1,213 @@
+namespace maple
+
+// The edit controls belong to the panel. Documents and their histories
+// belong to the provider. Neither one participates in Chat.request.
+struct DocumentView {
+    body: u64 = 0, command: u64 = 0, wrap: bool = false,
+    message: str = "", reload: bool = false, enter_command: bool = false, invalid: bool = false, prompt: str = ""
+}
+
+fn DocumentView.hide(mut view: DocumentView) needs { Win } {
+    if view.body != 0 { let _ = Win.show(view.body, 0) }
+    if view.command != 0 { let _ = Win.show(view.command, 0) }
+}
+
+fn DocumentView.close(mut view: DocumentView) needs { Win } {
+    if view.body != 0 { let _ = Win.destroy(view.body) }
+    if view.command != 0 { let _ = Win.destroy(view.command) }
+    view = DocumentView {}
+}
+
+fn Desktop.read_document(mut app: Desktop) -> bool needs { Win } {
+    if app.chats.sheet.kind != .Document || app.chats.work.reload || app.chats.work.body == 0 { return true }
+    let i = app.chats.active.to_u64()
+    let h = app.chats.work.body
+    let text = read_field(h)
+    if text.is_empty() && Win.text_size(h) > 0 {
+        app.chats.work.message = "Could not read the edit. Undo the last change."
+        app.chats.work.invalid = true
+        app.dirty = true
+        return false
+    }
+    app.chats.work.invalid = false
+    let start = Number {}
+    let end = Number {}
+    let _ = Win.selection(h, 0x00b0, mut start, mut end)
+    let left = byte_offset(text, start.value.to_u64())
+    let right = if end.value == start.value { left } else { byte_offset(text, end.value.to_u64()) }
+    if app.chats.documents[i].frame.text != text { app.chats.work.message = "" }
+    app.chats.documents[i].update(EditFrame { text: move text, start: left, end: right })
+    true
+}
+
+fn code_typeface(dpi: u32) -> u64 needs { Gdi } {
+    Gdi.font(-px(14, dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Maple Mono"))
+}
+
+fn Desktop.show_document(mut app: Desktop, height: i32, dpi: u32) needs { Win, Gdi } {
+    let width = app.panel.width
+    let p = palette(app.options.theme())
+    let i = app.chats.active.to_u64()
+    let body = Rect { l: 20, t: 145, r: width - 20, b: height - 115 }
+    let cmd = Rect { l: 20, t: height - 64, r: width - 96, b: height - 29 }
+    let wrap = app.chats.documents[i].wrap
+    if app.chats.work.wrap != wrap && app.chats.work.body != 0 {
+        let _ = Win.destroy(app.chats.work.body)
+        app.chats.work.body = 0
+    }
+    if app.chats.work.body == 0 {
+        app.chats.work.wrap = wrap
+        if app.chats.code_font == 0 { app.chats.code_font = code_typeface(dpi) }
+        app.chats.work.body = edit_field(app.panel.window, app.chats.code_font, dpi, body, DOC_LIMIT, true, wrap)
+        app.chats.work.reload = true
+    }
+    if app.chats.work.command == 0 {
+        app.chats.work.command = edit_field(app.panel.window, app.chats.font, dpi, cmd, 5000, false)
+    }
+    let h = app.chats.work.body
+    let prompt = app.chats.work.command
+    if h == 0 || prompt == 0 {
+        app.chats.work.close()
+        app.chats.sheet = Sheet {}
+        app.chats.notice = "Editor unavailable."
+        return
+    }
+    if !app.chats.work.prompt.is_empty() {
+        let text = app.chats.work.prompt.clone()
+        let _ = Win.set_text(prompt, wide(text))
+        let _ = Win.send(prompt, 0xb1, text.len(), text.len())
+        app.chats.work.prompt = ""
+    }
+    if app.chats.work.reload {
+        let frame = app.chats.documents[i].frame
+        let left = wide(frame.text[..frame.start]).len() - 1
+        let right = left + wide(frame.text[frame.start..frame.end]).len() - 1
+        if read_field(h) != frame.text && Win.set_text(h, wide(frame.text)) == 0 {
+            app.chats.work.close()
+            app.chats.sheet = Sheet {}
+            app.chats.notice = "Could not load the editor."
+            return
+        }
+        let _ = Win.send(h, 0xb1, left, right)
+        let _ = Win.send(h, 0xb7, 0, 0)
+        app.chats.work.reload = false
+    }
+    for field in [h, prompt] {
+        let r = if field == h { body } else { cmd }
+        field_colors(field, p)
+        let _ = Win.position(field, 0, px(r.l, dpi), px(r.t, dpi), px(r.width(), dpi), px(r.height(), dpi), 0x0054)
+    }
+}
+
+fn draw_document(c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let dpi = c.dpi
+    let w = logical(c.width, dpi)
+    let h = logical(c.height, dpi)
+    let doc = chats.documents[chats.active.to_u64()]
+    let marker = if doc.dirty() { "●  " } else { "" }
+    c.label(scaled(20, 62, w - 88, 98, dpi), "$marker${doc.name()}", p.text, 16, 0)
+    c.label(scaled(w - 85, 62, w - 20, 98, dpi), "Chat", p.accent, 13, 2)
+    let buttons = ["Open", "Save", "Find", "Share", "Wrap"]
+    for i in 0..buttons.len() {
+        let x = 20 + i.to_i32() * (w - 40) / 5
+        let r = scaled(x, 101, 20 + (i.to_i32() + 1) * (w - 40) / 5 - 3, 133, dpi)
+        c.fill(r, if i == 4 && doc.wrap { p.tint } else { p.well })
+        c.label(r, buttons[i], p.accent, 12, 1)
+    }
+    let notice = chats.work.message.clone()
+    if notice.is_empty() {
+        let pos = doc.frame.start
+        let row = std.text.count(doc.frame.text[..pos], "\n") + 1
+        let col = wide(doc.frame.text[line_start(doc.frame.text, pos)..pos]).len()
+        notice = "Ln $row   Col $col    ·    Type /help below for commands"
+    }
+    c.label(scaled(20, h - 112, w - 20, h - 72, dpi), notice, p.soft, 12, 0)
+    let run = scaled(w - 87, h - 65, w - 20, h - 28, dpi)
+    c.fill(run, p.accent)
+    c.label(run, "Apply", p.panel, 13, 1)
+}
+
+fn Desktop.confirm_edits(app: Desktop, quit: bool) -> bool needs { Win } {
+    let needs = app.chats.work.invalid
+    for i in 0..app.chats.documents.len() {
+        if (quit || i == app.chats.active.to_u64()) && app.chats.documents[i].dirty() { needs = true; break }
+    }
+    if !needs { return true }
+    if app.hidden { return false }
+    let message = if quit { "Quit Maple and discard unsaved editor changes?" } else { "Discard unsaved changes in this editor?" }
+    Win.alert(app.panel.window, wide(message), wide("Maple editor"), 0x134) == 6
+}
+
+fn Desktop.edit_prompt(mut app: Desktop, command: str) needs { Win } {
+    app.chats.work.prompt = "/$command "
+    app.chats.work.enter_command = true
+    app.panel.active = true
+    app.dirty = true
+}
+
+fn Desktop.edit_document(mut app: Desktop, cmd: str, arg: str) needs { Win, std.sys.Fs } {
+    if !app.read_document() { return }
+    let id = app.chats.active.to_u64()
+    let fresh = app.chats.sheet.kind != .Document
+    if fresh {
+        app.draft()
+        app.chats.sheet = Sheet { kind: .Document }
+    }
+    app.chats.work.reload = true
+    app.chats.work.enter_command = false
+    app.chats.work.message = ""
+    app.panel.active = true
+    app.dirty = true
+    if cmd == "chat" { app.close_sheet(); return }
+    if cmd == "help" {
+        app.close_sheet()
+        app.chats.info("Editor commands", DOCUMENT_HELP)
+        return
+    }
+    if !editor_command(cmd) { app.chats.work.message = "Unknown command. Try /help."; return }
+    if cmd == "share" {
+        let text = app.chats.documents[id].frame.source()
+        if text.is_empty() || wide(text).len() > 9001 { app.chats.work.message = "Select 1 to 9,000 characters."; return }
+        if !app.chats.threads[id].attachment.is_empty() { app.chats.work.message = "Remove the current attachment first."; return }
+        app.close_sheet()
+        app.chats.review("Editor preview", text, false)
+        return
+    }
+    if cmd == "blank" || cmd == "open" || cmd == "revert" {
+        let next = Document {}
+        if cmd == "open" || cmd == "revert" && !app.chats.documents[id].path.is_empty() {
+            if app.isolated {
+                let demo = "namespace example\r\n\r\nfn greeting() -> str {\r\n    \"Hello, Maple 🍁\"\r\n}\r\n"
+                next = Document { frame: EditFrame { text: demo.clone() }, saved: move demo, path: "Example.blood" }
+            } else {
+                let path = if cmd == "open" { choose_text(app.panel.window) } else { app.chats.documents[id].path.clone() }
+                if path.is_empty() { return }
+                let (doc, error) = open_document(path)
+                if !error.is_empty() { app.chats.work.message = move error; return }
+                next = move doc
+            }
+        }
+        if !app.confirm_edits(false) { return }
+        next.revision = app.chats.documents[id].revision + 1
+        app.chats.documents[id] = move next
+        return
+    }
+    if cmd == "save" || cmd == "saveas" {
+        if app.isolated { app.chats.work.message = "Preview only. No file was saved."; return }
+        let path = if cmd == "save" && !app.chats.documents[id].path.is_empty() { app.chats.documents[id].path.clone() }
+            else { choose_save(app.panel.window, app.chats.documents[id].name(), true) }
+        if path.is_empty() { return }
+        let issue = app.chats.documents[id].save(path)
+        app.chats.work.message = if issue.is_empty() { "Saved locally." } else { move issue }
+        return
+    }
+    if arg.is_empty() && (cmd == "find" || cmd == "replace" || cmd == "replaceall" || cmd == "goto" || cmd == "insert" || cmd == "append") {
+        app.edit_prompt(cmd)
+        app.chats.work.message = if cmd.starts_with("replace") { "Enter find => replacement, then press Enter." }
+            else { "Enter a value after /$cmd and press Enter." }
+        return
+    }
+    app.chats.work.message = app.chats.documents[id].transform(cmd, arg)
+}
+
+const DOCUMENT_HELP: str = "Use /editor to return to your document. The editor keeps one document per provider in memory. Only Share opens a preview for attachment. Save before quitting.\n\n/open   /blank   /save   /saveas   /revert\n/undo   /redo   /wrap   /stats   /share\n/find phrase   /findnext   /findprev\n/replace old => new   /replaceall old => new\n/goto 12   /selectall   /selectline\n/insert text   /append text\n/duplicate   /deleteline   /moveup   /movedown\n/indent   /outdent   /comment   /uncomment\n/uppercase   /lowercase   /titlecase\n/sort   /sortdesc   /unique   /trim   /unblank\n/join separator   /split delimiter\n/json   /minify\n\nCtrl+S saves, Ctrl+F finds, F3 repeats a search, Ctrl+Z undoes, Ctrl+Y redoes. Escape returns to chat."

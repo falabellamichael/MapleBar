@@ -1,0 +1,152 @@
+namespace maple
+
+// The app owns exactly one listener. Every toggle advances its generation, so
+// a late model response or status from a stopped listener cannot be reused.
+struct DiscordEvent { generation: u64, status: str, ticket: u64 = 0, model: bool = false }
+
+fn discord_enabled(options: Options) -> bool {
+    options.valid && (options.fields.get("DiscordReplies") ?? "false") == "true"
+}
+
+fn DiscordView.start(mut view: DiscordView, h: Helper, enabled: bool) {
+    view.paired = h.paired()
+    view.enabled = enabled
+    view.revision = if enabled && view.paired { std.sync.next_unique_id() } else { 0 }
+    view.status = if !enabled { "Replies off" } else if view.paired { "Connecting…" } else { discord_problem("binding") }
+}
+
+fn Desktop.toggle_discord(mut app: Desktop) needs { std.sys.Fs } {
+    if app.isolated || !app.chats.discord.paired {
+        app.chats.links.notice = if app.isolated { "Preview only. Discord stays offline." } else { discord_problem("binding") }
+        return
+    }
+    let on = !app.chats.discord.enabled
+    let next = app.options.clone()
+    next.fields.insert("DiscordReplies", if on { "true" } else { "false" })
+    if !save_options(mut next) { app.chats.links.notice = "Save failed. Discord settings are unchanged."; return }
+    app.options = move next
+    app.chats.discord.enabled = on
+    app.chats.discord.revision = if on { std.sync.next_unique_id() } else { 0 }
+    app.chats.discord.status = if on { "Connecting…" } else { "Replies off" }
+    app.chats.links.notice = if on { "Your DMs and @mentions use the selected model. Public web tools only." } else { "Discord replies off." }
+}
+
+fn Desktop.discord_events(mut app: Desktop, events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>)
+    needs { Win, std.sys.Env, std.sys.Fs, Vault, Meters } {
+    while events.try_recv() is .Ok(event) {
+        if app.isolated || event.generation == 0 || event.generation != app.chats.discord.revision { continue }
+        app.chats.discord.status = event.status.clone()
+        if app.chats.sheet.kind == .Connections { app.dirty = true }
+        if event.ticket == 0 { continue }
+        let provider = app.chats.active
+        let model = app.chats.threads[provider.to_u64()].model.clone()
+        let http = if !event.model || provider == CODEX || provider == DEVIN { Request { root: "", path: "" } }
+            else { connection(provider, app.state) }
+        let job = Job { ticket: event.ticket, provider, model: move model, messages: sent_at(), discord: true,
+            program_files: std.os.env("ProgramFiles") ?? "", http: move http }
+        let _ = choices.try_send(move job)
+    }
+}
+
+priv fn dispatch_discord(post: DiscordPost, h: Helper, generation: u64, active: std.sync.Atomic<u64>,
+    events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>, mut memory: DiscordMemory) -> str
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, Appearance, Http } {
+    let ticket = std.sync.next_unique_id()
+    let event = DiscordEvent { generation, status: "Replying…", ticket, model: discord_needs_model(post.text) }
+    if events.send(move event) is .Err { return "" }
+    let start = std.perf.now_ns()
+    while active.load(.Acquire) == generation && !choices.is_closed() {
+        if std.perf.now_ns() - start >= 180000000000 { return DISCORD_ERROR }
+        if choices.try_recv() is .Ok(item) {
+            let selected = move item
+            if selected.ticket == ticket {
+                let text = memory.answer(post, h, move selected, active, generation, start)
+                if std.perf.now_ns() - start >= 180000000000 { memory.id = ""; return DISCORD_ERROR }
+                return move text
+            }
+            selected.http.token.zeroize()
+            selected.http.reach.zeroize()
+        } else { std.sys.Clock.sleep(std.time.millis(25)) }
+    }
+    ""
+}
+
+priv fn listen_discord(h: Helper, generation: u64, active: std.sync.Atomic<u64>,
+    events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, Appearance, Http } {
+    let .Ok(child) = try std.sys.spawn_io(h.command("listen"), helper_pipes()) else { return false }
+    let pipe = move child
+    defer std.sys.IoChild.abort(move pipe)
+    if (try pipe.write_all("{\"owner\":\"${h.owner}\",\"bot\":\"${h.bot}\"}\n")) is .Err { return false }
+    let chunk = std.bytes.Bytes.new()
+    let pending: Vec<u8> = []
+    let memory = DiscordMemory {}
+    let awaiting = ""
+    while active.load(.Acquire) == generation && !events.is_closed() {
+        chunk.clear()
+        if (try pipe.read_stdout_within(mut chunk, 200000000)) is .Err(err) {
+            if err.kind is .TimedOut { continue }
+            return false
+        }
+        if chunk.is_empty() { return false }
+        for byte in chunk.view_of() {
+            if byte != 10 {
+                if pending.len() >= 65536 { return false }
+                pending.push(byte)
+                continue
+            }
+            if active.load(.Acquire) != generation { return true }
+            let line = std.text.from_utf8_slice(pending) ?? ""
+            pending.clear()
+            let doc = std.json.Cursor.new(line)
+            let kind = text_field(doc, "type")
+            let status = ""
+            if kind == "request" {
+                let .Some(post) = discord_post(doc) ?? .None else { return false }
+                if !awaiting.is_empty() { return false }
+                awaiting = post.id.clone()
+                let text = dispatch_discord(post, h, generation, active, events, choices, mut memory)
+                if text.is_empty() || active.load(.Acquire) != generation || events.is_closed() { return true }
+                // Return only the pending message ID and the reply. The model
+                // cannot choose a destination, and an uncertain send is never retried.
+                let reply = "{\"id\":\"$awaiting\",\"text\":${std.json.encode(text)}}\n"
+                if (try pipe.write_all(reply)) is .Err { return false }
+                continue
+            } else if kind == "state" {
+                if !awaiting.is_empty() { continue }
+                status = if text_field(doc, "state") == "online" { DISCORD_ONLINE } else { "Connecting…" }
+            } else if kind == "delivered" || kind == "failed" {
+                if awaiting.is_empty() || text_field(doc, "id") != awaiting { continue }
+                if kind == "delivered" { memory.delivered(awaiting); status = DISCORD_ONLINE }
+                else { memory.id = ""; status = "Reply failed · ${discord_problem(text_field(doc, "code"))}" }
+                awaiting = ""
+            } else if kind == "error" { status = discord_problem(text_field(doc, "code")) }
+            else { return false }
+            if events.send(DiscordEvent { generation, status: move status }) is .Err || kind == "error" { return true }
+        }
+    }
+    true
+}
+
+fn discord_loop(h: Helper, active: std.sync.Atomic<u64>, events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, Appearance, Http } {
+    if !h.paired() { return }
+    let finished: u64 = 0
+    while !events.is_closed() {
+        let generation = active.load(.Acquire)
+        if generation == 0 || generation == finished { std.sys.Clock.sleep(std.time.millis(200)); continue }
+        if events.send(DiscordEvent { generation, status: "Connecting…" }) is .Err { return }
+        if h.node.is_empty() || !(std.sys.Fs.exists(std.path.join(h.dir, "MapleDiscord.mjs")) ?? false) ||
+            !(std.sys.Fs.exists(h.node) ?? false) {
+            let _ = events.send(DiscordEvent { generation, status: "Check Node.js and MapleDiscord.mjs." })
+            finished = generation
+        } else if listen_discord(h, generation, active, events, choices) { finished = generation }
+        else {
+            if events.send(DiscordEvent { generation, status: "Disconnected · retrying" }) is .Err { return }
+            for _ in 0..75 {
+                if active.load(.Acquire) != generation || events.is_closed() { break }
+                std.sys.Clock.sleep(std.time.millis(200))
+            }
+        }
+    }
+}

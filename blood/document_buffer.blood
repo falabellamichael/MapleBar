@@ -1,0 +1,159 @@
+namespace maple
+
+const DOC_LIMIT: u64 = 1048576
+const DOC_TOO_LARGE: str = "This edit exceeds the document limit."
+
+// A selection is always a half-open UTF-8 byte range internally. Convert
+// Win32 UTF-16 offsets only at the boundary, never by slicing a surrogate.
+struct EditFrame { text: str = "", start: u64 = 0, end: u64 = 0 }
+struct EditHistory {
+    entries: std.VecDeque<EditFrame> = std.VecDeque.new<EditFrame>(), bytes: u64 = 0
+}
+
+fn EditHistory.record(mut history: EditHistory, edit: EditFrame) {
+    history.bytes += edit.text.len()
+    history.entries.push_back(edit.clone())
+    while history.entries.len() > 100 || history.bytes > DOC_LIMIT * 4 {
+        let .Some(old) = history.entries.pop_front() else { break }
+        history.bytes -= old.text.len()
+    }
+}
+
+fn EditHistory.last(mut history: EditHistory) -> Option<EditFrame> {
+    let .Some(frame) = history.entries.pop_back() else { return .None }
+    history.bytes -= frame.text.len()
+    .Some(move frame)
+}
+
+@derive(Copy, Eq)
+enum TextEncoding { Utf8, Utf8Bom, Utf16Le, Utf16Be, Utf32Le, Utf32Be }
+
+struct Document {
+    frame: EditFrame = EditFrame {}, saved: str = "", path: str = "", original: Vec<u8> = [],
+    encoding: TextEncoding = .Utf8, eol: str = "\r\n", query: str = "", wrap: bool = false,
+    revision: u64 = 0, undo: EditHistory = EditHistory {}, redo: EditHistory = EditHistory {}
+}
+
+fn Document.dirty(doc: Document) -> bool { doc.frame.text != doc.saved }
+
+fn Document.name(doc: Document) -> str {
+    if doc.path.is_empty() { return "Untitled" }
+    std.path.file_name(doc.path.replace("\\", "/")) ?? "Untitled"
+}
+
+fn crlf(s: str) -> str { s.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n") }
+
+fn EditFrame.source(frame: EditFrame) -> str {
+    if frame.start == frame.end { return frame.text.clone() }
+    frame.text[frame.start..frame.end].clone()
+}
+
+fn byte_offset(text: str, units: u64) -> u64 {
+    let at: u64 = 0
+    let left = units
+    while at < text.len() && left > 0 {
+        let n = std.text.scalar_len(text.byte(at))
+        let size = if n == 4 { 2u64 } else { 1u64 }
+        if size > left || n == 0 { break }
+        at += n
+        left -= size
+    }
+    if at > 0 && at < text.len() && text.byte(at - 1) == 13 && text.byte(at) == 10 { at -= 1 }
+    at
+}
+
+fn Document.restore(mut doc: Document, undo: bool) -> str {
+    let item = if undo { doc.undo.last() } else { doc.redo.last() }
+    let .Some(previous) = item else { return if undo { "Nothing to undo." } else { "Nothing to redo." } }
+    if undo { doc.redo.record(doc.frame) } else { doc.undo.record(doc.frame) }
+    doc.frame = move previous
+    doc.revision += 1
+    ""
+}
+
+fn Document.update(mut doc: Document, move next: EditFrame) {
+    if doc.frame.text != next.text {
+        doc.undo.record(doc.frame)
+        doc.redo = EditHistory {}
+        doc.revision += 1
+    }
+    doc.frame = move next
+}
+
+fn Document.change(mut doc: Document, start: u64, end: u64, replacement: str, select: bool = true) -> str {
+    if start > end || end > doc.frame.text.len() || !doc.frame.text.is_char_boundary(start) ||
+        !doc.frame.text.is_char_boundary(end) || replacement.contains("\0") { return "Invalid selection or text." }
+    if replacement.len() > DOC_LIMIT * 4 { return DOC_TOO_LARGE }
+    let value = crlf(replacement)
+    let right = start + value.len()
+    let text = "${doc.frame.text[..start]}$value${doc.frame.text[end..]}"
+    if wide(text).len() > DOC_LIMIT + 1 { return DOC_TOO_LARGE }
+    doc.update(EditFrame { text: move text, start: if select { start } else { right }, end: right })
+    ""
+}
+
+fn Document.find(mut doc: Document, query: str, previous: bool) -> str {
+    if query.is_empty() { return "Enter an exact search phrase." }
+    doc.query = query.clone()
+    let start = if previous {
+        std.text.rfind(doc.frame.text[..doc.frame.start], query) ?? (std.text.rfind(doc.frame.text, query) ?? DOC_LIMIT * 5)
+    } else {
+        std.text.find_from(doc.frame.text, query, doc.frame.end) ?? (std.text.find(doc.frame.text, query) ?? DOC_LIMIT * 5)
+    }
+    if start > doc.frame.text.len() { return "No exact match." }
+    doc.frame.start = start
+    doc.frame.end = start + query.len()
+    ""
+}
+
+fn Document.substitute(mut doc: Document, input: str, all: bool) -> str {
+    let .Ok(fields) = try std.text.split_once(input, "=>") else { return "Use find => replacement." }
+    let query = std.text.trim_end(fields.before)
+    let value = std.text.trim_start(fields.after)
+    if query.is_empty() { return "Enter text before =>." }
+    doc.query = query.clone()
+    if !all {
+        if doc.frame.text[doc.frame.start..doc.frame.end] != query {
+            let issue = doc.find(query, false)
+            if !issue.is_empty() { return issue }
+        }
+        return doc.change(doc.frame.start, doc.frame.end, value, false)
+    }
+    let n = std.text.count(doc.frame.text, query)
+    if n == 0 { return "No exact match." }
+    if n * value.len() > DOC_LIMIT * 4 { return DOC_TOO_LARGE }
+    let result = doc.frame.text.replace(query, value)
+    let status = doc.change(0, doc.frame.text.len(), result)
+    if status.is_empty() { "Replaced $n matches." } else { move status }
+}
+
+fn Document.go_line(mut doc: Document, arg: str) -> str {
+    let n = std.num.parse_u64(arg) ?? 0
+    if n == 0 { return "Enter a positive line number." }
+    let offset: u64 = 0
+    for _ in 1..n {
+        let .Ok(next) = try std.text.find_from(doc.frame.text, "\n", offset) else { return "Line past end of document." }
+        offset = next + 1
+    }
+    doc.frame.start = offset
+    doc.frame.end = offset
+    ""
+}
+
+test "editor byte ranges preserve emoji, CRLF, bounded history and exact matches" {
+    let doc = Document {}
+    assert doc.change(0, 0, "Hi🍁\n日本語\nHi", false).is_empty()
+    assert doc.frame.text == "Hi🍁\r\n日本語\r\nHi" && doc.dirty()
+    assert byte_offset(doc.frame.text, 3) == 2 && byte_offset(doc.frame.text, 4) == 6
+    assert byte_offset(doc.frame.text, 5) == 6 && byte_offset(doc.frame.text, 6) == 8
+    assert doc.find("Hi", false).is_empty() && doc.frame.start == 0
+    assert doc.find("Hi", true).is_empty() && doc.frame.start > 10
+    assert doc.substitute("Hi => Hello", true) == "Replaced 2 matches."
+    assert doc.restore(true).is_empty() && doc.frame.text.starts_with("Hi🍁")
+    assert doc.restore(false).is_empty() && doc.frame.text.ends_with("Hello")
+    assert doc.go_line("2").is_empty() && doc.frame.start == 11
+    assert doc.change(doc.frame.start, doc.frame.end, "東京").is_empty()
+    assert doc.frame.source() == "東京" && !doc.restore(false).is_empty()
+    for i in 0..120 { assert doc.change(0, doc.frame.text.len(), "$i").is_empty() }
+    assert doc.undo.entries.len() == 100
+}

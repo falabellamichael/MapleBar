@@ -1,0 +1,291 @@
+namespace maple
+
+const STOP_NAME: str = "Local\\MapleBar.Exit.Desktop.V1"
+const INSTANCE: str = "Local\\MapleBar.Desktop.V1"
+const JUMP: i32 = 410
+struct Desktop {
+    probe_calendar: i32 = 0, window_action: WindowAction = WindowAction {},
+    dir: str, state: str, options: Options, isolated: bool, hidden: bool,
+    top: Dock, side: Dock, popup: u64, taskbar: u32, stop: u64, claim: WorkClaim,
+    panel: Panel, personal: Planner = Planner {}, profile: str, editor: Editor, chats: Chats,
+    art: Atlas, bar: Canvas = Canvas {}, rail: Canvas = Canvas {}, fly: Canvas = Canvas {},
+    layout: StripLayout, menu: MenuModel = MenuModel {}, history: History = History {},
+    machine: Machine = Machine {}, focus: i32 = -1, side_focus: i32 = -1,
+    behind: bool = false, running: bool = true, dirty: bool = true, hotkey: bool = false,
+    fitting: bool = true, force: bool = false, next_sample: u64 = 0, pending: bool = false,
+    sample_count: u32 = 0, probe_step: u32 = 0, sample_time: u64 = 0,
+    theme_operation: ThemeOperation = .Sync, next_inspect: u64 = 0, theme_busy: bool = false,
+    theme_due: u64 = 0, theme_refresh: bool = false, theme_revision: u64 = 0
+}
+
+fn logical(px_count: i32, dpi: u32) -> i32 {
+    (px_count.to_f64() * 96.0 / std.num.max(dpi, 1u32).to_f64()).round_ties_even().to_i32()
+}
+
+priv fn ensure_canvas(mut c: Canvas, window: u64, area: Rect, dpi: u32) -> bool needs { Win, Gdi } {
+    if c.dc != 0 && c.width == area.width() && c.height == area.height() && c.dpi == dpi { return true }
+    let next = canvas(area.width(), area.height(), dpi)
+    if next.dc == 0 { return false }
+    let _ = Win.set_long(window, USER_DATA, next.dc)
+    c.close()
+    c = move next
+    true
+}
+
+priv fn reveal(window: u64, isolated: bool) needs { Win, Shell } {
+    if isolated { return }
+    if Shell.visible(window) == 0 { let _ = Win.show(window, 4) }
+    let _ = Win.invalidate(window, 0, 0)
+}
+
+fn Desktop.dismiss(mut app: Desktop) needs { Win, Gdi } {
+    if app.menu.page == .Closed { return }
+    app.menu.clear()
+    app.personal.ticket = 0
+    app.personal.waiting = false
+    if !app.hidden { let _ = Win.show(app.popup, 0) }
+    app.dirty = true
+}
+
+// Advertise only coarse state to the local checkpoint installer. No content,
+// profile IDs, provider names, credentials or drafts leave this process.
+fn Desktop.update_busy(app: Desktop) -> bool needs { Win } {
+    if app.theme_busy || app.editor.opened || app.chats.sheet.kind != .Closed || app.chats.links.ticket != 0 ||
+        app.chats.busy() || app.chats.discord.status == "Replying…" || app.chats.work.invalid { return true }
+    if app.chats.input != 0 && Win.text_size(app.chats.input) > 0 { return true }
+    for i in 0..app.chats.threads.len() {
+        let chat = app.chats.threads[i]
+        if (app.chats.input == 0 || i != app.chats.active.to_u64()) && !chat.draft.is_empty() ||
+            !chat.attachment.is_empty() || !chat.proposal.name.is_empty() || !chat.result_name.is_empty() ||
+            app.chats.documents[i].dirty() { return true }
+    }
+    false
+}
+
+fn Desktop.close(mut app: Desktop) needs { Win, Gdi, Shell } {
+    if !app.isolated {
+        let _ = Win.clear_property(app.top.window, wide("MapleBar.UpdateState"))
+        let _ = Win.clear_property(app.top.window, wide("MapleBar.DiscordState"))
+    }
+    app.dismiss()
+    if app.hotkey { let _ = Win.unhook(app.top.window, JUMP) }
+    let _ = Win.stop_timer(app.top.window, 1)
+    app.side.unregister()
+    app.top.unregister()
+    if app.claim.active && !app.isolated { let _ = rusty_fit(mut app.claim, 0, 0, 0) }
+    app.chats.links.clear()
+    app.editor.clear()
+    for h in [app.editor.window, app.popup, app.panel.window, app.side.window, app.top.window] {
+        let _ = Win.set_long(h, USER_DATA, 0)
+        let _ = Win.destroy(h)
+    }
+    if app.chats.font != 0 { let _ = Gdi.delete(app.chats.font) }
+    if app.chats.code_font != 0 { let _ = Gdi.delete(app.chats.code_font) }
+    app.editor.surface.close()
+    app.panel.surface.close()
+    app.fly.close()
+    app.rail.close()
+    app.bar.close()
+    app.art.close()
+}
+
+fn Desktop.refit(mut app: Desktop, now: u64) needs { Win, Shell } {
+    let info = display()
+    let dpi = Win.dpi(app.top.window)
+    let screen = if app.isolated { preview_frame(info.work, dpi) } else { info.screen }
+    let right = app.options.right
+    let edge = if right { Edge.Right } else { Edge.Left }
+    let show = app.options.sidebar
+    if !show && app.panel.page >= 0 { app.hide_panel() }
+    let space = logical(screen.width(), dpi) - 24
+    if app.panel.dragging && (app.panel.available - space).abs() >= 24 {
+        app.panel.dragging = false
+        if !app.hidden { let _ = Shell.release() }
+    }
+    app.panel.available = space
+    if !app.panel.dragging { app.panel.width = panel_width(app.options.width, space) }
+    let pinned = if show && app.panel.page >= 0 && app.options.pinned { app.panel.width } else { 0 }
+    let behind = app.behind
+    let force = app.force
+    app.force = false
+    app.fitting = false
+    app.dirty = true
+    if !show || app.side.edge != edge {
+        app.side.unregister()
+        app.side.edge = edge
+        if !app.hidden { let _ = Win.show(app.side.window, 0) }
+    }
+    if app.isolated {
+        app.top.current = reservation(.Top, screen, screen, dpi, 0)
+        let work = screen
+        work.t = app.top.current.b
+        app.side.current = reservation(edge, work, work, dpi, 0)
+        if !app.hidden {
+            position(app.top.window, app.top.current, false)
+            if show { position(app.side.window, app.side.current, false) }
+        }
+        return
+    }
+    app.top.attach(now)
+    app.top.place(0, behind, force)
+    if show {
+        app.side.attach(now)
+        app.side.place(pinned, behind, force)
+    }
+    if app.top.rusty || (show && app.side.rusty) || app.claim.active {
+        let height = if app.top.rusty { px(24, dpi) } else { 0 }
+        let rail = if show && app.side.rusty { px(24 + pinned, dpi) } else { 0 }
+        let area = rusty_fit(mut app.claim, height, if right { 0 } else { rail }, if right { rail } else { 0 })
+        if app.top.rusty {
+            app.top.current = reservation(.Top, area, area, dpi, 0)
+            position(app.top.window, app.top.current, behind, force)
+        }
+        if show && app.side.rusty {
+            let work = area
+            work.t += height
+            app.side.current = reservation(edge, work, work, dpi, 0)
+            position(app.side.window, app.side.current, behind, force)
+        }
+    }
+}
+
+fn Desktop.paint(mut app: Desktop) -> bool needs { Win, Gdi, Shell } {
+    let o = app.options
+    let top = app.top.window
+    let dpi = Win.dpi(top)
+    let time = LocalTime {}
+    Win.clock(mut time)
+    if app.panel.page == 1 { app.panel.view.follow_clock(time, app.isolated) }
+    if app.menu.page == .Personal(.Events) { app.personal.follow_clock(time, app.isolated) }
+    if !ensure_canvas(mut app.bar, top, app.top.current, dpi) { return false }
+    let width = logical(app.bar.width, dpi)
+    let limit = if app.isolated { width - PREVIEW_CLOSE } else { width }
+    app.layout = strip_layout(limit, dpi, o)
+    paint_strip(app.bar, app.art, o, time, app.history, app.layout, app.focus)
+    if app.isolated { preview_badge(app.bar, o) }
+    reveal(top, app.hidden)
+    if o.sidebar {
+        let side = app.side.window
+        if !ensure_canvas(mut app.rail, side, app.side.current, Win.dpi(side)) { return false }
+        paint_rail(app.rail, app.art, o, time, app.panel.page, app.side_focus)
+        reveal(side, app.hidden)
+    }
+    if app.menu.page != .Closed {
+        let rect = app.menu.frame(app.top.current, display().work, dpi, o.sidebar)
+        if !ensure_canvas(mut app.fly, app.popup, rect, dpi) { return false }
+        if app.menu.page is .Personal {
+            let p = palette(o.theme())
+            app.fly.fill(Rect { r: app.fly.width, b: app.fly.height }, p.stroke)
+            app.fly.fill(Rect { l: 1, t: 1, r: app.fly.width - 1, b: app.fly.height - 1 }, p.panel)
+            paint_planner(mut app.personal, app.fly, o, 9 - app.menu.scroll, false)
+        } else { paint_menu(app.fly, app.art, o, app.menu, app.history, app.machine) }
+        if !app.hidden {
+            position(app.popup, rect, false)
+            let fresh = Shell.visible(app.popup) == 0
+            reveal(app.popup, false)
+            if fresh {
+                let _ = Shell.activate(app.popup)
+                let _ = Shell.focus(app.popup)
+            }
+        }
+    }
+    if app.options.sidebar && app.panel.page >= 0 && !app.draw_panel() { return false }
+    if app.editor.opened {
+        app.editor.paint(o, app.art)
+        reveal(app.editor.window, app.hidden)
+    }
+    app.dirty = false
+    true
+}
+
+fn Desktop.open(mut app: Desktop, page: Menu, anchor: Rect) needs { Win, Gdi, std.sys.Fs, std.sys.Env } {
+    app.menu.prepare(page, anchor, app.dir, app.options, app.layout.level, app.chats.theme_report)
+    if page is .Personal(kind) { app.personal.start(kind, app.isolated) }
+    app.dirty = true
+}
+
+priv fn alert(h: u64, text: str) needs { Win } {
+    let _ = Win.alert(h, wide(text), wide("Maple Bar"), 0x30)
+}
+
+fn Desktop.launch(app: Desktop, path: str) needs { Win, Shell } {
+    if app.isolated { return }
+    let target = if path.starts_with("x-cmdpal:") { path.clone() } else { path.replace("/", "\\") }
+    if path.is_empty() || Shell.launch(app.top.window, 0, wide(target), 0, 0, 1) <= 32 {
+        alert(app.top.window, "Windows couldn't open this item.")
+    }
+}
+
+fn Desktop.select(mut app: Desktop, choice: Choice) needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    if choice is .Open(page) {
+        let anchor = app.menu.anchor
+        if page is .Meter(channel) {
+            for button in app.layout.buttons { if button.action == .Meter(channel) { anchor = button.area } }
+        }
+        app.open(page, anchor)
+        return
+    }
+    let program = ""
+    if choice is .Program(i) { program = app.menu.paths[i.to_u64()].clone() }
+    app.dismiss()
+    let before = app.options.theme()
+    match choice {
+        .Dark => { app.options.dusk = !app.options.dusk },
+        .Theme(id) => { app.options.choose(id) },
+        .Sidebar => { app.options.sidebar = !app.options.sidebar },
+        .Right => { app.options.right = !app.options.right },
+        .Artwork => { app.options.art = !app.options.art },
+        .Graphs => { app.options.graphs = !app.options.graphs },
+        .Bits => { app.options.bits = !app.options.bits },
+        .Date => { app.options.date = !app.options.date },
+        .Clock => { app.options.clock24 = !app.options.clock24 },
+        .Seconds => { app.options.seconds = !app.options.seconds },
+        .RepairTheme => { app.offer_repair(false); return },
+        .RepairDock => { app.offer_repair(true); return },
+        .Refit => { app.force = true; app.fitting = true; return },
+        .Quit => { app.running = false; return },
+        .Preferences => { app.launch(app.state); return },
+        .Program(_) => { app.launch(program); return },
+        .Settings => { app.launch("ms-settings:"); return },
+        .Explorer => { app.launch(std.os.env("USERPROFILE") ?? ""); return },
+        .TaskManager => {
+            let dir = std.os.env("SystemRoot") ?? ""
+            if !dir.is_empty() { app.launch(std.path.join(dir, "System32/Taskmgr.exe")) }
+            return
+        },
+        .Open(_) => { return }
+    }
+    if before != app.options.theme() {
+        let a = load_art(app.dir, app.options.theme())
+        if a.dc == 0 {
+            app.options.choose(before)
+            if !app.isolated { alert(app.top.window, "The selected artwork could not be loaded.") }
+            return
+        }
+        app.art.close()
+        app.art = move a
+    }
+    app.persist()
+    if before != app.options.theme() || choice is .Theme { app.schedule_theme(before == app.options.theme()) }
+    app.fitting = true
+    let anchor = app.layout.buttons[0].area
+    app.open(.Maple, anchor)
+}
+
+fn Desktop.trigger(mut app: Desktop, index: i32) needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    if index < 0 || index.to_u64() >= app.layout.buttons.len() { return }
+    let button = app.layout.buttons[index.to_u64()]
+    app.dismiss()
+    match button.action {
+        .Maple => app.open(.Maple, button.area),
+        .Apps => app.open(.Quick, button.area),
+        .Notes => app.open(.Personal(.Notes), button.area),
+        .Calendar => app.open(.Personal(.Events), button.area),
+        .Tasks => app.open(.Personal(.Tasks), button.area),
+        .Meter(channel) => app.open(.Meter(channel), button.area),
+        .Palette => app.launch("x-cmdpal://commands/com.microsoft.cmdpal.builtin.core/com.microsoft.cmdpal.home"),
+        .Packages => app.launch("x-cmdpal://commands/WinGet/com.microsoft.cmdpal.winget"),
+        .Bell => app.launch("ms-actioncenter:"),
+        _ => {}
+    }
+}

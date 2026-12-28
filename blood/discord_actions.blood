@@ -1,0 +1,178 @@
+namespace maple
+
+fn Proposal.post(p: Proposal) -> bool {
+    p.name == "discord" && text_field(std.json.Cursor.new(p.args), "action") == "send"
+}
+
+fn discord_action(op: str, channel: str = "", extra: str = "") -> Proposal {
+    let args = "{\"action\":${std.json.encode(op)}"
+    if !channel.is_empty() { args.push(",\"channel\":${std.json.encode(channel)}") }
+    if !extra.is_empty() {
+        let key = if op == "read" { "limit" } else { "content" }
+        args.push(",\"$key\":${std.json.encode(extra)}")
+    }
+    args.push("}")
+    Proposal { name: "discord", local: true, args: move args }
+}
+
+fn discord_command(input: str) -> Proposal {
+    let lower = std.text.ascii_lower_str(input)
+    for op in ["status", "servers", "channels"] {
+        for prefix in ["", "list ", "check ", "show "] {
+            if lower == "${prefix}discord $op" || lower == "${prefix}discord bot $op" { return discord_action(op) }
+        }
+    }
+    for op in ["read", "post", "send"] {
+        let prefix = "discord $op "
+        if !lower.starts_with("$prefix#") { continue }
+        let rest = input[prefix.len()..]
+        let channel = rest.clone()
+        let extra = ""
+        if (try std.text.split_once(rest, " ")) is .Ok(parts) {
+            channel = parts.before.clone()
+            extra = std.text.trim(parts.after)
+        }
+        if channel.len() < 2 || !safe_label(channel) { return Proposal {} }
+        if op == "read" {
+            let number: Option<u64> = try std.num.parse_u64(extra)
+            if !extra.is_empty() && number is .None { return Proposal {} }
+            return discord_action("read", channel, extra)
+        }
+        if !extra.is_empty() { return discord_action("send", channel, extra) }
+    }
+    Proposal {}
+}
+
+fn desktop_command(text: str) -> Proposal {
+    let web = web_command(text)
+    if !web.name.is_empty() { return move web }
+    let discord = discord_command(text)
+    if !discord.name.is_empty() { return move discord }
+    let hardware = hardware_command(text)
+    if !hardware.name.is_empty() { return move hardware }
+    let media = media_command(text)
+    if !media.name.is_empty() { return move media }
+    window_command(text)
+}
+
+fn discord_limit(args: std.json.Cursor) -> u64 {
+    let .Ok(value) = try args.field("limit") else { return 10 }
+    let number = value.as_u64() ?? (std.num.parse_u64(value.as_str() ?? "") ?? 0)
+    if number > 20 { 0 } else { number }
+}
+
+// Name resolution has no access to the draft or an unreviewed destination.
+// Only a second, explicitly approved call can include the post body.
+fn discord_payload(action: Proposal, h: Helper, resolve: bool) -> (str, str) {
+    if !h.paired() { return ("", discord_problem("binding")) }
+    let doc = std.json.Cursor.new(action.args)
+    let op = text_field(doc, "action")
+    if op != "servers" && op != "status" && op != "channels" && op != "read" && op != "send" ||
+        resolve && op != "send" { return ("", "Choose status, servers, channels, read or send.") }
+    let channel = std.text.trim(text_field(doc, "channel"))
+    let guild = std.text.trim(text_field(doc, "guild"))
+    if (op == "read" || op == "send") && !safe_label(channel) { return ("", discord_problem("channel")) }
+    if !guild.is_empty() && !safe_label(guild) { return ("", discord_problem("guild")) }
+    let verb = if resolve { "resolve" } else { op.clone() }
+    let data = "{\"bot\":\"${h.bot}\",\"action\":\"$verb\""
+    if op == "read" || op == "send" || op == "channels" { data.push(",\"guild\":${std.json.encode(guild)}") }
+    if op == "read" || op == "send" { data.push(",\"channel\":${std.json.encode(channel)}") }
+    if op == "read" {
+        let limit = discord_limit(doc)
+        if limit == 0 { return ("", "Choose 1–20 Discord messages.") }
+        data.push(",\"limit\":$limit")
+    }
+    if op == "send" {
+        let content = text_field(doc, "content")
+        if std.text.trim(content).is_empty() || wide(content).len() > 1901 || content.contains("\0") {
+            return ("", "Supply 1–1,900 characters to post.")
+        }
+        if !resolve {
+            if action.destination.is_empty() || !snow(channel) || !snow(guild) { return ("", discord_problem("channel")) }
+            data.push(",\"content\":${std.json.encode(content)}")
+        }
+    }
+    data.push("}")
+    (move data, "")
+}
+
+fn pin_discord(post: Proposal, raw: str) -> Proposal fails { std.json.Bad } {
+    let result = std.json.Cursor.new(raw)
+    if !post.post() || !unique_fields(result, 0)? { return Proposal {} }
+    let guild = result.field("guild")?.as_str()?
+    let channel = result.field("channel")?.as_str()?
+    let server = result.field("server")?.as_str()?
+    let name = result.field("name")?.as_str()?
+    if !snow(guild) || !snow(channel) || !safe_label(server) || !safe_label(name) { return Proposal {} }
+    let content = text_field(std.json.Cursor.new(post.args), "content")
+    let args = "{\"action\":\"send\",\"guild\":\"$guild\",\"channel\":\"$channel\",\"content\":${std.json.encode(content)}}"
+    Proposal { name: "discord", local: true, args: move args, destination: "$server / #$name" }
+}
+
+fn Desktop.enqueue_helper(app: Desktop, jobs: std.sync.Channel<Job>, action: Proposal, ticket: u64, resolve: bool) -> str
+    needs { std.sys.Env } {
+    let h = if app.isolated { Helper { owner: "111111111111", bot: "222222222222" } }
+        else { maple_helper(app.dir, app.options) }
+    if action.name == "pc_powershell" && !app.isolated { h.shell_env() }
+    let tool = if resolve { "discord_resolve" } else { action.name.clone() }
+    let (payload, issue) = if action.name == "discord" { discord_payload(action, h, resolve) } else { (action.args.clone(), "") }
+    if !issue.is_empty() { return move issue }
+    let job = Job { ticket, provider: app.chats.active, model: "", messages: move payload,
+        isolated: app.isolated, program_files: if action.name == "pc_ram" && !app.isolated { std.os.env("ProgramFiles") ?? "" } else { "" }, http: Request { root: "", path: "" },
+        helper: move h, tool: move tool }
+    if jobs.try_send(move job) is .Err { return "The tool queue is busy. No action ran." }
+    ""
+}
+
+fn helper_action(job: Job, stopped: () -> bool) -> (str, str) needs { std.sys.Process } {
+    if job.isolated {
+        return match job.tool {
+            "discord_resolve" => ("{\"guild\":\"333333333333\",\"channel\":\"444444444444\",\"server\":\"Example\",\"name\":\"sample\"}", ""),
+            "discord" => ("Sample Discord result. Nothing was sent.", ""),
+            _ => ("Sample public web result.", "")
+        }
+    }
+    if job.tool == "web_fetch" || job.tool == "web_search" {
+        return job.helper.web(Proposal { name: job.tool.clone(), args: job.messages.clone(), local: true }, stopped)
+    }
+    let (data, issue) = job.helper.call("call", job.messages, stopped)
+    if !issue.is_empty() && text_field(std.json.Cursor.new(job.messages), "action") == "send" {
+        return ("", "$issue Check the channel before resending.")
+    }
+    (move data, move issue)
+}
+
+fn Desktop.resolve_post(mut app: Desktop, jobs: std.sync.Channel<Job>) needs { std.sys.Env } {
+    let i = app.chats.active.to_u64()
+    if app.chats.threads[i].working != 0 { return }
+    let ticket = std.sync.next_unique_id()
+    app.chats.threads[i].working = ticket
+    let action = app.chats.threads[i].proposal.clone()
+    let issue = app.enqueue_helper(jobs, action, ticket, true)
+    if !issue.is_empty() {
+        app.resolved_post(Delivery { ticket, provider: app.chats.active, tool: "discord_resolve", issue: move issue, final: true })
+    }
+}
+
+fn Desktop.resolved_post(mut app: Desktop, d: Delivery) {
+    let i = d.provider.to_u64()
+    if app.chats.threads[i].run.step != .Resolve || app.chats.threads[i].working != d.ticket { return }
+    if d.provider == app.chats.active { app.chats.notice = "" }
+    let post = app.chats.threads[i].proposal.clone()
+    let pinned = pin_discord(post, d.delta) ?? Proposal {}
+    let stopped = app.chats.threads[i].stopping
+    app.chats.threads[i].working = 0
+    app.chats.threads[i].run = ToolRun {}
+    app.chats.threads[i].stopping = false
+    if !pinned.destination.is_empty() && d.issue.is_empty() && !stopped {
+        app.chats.threads[i].proposal = move pinned
+        if d.provider == app.chats.active { app.review_tool() }
+    } else {
+        app.chats.threads[i].proposal = Proposal {}
+        let issue = if stopped { "Stopped." } else if d.issue.is_empty() { discord_problem("channel") } else { d.issue.clone() }
+        let draft = text_field(std.json.Cursor.new(post.args), "content")
+        app.chats.threads[i].messages.push(ChatMessage { role: "local", local: true, include: false,
+            content: "Discord draft · nothing sent\n$draft", error: move issue })
+    }
+    app.dirty = true
+}

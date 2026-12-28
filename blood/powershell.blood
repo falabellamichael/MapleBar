@@ -1,0 +1,127 @@
+namespace maple
+
+const PS_REVIEW: str = "PowerShell runs as your Windows account. Read the full script before approving."
+const PS_WRAPPER: str = "[Console]::InputEncoding=[Text.UTF8Encoding]::new($$false)\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($$false)\n$$ErrorActionPreference='Stop'\n$$ProgressPreference='SilentlyContinue'\ntry {\n  $$script=[scriptblock]::Create([Console]::In.ReadToEnd())\n  & $$script 2>&1 | Out-String -Width 240 -Stream\n  if ($$LASTEXITCODE) { exit $$LASTEXITCODE }\n} catch {\n  [Console]::Out.WriteLine($$_.Exception.Message)\n  exit 1\n}"
+
+priv fn script_valid(command: str, directory: str) -> bool {
+    if std.text.trim(command).is_empty() || wide(command).len() > 24001 || wide(directory).len() > 1025 ||
+        directory.contains("\n") || directory.contains("\r") || directory.contains("\t") { return false }
+    for value in [command.clone(), directory.clone()] {
+        let i: u64 = 0
+        while i < value.len() {
+            let cp = std.text.scalar_at(value, i)
+            if cp < 32 && cp != 9 && cp != 10 && cp != 13 || cp == 127 || cp >= 0x202a && cp <= 0x202e ||
+                cp >= 0x2066 && cp <= 0x2069 || cp == 0x200b || cp == 0xfeff { return false }
+            i += std.text.scalar_len(value.byte(i))
+        }
+    }
+    true
+}
+
+fn ps_review(args: str) -> str {
+    let input = std.json.Cursor.new(args)
+    let dir = text_field(input, "directory")
+    let path = if dir.is_empty() { "Your Windows profile" } else { dir.clone() }
+    "$PS_REVIEW\n\nWorking directory\n$path\n\nCommand\n${text_field(input, "command")}\n\nEnd of command"
+}
+
+fn Helper.shell_env(mut h: Helper) needs { std.sys.Env } {
+    for key in ["PATH", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "PSModulePath", "ComSpec", "PATHEXT",
+        "HOMEDRIVE", "HOMEPATH", "USERNAME", "SystemDrive", "windir"] {
+        let value = std.os.env(key) ?? ""
+        if !value.is_empty() { h.environment.push("$key=$value") }
+    }
+}
+
+fn script_command(h: Helper, directory: str) -> Option<std.sys.Command> {
+    let root = ""
+    let home = ""
+    let dir = directory.clone()
+    for pair in h.environment {
+        let .Ok(part) = try std.text.split_once(pair, "=") else { continue }
+        if part.before == "SystemRoot" { root = part.after.clone() }
+        if part.before == "USERPROFILE" { home = part.after.clone() }
+        dir = dir.replace("%${part.before}%", part.after)
+    }
+    if root.is_empty() || home.is_empty() { return .None }
+    let exe = std.path.join(root, "System32/WindowsPowerShell/v1.0/powershell.exe")
+    let command = std.sys.argv_command([move exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", PS_WRAPPER])
+    command.cwd = if dir.is_empty() { home.clone() } else if std.path.is_abs_in(.Windows, dir) { dir.clone() } else { std.path.join_in(.Windows, home, dir) }
+    command.env = .Some(h.environment.clone())
+    .Some(move command)
+}
+
+// Only the fixed wrapper travels in argv. Bound memory while draining the
+// entire pipe, so a long result cannot deadlock the worker.
+fn run_script(h: Helper, args: str, isolated: bool, stopped: () -> bool) -> (str, str) needs { std.sys.Process } {
+    let input = std.json.Cursor.new(args)
+    let script = text_field(input, "command")
+    let dir = text_field(input, "directory")
+    if !script_valid(script, dir) { return ("", "Check the script length and hidden control characters.") }
+    if isolated { return ("Sample PowerShell result. No command ran.", "") }
+    if stopped() { return ("", "Stopped before launch.") }
+    let .Some(command) = script_command(h, dir) else { return ("", "Windows PowerShell is unavailable.") }
+    let child = match try std.sys.spawn_io(command, helper_pipes()) {
+        .Ok(value) => move value, .Err(e) => return ("", "Check Windows PowerShell and the working directory. ${e.kind}")
+    }
+    let pipe = move child
+    defer std.sys.IoChild.abort(move pipe)
+    if (try pipe.write_all(script)) is .Err { return ("", "PowerShell could not read the command.") }
+    pipe.close_stdin()
+    let data = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let deadline = std.perf.now_ns() + 120000000000
+    loop {
+        if stopped() { return ("", "Stopped. Check the outcome before repeating the command.") }
+        if std.perf.now_ns() >= deadline { return ("", "PowerShell exceeded two minutes. Check the outcome before retrying.") }
+        chunk.clear()
+        if (try pipe.read_stdout_within(mut chunk, 100000000)) is .Err(err) {
+            if err.kind is .TimedOut { continue }
+            return ("", "PowerShell output was interrupted.")
+        }
+        if chunk.is_empty() { break }
+        if data.len() < 36004 { data.push_bytes(chunk.view_of()) }
+    }
+    let .Some(status) = pipe.wait_within(2000000000) ?? .None else { return ("", "PowerShell did not finish.") }
+    let .Code(exit) = status else { return ("", "PowerShell exited unexpectedly.") }
+    let text = data.to_str() ?? ""
+    if text.is_empty() && data.len() >= 36004 {
+        for i in 1..4 {
+            text = std.text.from_utf8_slice(data.view_of()[..data.len() - i]) ?? ""
+            if !text.is_empty() { break }
+        }
+    }
+    if data.len() > 0 && text.is_empty() { return ("", "PowerShell returned invalid text.") }
+    if exit != 0 { return ("", "PowerShell exited with $exit. ${preview_limit(text, 1600)}") }
+    let output = std.text.trim_end(text.replace("\r\n", "\n"))
+    if output.is_empty() { return ("Command completed with exit code 0 and no output.", "") }
+    if wide(output).len() > 9001 { return ("[First 9,000 characters]\n${preview_limit(output, 9000)}", "") }
+    (move output, "")
+}
+
+fn script_check() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let h = maple_helper("", Options {})
+    h.shell_env()
+    let args = "{\"command\":\"'Maple 🍁'\\n(Get-Location).Path\",\"directory\":\"%SystemRoot%\"}"
+    let .Some(cmd) = script_command(h, "%SystemRoot%") else { return 150 }
+    if cmd.cwd != (std.os.env("SystemRoot") ?? "") { return 150 }
+    let (out, problem) = run_script(h, args, false) { false }
+    if !problem.is_empty() || out != "Maple 🍁\n${std.os.env("SystemRoot") ?? ""}" { std.sys.Stdio.write_out("Synthetic sample ${std.json.encode(out)} issue $problem\n")?; return 151 }
+    if !run_script(h, "{\"command\":\"exit 7\"}", false, || { false }).1.contains("7") { return 152 }
+    if !run_script(h, "{\"command\":\"'🍁' * 16000\"}", false, || { false }).0.starts_with("[First 9,000") { return 153 }
+    if !run_script(h, args, false, || { true }).1.starts_with("Stopped") { return 154 }
+    if !run_script(h, args, true, || { false }).0.contains("No command ran") { return 155 }
+    0
+}
+
+test "PowerShell requires a complete review including in automatic mode" {
+    let tools = pc_tools()
+    for label in ["/ps", "/pc powershell"] {
+        let (entry, arg) = command_catalog(tools).resolve("$label 'test'")
+        let form = tool_form(entry, tools[tool_index(tools, "pc_powershell") ?? 0], arg)
+        let (action, issue) = form.bind(tools)
+        assert form.confirm && issue.is_empty() && action.name == "pc_powershell"
+        assert ps_review(action.args).contains("'test'") && !ToolRun { automatic: true }.pause_reason(action).is_empty()
+    }
+    assert !script_valid(" ", "") && !script_valid("a\0b", "") && !script_valid("test", "a\nb")
+}

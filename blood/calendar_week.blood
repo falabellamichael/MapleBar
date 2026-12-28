@@ -1,0 +1,210 @@
+namespace maple
+
+// Hit testing and painting share one logical coordinate space. Time boundaries
+// remain local wall-clock values so the editor can validate DST transitions.
+const CAL_HOUR: i64 = 3600000000
+struct WeekMap {
+    box: Rect = Rect {}, monday: i64 = 0, from: i32 = 8, until: i32 = 19
+}
+
+fn WeekMap.slot(map: WeekMap, x: i32, y: i32) -> i64 {
+    if !map.box.contains(x, y) { return 0 }
+    let column = ((x - map.box.l + 1) * 7 - 1) / map.box.width()
+    let half = (y - map.box.t) * (map.until - map.from) * 2 / map.box.height()
+    (map.monday + column.to_i64()) * DAY_US + (map.from * 2 + half).to_i64() * (CAL_HOUR / 2)
+}
+
+fn WeekMap.line(map: WeekMap, offset: i64) -> i32 {
+    let top = map.from.to_i64() * CAL_HOUR
+    let span = (map.until - map.from).to_i64() * CAL_HOUR
+    map.box.t + (std.num.clamp(offset - top, 0i64, span) * map.box.height().to_i64() / span).to_i32()
+}
+
+fn week_window(a: Agenda, box: Rect) -> WeekMap {
+    let monday = a.anchor_day() - a.anchor_day() % 7
+    let map = WeekMap { box, monday }
+    for e in a.items {
+        if e.all_day || e.start <= 0 { continue }
+        let end = std.num.max(e.start + 1, e.end)
+        if end <= monday * DAY_US || e.start >= (monday + 7) * DAY_US { continue }
+        let overnight = (end - 1) / DAY_US != e.start / DAY_US
+        let lo = if overnight { 0 } else { (e.start % DAY_US / CAL_HOUR).to_i32() }
+        let hi = if overnight { 24 } else { ((end - 1) % DAY_US / CAL_HOUR).to_i32() + 1 }
+        map.from = std.num.min(map.from, lo)
+        map.until = std.num.max(map.until, hi)
+    }
+    move map
+}
+
+priv fn week_column(r: Rect, i: i32) -> Rect {
+    Rect { l: r.l + i * r.width() / 7, r: r.l + (i + 1) * r.width() / 7, t: r.t, b: r.b }
+}
+
+priv fn week_hours(c: Canvas, p: Palette, map: WeekMap, hour24: bool) needs { Gdi } {
+    let r = map.box
+    let n = map.until - map.from
+    let gap = if r.height() >= n * 25 { 1i32 } else if r.height() >= n * 13 { 2 } else if r.height() >= n * 7 { 4 } else { 6 }
+    for i in 0..7 {
+        let col = week_column(r, i.to_i32())
+        c.fill(scaled(col.l, r.t, col.l + 1, r.b, c.dpi), calendar_blend(p.panel, p.stroke, 51))
+    }
+    for i in 0..n.to_u64() {
+        let hour = map.from + i.to_i32()
+        let y = map.line(hour.to_i64() * CAL_HOUR)
+        if i.to_i32() % gap != 0 { continue }
+        c.fill(scaled(r.l, y, r.r, y + 1, c.dpi), calendar_blend(p.panel, p.stroke, 68))
+        let label = if hour24 { "${two(hour.to_u16())}:00" } else { "${(hour + 11) % 12 + 1}${if hour < 12 { " am" } else { " pm" }}" }
+        c.label(scaled(17, y - 8, r.l - 6, y + 9, c.dpi), label, p.soft, 10, 2, false, false)
+    }
+}
+
+struct WeekBlock {
+    index: u64, top: i32, bottom: i32, count: i32 = 1
+}
+
+// Combine overlapping or sub-pixel blocks into a route to that day's
+// exact agenda instead of putting one appointment on top of another.
+fn week_blocks(a: Agenda, day: i64, map: WeekMap) -> Vec<WeekBlock> {
+    let out: Vec<WeekBlock> = []
+    let base = day * DAY_US
+    for i in 0..a.items.len() {
+        let e = a.items[i]
+        if !e.occurs(day) { continue }
+        let t = if e.all_day { map.box.t - 24 } else { std.num.min(map.box.b - 15, map.line(e.start - base)) }
+        let b = if e.all_day { map.box.t - 7 } else { std.num.max(t + 15, map.line(e.end - base)) }
+        out.push(WeekBlock { index: i, top: t, bottom: b })
+    }
+    out.sort_by_key() { e => e.top }
+    let blocks: Vec<WeekBlock> = []
+    for e in out {
+        if !blocks.is_empty() {
+            let k = blocks.len() - 1
+            if e.top < blocks[k].bottom {
+                blocks[k].bottom = std.num.max(blocks[k].bottom, e.bottom)
+                blocks[k].count += 1
+                continue
+            }
+        }
+        blocks.push(e.clone())
+    }
+    move blocks
+}
+
+priv fn week_block(mut v: Planner, c: Canvas, p: Palette, col: Rect, day: i32, b: WeekBlock) needs { Gdi } {
+    let r = Rect { l: col.l + 1, t: b.top, r: col.r - 1, b: b.bottom }
+    let hot = v.buttons.len().to_i32() == v.focus
+    let action = if b.count == 1 { Nav.Item(b.index.to_i32()) } else { Nav.Day(day) }
+    v.buttons.push(Target { r: r.pixels(c.dpi), action })
+    let ink = calendar_ink(p, b.index)
+    c.rounded(r.l, r.t, r.r - 1, r.b - 1, 4, calendar_blend(p.panel, ink, if hot { 30 } else { 16 }))
+    c.rounded(r.l, r.t + 1, r.l + 2, r.b - 2, 1, ink)
+    let name = if b.count == 1 { v.data.items[b.index].title.clone() } else { "${b.count} events" }
+    let label = if r.width() < 56 && b.count > 1 { "${b.count}  ›" } else { name.clone() }
+    if r.height() >= 31 && label.contains(" ") {
+        if (try std.text.split_once(label, " ")) is .Ok(pair) {
+            let mid = (r.t + r.b) / 2
+            c.label(scaled(r.l + 5, mid - 14, r.r - 2, mid, c.dpi), pair.before, ink, 11, 0)
+            c.label(scaled(r.l + 5, mid, r.r - 2, mid + 14, c.dpi), pair.after, ink, 11, 0)
+            return
+        }
+    }
+    c.label(scaled(r.l + 5, r.t, r.r - 2, r.b, c.dpi), label, ink, 11, 0)
+}
+
+fn paint_week(mut v: Planner, c: Canvas, p: Palette, w: i32, y: i32, height: i32, hour24: bool) -> i32 needs { Gdi } {
+    let d = c.dpi
+    let base = v.data.anchor_day()
+    let r = Rect { l: 57, t: y + 133, r: w - 18, b: y + height - 31 }
+    let map = week_window(v.data, r)
+    let names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    let show = r.height() >= 64
+    c.chat_icon(Rect { l: 19, t: y + 54, r: 53, b: y + 98 }, 0xe787, p.soft, 17)
+    for i in 0..7 {
+        let day = map.monday + i.to_i64()
+        let col = week_column(r, i.to_i32())
+        let cell = Rect { l: col.l + 1, r: col.r - 1, t: y + 52, b: y + 101 }
+        let selected = day == base
+        let today = day == v.data.today
+        let hot = v.buttons.len().to_i32() == v.focus
+        v.buttons.push(Target { r: cell.pixels(d), action: .Day(i.to_i32()) })
+        if selected || hot || today {
+            c.rounded(cell.l, cell.t, cell.r - 1, cell.b, 11, if selected { p.accent } else { p.tint })
+        }
+        if show && (selected || i >= 5) {
+            c.fill(col.pixels(d), calendar_blend(p.panel, if selected { p.accent } else { p.stroke }, if selected { 7 } else { 13 }))
+        }
+        let ink = if selected { p.panel } else if today || i >= 5 { p.accent } else { p.text }
+        c.label(scaled(cell.l, cell.t + 1, cell.r, cell.t + 21, d), names[i], if selected { p.panel } else { p.soft }, 11, 1)
+        c.label(scaled(cell.l, cell.t + 18, cell.r, cell.b - 2, d), "${civil(day).day.to_i32()}", ink, 16, 1)
+    }
+    paint_month_header(mut v, c, p, w, y, civil(base))
+    if !show { return y + 107 }
+    c.label(scaled(17, r.t - 24, r.l - 6, r.t - 7, d), "All day", p.soft, 10, 2)
+    week_hours(c, p, map, hour24)
+    let hint = "Click an open time to draft an event"
+    let ink = p.soft
+    let slot = v.slot_hint
+    if slot > 0 && slot / DAY_US >= map.monday && slot / DAY_US < map.monday + 7 {
+        let col = week_column(r, (slot / DAY_US - map.monday).to_i32())
+        let t = map.line(slot % DAY_US)
+        let b = map.line(slot % DAY_US + CAL_HOUR / 2)
+        if b > t { c.rounded(col.l + 1, t, col.r - 1, b, 4, p.tint) }
+        hint = "+  ${short_date(slot / DAY_US)}   ·   ${event_time(slot, hour24)}"
+        ink = p.accent
+    }
+    let days: Vec<Vec<WeekBlock>> = []
+    for i in 0..7 { days.push(week_blocks(v.data, map.monday + i.to_i64(), map)) }
+    let merged: u64 = 0
+    for i in 0..7 {
+        let day = map.monday + i.to_i64()
+        let col = week_column(r, i.to_i32())
+        let marker = map.line(v.data.now % DAY_US)
+        let occupied = false
+        for block in days[i] {
+            let area = col
+            if block.top < r.t && block.count == 1 {
+                if i < merged { continue }
+                merged = i + 1
+                while merged < 7 && !days[merged].is_empty() && days[merged][0].index == block.index &&
+                    days[merged][0].count == 1 {
+                    area.r = week_column(r, merged.to_i32()).r
+                    merged += 1
+                }
+            }
+            if marker >= block.top && marker < block.bottom { occupied = true }
+            if v.focus == v.buttons.len().to_i32() {
+                ink = calendar_ink(p, block.index)
+                let e = v.data.items[block.index]
+                let at = if e.all_day { "All day" } else { event_time(e.start, hour24) }
+                hint = if block.count == 1 { "$at   ·   ${e.title}" } else { "${block.count} events   ·   View day" }
+            }
+            week_block(mut v, c, p, area, i.to_i32(), block)
+        }
+        if day == v.data.today && marker > r.t && marker < r.b {
+            let right = if occupied { col.l + 5 } else { col.r }
+            c.fill(scaled(col.l, marker, right, marker + 1, d), p.accent)
+            c.rounded(col.l - 2, marker - 2, col.l + 3, marker + 3, 3, p.accent)
+        }
+    }
+    c.label(scaled(18, r.b + 1, w - 18, r.b + 26, d), hint, ink, 12, 1, false, false)
+    c.fill(scaled(18, r.b + 26, w - 18, r.b + 27, d), p.stroke)
+    v.schedule = move map
+    y + height
+}
+
+test "weekly layout maps half-hour slots and clusters conflicting meetings" {
+    let a = Agenda {}
+    a.init(.Events, LocalTime { year: 2026, month: 12, day: 28 })
+    let start = a.today * DAY_US
+    a.items.push(Entry { title: "Work", start: start + 9 * CAL_HOUR, end: start + 11 * CAL_HOUR })
+    a.items.push(Entry { title: "Call", start: start + 10 * CAL_HOUR, end: start + 12 * CAL_HOUR })
+    a.items.push(Entry { title: "Overnight", start: start + 23 * CAL_HOUR, end: start + 25 * CAL_HOUR })
+    let map = week_window(a, Rect { l: 60, r: 410, t: 120, b: 600 })
+    assert map.from == 0 && map.until == 24
+    assert map.slot(60, 120) == start && map.slot(109, 130) == start + CAL_HOUR / 2
+    assert map.slot(110, 120) == start + DAY_US && map.slot(410, 120) == 0 && map.slot(61, 600) == 0
+    let blocks = week_blocks(a, a.today, map)
+    assert blocks.len() == 2 && blocks[0].count == 2 && blocks[1].bottom == 600
+    let next = week_blocks(a, a.today + 1, map)
+    assert next.len() == 1 && next[0].top == 120
+}

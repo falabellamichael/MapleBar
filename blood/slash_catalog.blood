@@ -1,0 +1,289 @@
+namespace maple
+
+// Store only labels and exact bindings here. Execution always looks up the
+// current provider's schema again, never an index into a previous catalog.
+struct SlashEntry {
+    path: str = "", section: str = "", hint: str = "", tool: str = "", operation: str = ""
+}
+
+struct Commands {
+    items: Vec<SlashEntry> = [], by_path: Map<str, u64> = [], roots: u64 = 0
+}
+
+fn Commands.add(mut list: Commands, path: str, section: str, hint: str, tool: str = "", operation: str = "") {
+    let key = std.text.ascii_lower_str(path)
+    if list.by_path.contains(key) {
+        if tool.is_empty() { return }
+        key = std.text.ascii_lower_str("tools $tool")
+        if list.by_path.contains(key) { return }
+    }
+    list.by_path.insert(key.clone(), list.items.len())
+    list.items.push(SlashEntry { path: move key, section: section.clone(), hint: hint.replace("\r", " ").replace("\n", " "),
+        tool: tool.clone(), operation: operation.clone() })
+}
+
+fn tool_path(name: str) -> str {
+    match name {
+        "pc_file" => "files open", "pc_folder" => "files list", "pc_save" => "files save",
+        "pc_clipboard" => "clipboard read", "pc_copy" => "clipboard write",
+        "pc_notes" => "notes list", "pc_note" => "notes new", "pc_event" => "calendar new",
+        "vivaldi_calendar_status" => "calendar status", "vivaldi_list_calendars" => "calendar list",
+        "vivaldi_list_events" => "calendar events", "vivaldi_search_events" => "calendar search",
+        "vivaldi_get_event" => "calendar get", "vivaldi_create_event" => "calendar create",
+        "vivaldi_update_event" => "calendar update", "vivaldi_delete_event" => "calendar delete",
+        "spotify_now_playing" => "spotify now", "spotify_queue_list" => "spotify queue",
+        "weather_now" => "web weather",
+        _ => {
+            if name.starts_with("vivaldi_mail_") { return "mail ${name[13..].clone().replace("_", "-")}" }
+            if (try std.text.split_once(name, "_")) is .Ok(parts) {
+                for group in ["pc", "spotify", "web", "vivaldi", "edge", "mobile"] {
+                    if parts.before == group { return "$group ${parts.after.replace("_", "-")}" }
+                }
+            }
+            "tools $name"
+        }
+    }
+}
+
+fn command_catalog(tools: Vec<ToolSpec>) -> Commands {
+    let list = Commands {}
+    list.add("goal", "Workspace", "Set, pause or finish a goal for this chat")
+    list.add("editor", "Workspace", "Open the local text and code editor")
+    list.add("help", "Workspace", "Keyboard shortcuts, syntax and examples")
+    list.add("spotify", "Group", "Playback, volume, devices, search and queue")
+    list.add("pc", "Group", "PC health, apps, shortcuts and PowerShell")
+    list.add("mail", "Group", "Inbox, search, messages, drafts and labels")
+    list.add("calendar", "Group", "Calendars, events and scheduling")
+    list.add("discord", "Group", "Servers, channels, reading and posts")
+    list.add("web", "Group", "Search the web or fetch a public page")
+    list.add("files", "Group", "Choose, list and save local files")
+    list.add("notes", "Group", "Recent notes and the note editor")
+    list.add("clipboard", "Group", "Read or write clipboard text")
+    list.add("gpu", "Group", "GPU status, benchmarks and Radeon settings")
+    list.add("ram", "Group", "Memory modules and Ryzen Master")
+    list.add("window", "Group", "List, focus and manage windows")
+    list.add("audio", "Group", "Windows and per-app mixer controls")
+    list.add("vivaldi", "Group", "Vivaldi tabs and pages")
+    list.add("edge", "Group", "Edge tabs, pages and screenshots")
+    list.add("mobile", "Group", "Phone tabs, pages and screenshots")
+    list.add("tools", "Group", "Browse all connected actions")
+    list.add("weather", "Shortcut", "Current conditions for a city")
+    list.add("ps", "Shortcut", "Run a PowerShell command locally")
+    list.add("continue", "Workspace", "Prepare the next step of the current goal")
+    list.add("chat", "Workspace", "Return to this conversation")
+    list.add("new", "Workspace", "Start a new chat after confirmation")
+    list.add("model", "Workspace", "Choose a model for this provider")
+    list.add("provider", "Workspace", "Switch between REACH, Codex, Devin, Cohere and API")
+    list.add("settings", "Workspace", "Manage approvals and connected accounts")
+    list.add("diagnostics", "Workspace", "Check models, tools, Discord and theme sync")
+    list.add("connections", "Workspace", "Set up providers and reconnect Vivaldi")
+    list.add("refresh", "Workspace", "Reload the tool catalog and models")
+    list.add("usage", "Workspace", "See token counts, speed and timing")
+    list.add("history", "Workspace", "Search messages in this conversation")
+    list.add("results", "Workspace", "Browse completed tool results locally")
+    list.add("copy", "Workspace", "Copy this conversation as text")
+    list.add("export", "Workspace", "Copy this conversation as JSON")
+    list.add("status", "Workspace", "Show the active provider, model and connections")
+    list.add("attach", "Workspace", "Pick a file or inspect the current attachment")
+    list.add("detach", "Workspace", "Remove the current attachment")
+    list.add("hardware", "Workspace", "Open GPU, VRAM and system RAM controls")
+    list.add("blank", "Editor", "Start a new local document")
+    list.add("open", "Editor", "Open a UTF text or source file")
+    list.add("save", "Editor", "Save the current document")
+    list.add("saveas", "Editor", "Save a copy at a new location")
+    list.add("revert", "Editor", "Restore the last saved text")
+    list.add("undo", "Editor", "Undo the last edit")
+    list.add("redo", "Editor", "Restore an undone edit")
+    list.add("find", "Editor", "Find exact text · /find phrase")
+    list.add("findnext", "Editor", "Find the next occurrence")
+    list.add("findprev", "Editor", "Find the previous occurrence")
+    list.add("replace", "Editor", "Replace once · /replace old => new")
+    list.add("replaceall", "Editor", "Replace throughout · /replaceall old => new")
+    list.add("goto", "Editor", "Jump to a line · /goto 12")
+    list.add("selectall", "Editor", "Select the entire document")
+    list.add("selectline", "Editor", "Select the current line")
+    list.add("duplicate", "Editor", "Duplicate selected text or current line")
+    list.add("deleteline", "Editor", "Remove the current or selected lines")
+    list.add("moveup", "Editor", "Move lines up one position")
+    list.add("movedown", "Editor", "Move lines down one position")
+    list.add("indent", "Editor", "Indent lines by four spaces")
+    list.add("outdent", "Editor", "Remove one level of indentation")
+    list.add("comment", "Editor", "Comment lines · optional prefix such as #")
+    list.add("uncomment", "Editor", "Remove one line comment prefix")
+    list.add("uppercase", "Editor", "Uppercase selection or document")
+    list.add("lowercase", "Editor", "Lowercase selection or document")
+    list.add("titlecase", "Editor", "Capitalize words in selection or document")
+    list.add("sort", "Editor", "Sort selected lines or document A to Z")
+    list.add("sortdesc", "Editor", "Sort selected lines or document Z to A")
+    list.add("unique", "Editor", "Keep the first copy of each line")
+    list.add("trim", "Editor", "Trim whitespace at line ends")
+    list.add("unblank", "Editor", "Remove whitespace-only lines")
+    list.add("join", "Editor", "Join lines with spaces or a separator")
+    list.add("split", "Editor", "Split on a delimiter · default comma")
+    list.add("json", "Editor", "Format JSON selection or document")
+    list.add("minify", "Editor", "Compact JSON selection or document")
+    list.add("wrap", "Editor", "Toggle visual word wrapping")
+    list.add("stats", "Editor", "Count lines, words and characters")
+    list.add("insert", "Editor", "Insert text at the selection")
+    list.add("append", "Editor", "Add text at the document end")
+    list.add("share", "Editor", "Preview the selection or document before attaching")
+    for key in ["rewrite", "explain", "summarize", "translate", "review", "proofread", "simplify", "expand", "shorten", "outline", "brainstorm", "plan", "debug", "refactor", "tests", "document", "optimize", "convert", "compare", "critique", "extract", "ask"] {
+        list.add(key, "Writing", writing_prompt(key))
+    }
+    list.roots = list.items.len()
+    for spec in tools {
+        if spec.name == "spotify_playback" {
+            for item in player_actions() {
+                list.add("spotify ${item.key.replace("_", "-")}", "Tool", item.hint, spec.name, item.key)
+            }
+        } else if spec.name == "pc_gpu" || spec.name == "pc_ram" { list.add_hardware(spec.name)
+        } else if spec.name == "pc_audio" {
+            for verb in ["status", "volume", "mute", "unmute"] {
+                list.add("audio $verb", "Tool", "Windows mixer · $verb for speakers or an app", spec.name, verb)
+            }
+        } else if spec.name == "discord" {
+            for verb in ["status", "servers", "channels", "read", "send"] {
+                let hint = match verb {
+                    "status" => "Check the bot and reply listener", "servers" => "List connected servers",
+                    "channels" => "List text channels for a server", "read" => "Read 1–20 messages in a channel",
+                    _ => "Review a draft and verified channel before posting"
+                }
+                list.add("discord $verb", "Tool", hint, spec.name, verb)
+            }
+        } else if spec.name == "pc_window" {
+            for verb in ["list", "focus", "minimize", "maximize", "restore", "close"] {
+                let hint = if verb == "list" { "List windows, optionally filtered" } else { "Choose a process name or PID" }
+                list.add("window $verb", "Tool", hint, spec.name, verb)
+            }
+        } else {
+            let hint = match spec.name {
+                "pc_status" => "Review CPU, RAM, GPU, disk and network",
+                "pc_event" => "Prepare a local event for review",
+                "pc_save" => "Create a text file in a folder you choose",
+                "pc_notes" => "Browse recent Maple and Vivaldi notes",
+                _ => spec.summary.clone()
+            }
+            list.add(tool_path(spec.name), "Tool", hint, spec.name)
+        }
+    }
+    list.add("goal start", "Goal", "Draft the first step")
+    list.add("goal pause", "Goal", "Suspend the goal")
+    list.add("goal resume", "Goal", "Use the goal again")
+    list.add("goal done", "Goal", "Mark the goal complete")
+    list.add("goal clear", "Goal", "Remove the goal")
+    // Older Maple releases also accepted this exact spelling. Reuse the
+    // canonical binding so both paths require the same confirmation.
+    if (try list.by_path.get("gpu reset")) is .Ok(reset) && list.items[reset].tool == "pc_gpu" {
+        list.by_path.insert("gpu set reset", reset)
+    }
+    move list
+}
+
+fn slash_head(raw: str, root: bool = true) -> (str, str) {
+    let text = std.text.trim_start(raw)
+    let i: u64 = 0
+    while i < text.len() && !std.text.is_ascii_space(text.byte(i)) { i += 1 }
+    let first = if root && i > 0 && text.starts_with("/") { 1u64 } else { 0u64 }
+    let word = std.text.ascii_lower_str(text[first..i].clone())
+    if i == text.len() { return (move word, "") }
+    // Preserve extra whitespace and newlines in editing commands.
+    let tail = text[i + 1..].clone()
+    (move word, move tail)
+}
+
+fn Commands.resolve(list: Commands, text: str) -> (SlashEntry, str) {
+    let (key, rest) = slash_head(text)
+    let .Ok(index) = try list.by_path.get(key) else { return (SlashEntry {}, "") }
+    let root = list.items[index]
+    if root.section == "Editor" { return (root.clone(), rest.clone()) }
+    if root.section == "Group" || key == "goal" {
+        let (second, arg) = slash_head(rest, false)
+        let (third, tail) = slash_head(arg, false)
+        if !third.is_empty() && (try list.by_path.get("$key $second $third")) is .Ok(i) {
+            return (list.items[i].clone(), std.text.trim(tail))
+        }
+        if !second.is_empty() && (try list.by_path.get("$key $second")) is .Ok(i) {
+            return (list.items[i].clone(), std.text.trim(arg))
+        }
+    }
+    if key == "weather" || key == "ps" {
+        let target = if key == "weather" { "web weather" } else { "pc powershell" }
+        if (try list.by_path.get(target)) is .Ok(i) { return (list.items[i].clone(), std.text.trim(rest)) }
+    }
+    (root.clone(), std.text.trim(rest))
+}
+
+fn Commands.search(list: Commands, query: str) -> Vec<u64> {
+    let text = std.text.trim_start(query)
+    if text.starts_with("/") { text = text[1..].clone() }
+    let flat = std.text.ascii_lower_str(std.text.trim(text))
+    if (try list.by_path.get(flat)) is .Ok(i) && list.items[i].path != flat { return [i] }
+    let (group, _) = slash_head(flat)
+    let root: Option<u64> = try list.by_path.get(group)
+    let grouped = if root is .Some(index) { list.items[index].section == "Group" } else { false }
+    let nested = grouped || group == "goal" && text.len() > 4
+    let terms = std.text.split_whitespace(flat)
+    let skip = if nested { 1u64 } else { 0u64 }
+    let exact: Vec<u64> = []
+    let prefix: Vec<u64> = []
+    let paths: Vec<u64> = []
+    let descriptions: Vec<u64> = []
+    for i in 0..list.items.len() {
+        let entry = list.items[i]
+        if nested {
+            if group == "tools" {
+                if entry.tool.is_empty() { continue }
+            } else if !entry.path.starts_with("$group ") { continue }
+        } else if flat.is_empty() && i >= list.roots { break }
+        if entry.path == flat { exact.push(i); continue }
+        if entry.path.starts_with(flat) { prefix.push(i); continue }
+        let all = true
+        let valid = true
+        let hint = std.text.ascii_lower_str(entry.hint)
+        for j in skip..terms.len() {
+            let term = terms[j]
+            if entry.path.contains(term) { continue }
+            all = false
+            if !hint.contains(term) && !entry.tool.contains(term) { valid = false; break }
+        }
+        if all { paths.push(i) } else if valid { descriptions.push(i) }
+    }
+    for i in prefix { exact.push(i) }
+    for i in paths { exact.push(i) }
+    for i in descriptions { exact.push(i) }
+    move exact
+}
+
+test "all root commands and advertised actions resolve with stable order and no implicit prefix match" {
+    let list = command_catalog(quick_tools())
+    assert list.roots == 102 && list.search("/").len() == 102
+    for i in 0..list.items.len() {
+        let item = list.items[i]
+        let (resolved, arg) = list.resolve("/${std.text.upper(item.path)}")
+        let target = match item.path { "weather" => "web weather", "ps" => "pc powershell", _ => item.path.clone() }
+        assert resolved.path == target && arg.is_empty()
+        if item.section == "Editor" { assert editor_command(item.path) }
+        if item.section == "Writing" { assert !writing_prompt(item.path).is_empty() }
+    }
+    assert list.search("/tools").len() == quick_tools().len() + 51
+    assert list.search("/audio").len() == 4 && list.search("/spotify").len() == 18
+    assert list.search("/discord").len() == 5 && list.search("/web").len() == 3
+    assert list.search("/window").len() == 6 && list.search("/edge").is_empty()
+    assert list.search("/tools pc_event").len() == 1
+    let (w, pid) = list.resolve("/Window   MiNiMize  123")
+    assert w.operation == "minimize" && pid == "123"
+    let (partial, _) = list.resolve("/window clo")
+    assert partial.section == "Group" && partial.tool.is_empty()
+    let (e, arg) = list.resolve("/insert  \tline\r\n")
+    assert e.section == "Editor" && arg == " \tline\r\n"
+    assert tool_path("vivaldi_mail_search_server") == "mail search-server"
+    assert tool_path("mobile_list_tabs") == "mobile list-tabs"
+}
+
+test "the current catalog determines available actions and keeps collisions reachable" {
+    let tools: Vec<ToolSpec> = [ToolSpec { name: "edge_list_tabs" }, ToolSpec { name: "edge_list-tabs" }]
+    let list = command_catalog(tools)
+    assert list.search("/tools").len() == 2
+    let (other, _) = list.resolve("/tools edge_list-tabs")
+    assert other.tool == "edge_list-tabs"
+}

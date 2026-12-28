@@ -1,0 +1,229 @@
+namespace maple
+
+// Button bounds are logical pixels. Both painting and input use these same
+// half-open intervals so the divider between two tabs never selects its neighbor.
+@derive(Copy)
+struct ChatControls {
+    width: i32, height: i32, settings: Rect, mode: Rect, create: Rect, history: Rect, pin: Rect,
+    close: Rect, model: Rect, refresh: Rect, context: Rect, send: Rect
+}
+
+fn chat_controls(w: i32, h: i32) -> ChatControls {
+    ChatControls {
+        width: w, height: h,
+        settings: Rect { l: w - 258, t: 12, r: w - 225, b: 44 },
+        mode: Rect { l: w - 225, t: 12, r: w - 177, b: 44 },
+        create: Rect { l: w - 175, t: 12, r: w - 142, b: 44 },
+        history: Rect { l: w - 141, t: 12, r: w - 108, b: 44 },
+        pin: Rect { l: w - 105, t: 12, r: w - 66, b: 44 },
+        close: Rect { l: w - 59, t: 12, r: w - 19, b: 44 },
+        model: Rect { l: 19, t: 98, r: w - 55, b: 128 },
+        refresh: Rect { l: w - 55, t: 98, r: w - 19, b: 128 },
+        context: Rect { l: 19, t: h - 171, r: w - 19, b: h - 142 },
+        send: Rect { l: w - 109, t: h - 51, r: w - 26, b: h - 17 }
+    }
+}
+
+fn ChatControls.provider(bar: ChatControls, i: i32) -> Rect {
+    let span = bar.width - 38
+    Rect { l: 19 + span * i / 5, t: 62, r: 19 + span * (i + 1) / 5, b: 96 }
+}
+
+fn ChatControls.shortcut(bar: ChatControls, i: i32) -> Rect {
+    let span = bar.send.l - 31
+    Rect { l: 24 + span * i / 4, t: bar.send.t, r: 24 + span * (i + 1) / 4, b: bar.send.b }
+}
+
+fn ChatControls.hit(bar: ChatControls, x: i32, y: i32) -> Rect {
+    if y < 130 {
+        for r in [bar.settings, bar.mode, bar.create, bar.history, bar.pin, bar.close, bar.model, bar.refresh] {
+            if r.contains(x, y) { return r }
+        }
+        for i in 0..5 {
+            let r = bar.provider(i.to_i32())
+            if r.contains(x, y) { return r }
+        }
+    } else if y >= bar.send.t {
+        for i in 0..4 {
+            let r = bar.shortcut(i.to_i32())
+            if r.contains(x, y) { return r }
+        }
+    }
+    Rect {}
+}
+
+fn Rect.pixels(r: Rect, dpi: u32) -> Rect { scaled(r.l, r.t, r.r, r.b, dpi) }
+
+// Use the Windows symbol font directly. Its glyphs do not depend on the
+// user's text font or on emoji fallback in a particular Windows language.
+fn Canvas.chat_icon(c: Canvas, r: Rect, glyph: u16, color: u32, size: i32 = 14) needs { Gdi } {
+    let font = Gdi.font(-px(size, c.dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe MDL2 Assets"))
+    let old = Gdi.select(c.dc, font)
+    let _ = Gdi.color(c.dc, color)
+    let box = r.pixels(c.dpi)
+    let _ = Gdi.text(c.dc, [glyph, 0], 1, mut box, 0x825)
+    let _ = Gdi.select(c.dc, old)
+    let _ = Gdi.delete(font)
+}
+
+fn ChatControls.title(bar: ChatControls, c: Canvas, art: Atlas, p: Palette) needs { Gdi } {
+    let w = bar.width
+    let compact = w < 400
+    let left = if compact { 48i32 } else { 54i32 }
+    art.draw(c, 1, scaled(19, if compact { 16 } else { 14 }, left - 5, if compact { 40 } else { 42 }, c.dpi))
+    c.label(scaled(left, 9, bar.settings.l, 47, c.dpi), if compact { "Maple" } else { "Maple AI" },
+        p.text, if compact { 16 } else { 18 }, 0)
+}
+
+fn ChatControls.mode_buttons(bar: ChatControls, c: Canvas, p: Palette, o: Options, chats: Chats) needs { Gdi } {
+    let closed = chats.sheet.kind == .Closed
+    let hot = chats.hot
+    if closed && hot.t == 12 {
+        let combined = !o.yolo && (hot == bar.settings || hot == bar.mode)
+        let l = if combined { bar.settings.l } else { hot.l }
+        let r = if combined { bar.mode.r } else { hot.r }
+        c.rounded(l, 12, r, 44, 8, p.well)
+    }
+    if o.pinned { c.rounded(bar.pin.l + 3, 13, bar.pin.r - 3, 43, 8, p.tint) }
+    c.chat_icon(bar.pin, if o.pinned { 0xe77a } else { 0xe718 }, if o.pinned { p.accent } else { p.soft })
+    c.chat_icon(bar.close, 0xe711, p.soft, 13)
+    if o.yolo {
+        c.rounded(bar.mode.l, 14, bar.mode.r, 42, 8, p.tint)
+        c.label(bar.mode.pixels(c.dpi), "YOLO", p.accent, 11, 1)
+        c.chat_icon(bar.settings, 0xe713, p.soft, 15)
+    } else {
+        let r = bar.settings
+        r.r -= 4
+        c.chat_icon(r, 0xe713, p.soft)
+        c.label(scaled(r.r, 12, bar.mode.r, 44, c.dpi), "Settings", p.soft, 12, 0)
+    }
+    if closed {
+        if chats.theme_report.drift() || chats.theme_report.live == .Different {
+            c.rounded(bar.settings.r - 10, 12, bar.settings.r - 3, 19, 4, p.accent)
+        }
+        c.chat_icon(bar.create, 0xe710, p.accent, 16)
+        c.chat_icon(bar.history, 0xe81c, p.soft, 15)
+    }
+}
+
+fn ChatControls.providers(bar: ChatControls, c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let w = bar.width
+    c.rounded(19, 62, w - 19, 96, 10, p.well)
+    for i in 0..5 {
+        let r = bar.provider(i.to_i32())
+        let active = i.to_i32() == chats.active
+        if active || chats.hot == r {
+            c.rounded(r.l + 3, r.t + 3, r.r - 3, r.b - 3, 8, if active { p.accent } else { p.tint })
+        }
+        c.label(r.pixels(c.dpi), provider_name(i.to_i32()), if active { p.panel } else { p.soft }, 12, 1)
+    }
+    let thread = chats.threads[chats.active.to_u64()]
+    let model = if thread.model.is_empty() { "Choose a model" } else { thread.model.clone() }
+    let display = thread.catalog.names.get(model) ?? model.clone()
+    let r = bar.model
+    if chats.picker || chats.hot == r { c.rounded(r.l, r.t, r.r, r.b, 8, p.tint) }
+    if chats.hot == bar.refresh { c.rounded(r.r + 3, r.t, w - 20, r.b, 8, p.tint) }
+    c.label(scaled(29, r.t, 78, r.b, c.dpi), "Model", p.soft, 12, 0, false, false)
+    c.label(scaled(78, r.t, r.r - 30, r.b, c.dpi), display, p.text, 13, 0)
+    c.chat_icon(Rect { l: r.r - 28, r: r.r, t: r.t, b: r.b }, if chats.picker { 0xe70e } else { 0xe70d }, p.soft, 11)
+    c.fill(scaled(r.r, 105, r.r + 1, 121, c.dpi), p.stroke)
+    c.chat_icon(bar.refresh, if thread.loading != 0 { 0xe823 } else { 0xe72c }, p.accent, 13)
+}
+
+fn ChatControls.context_row(bar: ChatControls, c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let r = bar.context
+    let thread = chats.threads[chats.active.to_u64()]
+    if !thread.goal.is_empty() {
+        let active = thread.goal_state == "Active"
+        let color = if active { p.accent } else { p.soft }
+        let single = thread.attachment.is_empty() && chats.notice.is_empty() && thread.catalog.issue.is_empty()
+        c.rounded(r.l, r.t + 1, if single { r.r } else { r.l + 29 }, r.b - 2, 8, if active { p.tint } else { p.well })
+        c.chat_icon(Rect { l: r.l, t: r.t, r: r.l + 29, b: r.b }, 0xe7c1, color, 14)
+        if single {
+            let label = thread.goal.replace("\r", " ").replace("\n", " ")
+            c.label(scaled(r.l + 32, r.t, r.l + 94, r.b, c.dpi), thread.goal_state, color, 12, 0)
+            c.label(scaled(r.l + 95, r.t, r.r - 29, r.b, c.dpi), label, p.text, 12, 0, false, false)
+            c.chat_icon(Rect { l: r.r - 27, t: r.t, r: r.r, b: r.b }, 0xe76c, color, 11)
+            return
+        }
+        r.l += 33
+    }
+    let notice = if chats.notice.is_empty() { thread.catalog.issue.clone() } else { chats.notice.clone() }
+    if !thread.attachment.is_empty() {
+        let info = if !chats.notice.is_empty() { notice.clone() } else { "${thread.label}  ·  ${wide(thread.attachment).len() - 1} chars" }
+        c.rounded(r.l, r.t + 1, r.r, r.b - 2, 8, p.tint)
+        c.chat_icon(Rect { l: r.l, t: r.t, r: r.l + 32, b: r.b }, 0xe723, p.accent, 13)
+        c.label(scaled(r.l + 32, r.t, r.r - 85, r.b, c.dpi), info, p.text, 12, 0)
+        c.label(scaled(r.r - 81, r.t, r.r - 36, r.b, c.dpi), "View", p.accent, 12, 1)
+        c.chat_icon(Rect { l: r.r - 34, t: r.t, r: r.r, b: r.b }, 0xe711, p.accent, 11)
+        return
+    }
+
+    if notice.is_empty() {
+        c.keycap(p, r.l + 1, r.t + 4, 52, "Ctrl K")
+        c.label(scaled(r.l + 60, r.t, r.l + 133, r.b, c.dpi), "Commands", p.soft, 12, 0, false, false)
+        if !thread.messages.is_empty() {
+            c.keycap(p, r.r - 149, r.t + 4, 52, "Ctrl U")
+            c.label(scaled(r.r - 91, r.t, r.r, r.b, c.dpi), "Usage   ›", p.accent, 12, 0)
+            return
+        }
+        c.keycap(p, r.r - 158, r.t + 4, 91, "Shift Enter")
+        c.label(scaled(r.r - 60, r.t, r.r, r.b, c.dpi), "New line", p.soft, 12, 0, false, false)
+    } else {
+        c.label(scaled(r.l + 3, r.t, r.r - 3, r.b, c.dpi), notice, p.soft, 12, 0, false, false)
+    }
+}
+
+fn ChatControls.composer(bar: ChatControls, c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let w = bar.width
+    let h = bar.height
+    let thread = chats.threads[chats.active.to_u64()]
+    bar.context_row(c, p, chats)
+    c.rounded(19, h - 139, w - 19, h - 10, 13, p.stroke)
+    c.rounded(20, h - 138, w - 20, h - 11, 12, p.well)
+    c.fill(scaled(30, h - 58, w - 30, h - 57, c.dpi), p.stroke)
+    let names = ["Tools", "File", "Paste", "Help"]
+    let icons: [u16; 4] = [0xe71d, 0xe723, 0xe77f, 0xe897]
+    for i in 0..4 {
+        let r = bar.shortcut(i.to_i32())
+        if chats.hot == r { c.rounded(r.l, r.t + 1, r.r, r.b - 1, 8, p.tint) }
+        if bar.shortcut(0).width() >= 65 {
+            let x = r.l + (r.width() - 51) / 2
+            c.chat_icon(Rect { l: x, t: r.t, r: x + 16, b: r.b }, icons[i], p.accent, 13)
+            c.label(scaled(x + 21, r.t, r.r, r.b, c.dpi), names[i], p.text, 12, 0)
+        } else { c.label(r.pixels(c.dpi), names[i], p.text, 12, 1) }
+    }
+    let r = bar.send
+    let verb = if thread.stopping { "Stopping…" } else if thread.busy() { "Stop" }
+        else if !thread.proposal.name.is_empty() { "Review" } else { "Send" }
+    c.rounded(r.l, r.t, r.r, r.b, 9, p.accent)
+    if verb == "Send" || verb == "Stop" {
+        c.label(scaled(r.l + 12, r.t, r.r - 29, r.b, c.dpi), verb, p.panel, 13, 1)
+        c.chat_icon(Rect { l: r.r - 30, t: r.t, r: r.r - 12, b: r.b }, if verb == "Send" { 0xe724 } else { 0xe71a }, p.panel, 13)
+    } else { c.label(r.pixels(c.dpi), verb, p.panel, 13, 1) }
+}
+
+test "chat controls preserve toolbar targets, edit margins and every provider boundary" {
+    for w in [360i32, 399, 400, 426, 481, 620, 856] {
+        let bar = chat_controls(w, 750)
+        let field = composer_box(w, 750)
+        assert bar.settings.l >= 102 && bar.settings.r == bar.mode.l
+        assert bar.mode.contains(w - 204, 26) && bar.create.contains(w - 156, 27)
+        assert bar.hit(w - 204, 26) == bar.mode && bar.hit(w - 156, 27) == bar.create
+        assert bar.hit(w - 120, 28) == bar.history && bar.hit(w - 90, 27) == bar.pin
+        assert bar.hit(38, 718) == bar.shortcut(0) && bar.hit(100, 630) == Rect {}
+        assert bar.mode.r <= bar.create.l && bar.create.r <= bar.history.l
+        assert bar.history.r <= bar.pin.l && bar.pin.r <= bar.close.l && bar.close.r <= w - 16
+        assert bar.provider(0).contains(40, 74) && bar.provider(1).contains(19 + (w - 38) * 3 / 10, 74)
+        assert bar.provider(2).contains(w / 2, 74) && bar.provider(4).r == w - 19
+        assert bar.model.r == bar.refresh.l && bar.model.b <= 130
+        assert bar.shortcut(0).contains(38, 718) && bar.shortcut(2).contains(19 + (w - 135) * 5 / 8, 720)
+        assert bar.shortcut(3).r < bar.send.l && bar.send.contains(w - 90, 711)
+        assert bar.context.contains(w - 36, 595) && bar.context.b < field.t && field.b < bar.send.t
+        for i in 1..5 {
+            let prev = bar.provider(i.to_i32() - 1)
+            let next = bar.provider(i.to_i32())
+            assert !prev.contains(next.l, 74) && next.contains(prev.r, 74)
+        }
+    }
+}

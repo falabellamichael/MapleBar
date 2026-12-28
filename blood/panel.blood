@@ -1,0 +1,208 @@
+namespace maple
+
+struct Panel {
+    window: u64, surface: Canvas = Canvas {}, page: i32 = -1, view: Planner = Planner {},
+    active: bool = false, dragging: bool = false, grab: i32 = 0, start: i32 = 426,
+    width: i32 = 426, available: i32 = 1920, due: u64 = 0
+}
+
+fn Panel.resize(mut panel: Panel, x: i32, right: bool) {
+    let delta = if right { panel.grab - x } else { x - panel.grab }
+    panel.width = panel_width(panel.start + delta, panel.available)
+}
+
+fn Desktop.persist(mut app: Desktop) needs { Win, std.sys.Fs } {
+    if !app.isolated && !save_options(mut app.options) {
+        alert(app.top.window, "Preferences changed on disk or could not be saved. The file was left intact.")
+    }
+}
+
+fn Desktop.hide_panel(mut app: Desktop) needs { Win, Shell } {
+    app.drop_thumb()
+    if app.panel.dragging {
+        app.panel.width = app.panel.start
+        app.panel.dragging = false
+        if !app.hidden { let _ = Shell.release() }
+    }
+    if app.panel.page == 0 { app.draft() }
+    if app.chats.sheet.kind == .Hardware || app.chats.sheet.kind == .Connect || app.chats.sheet.kind == .Connections { app.close_sheet() }
+    app.panel.page = -1
+    app.panel.view.ticket = 0
+    app.panel.view.waiting = false
+    if !app.hidden { let _ = Win.show(app.panel.window, 0) }
+    app.fitting = true
+    app.dirty = true
+}
+
+fn Desktop.side_page(mut app: Desktop, page: i32) needs { Win, Shell, Gdi } {
+    if !app.options.sidebar || page < 0 || page > 2 { return }
+    app.dismiss()
+    if app.chats.sheet.kind == .Hardware || app.chats.sheet.kind == .Connect || app.chats.sheet.kind == .Connections { app.close_sheet() }
+    if page == 2 { app.compose(true, -1); return }
+    if app.panel.page == page { app.hide_panel(); return }
+    app.drop_thumb()
+    if app.panel.page == 0 { app.draft() }
+    app.panel.page = page
+    let _ = Win.set_text(app.panel.window, wide(if page == 1 { "Calendar" } else { "Maple AI" }))
+    app.panel.width = panel_width(app.options.width, app.panel.available)
+    if page == 1 { app.panel.view.start(.Events, app.isolated) }
+
+    app.panel.active = true
+    app.dirty = true
+    app.fitting = true
+}
+
+fn Desktop.draw_panel(mut app: Desktop) -> bool needs { Gdi, Win, Shell } {
+    let h = app.panel.window
+    let dpi = Win.dpi(app.side.window)
+    let r = panel_frame(app.side.current, app.options.right, px(app.panel.width, dpi))
+    if !ensure_canvas(mut app.panel.surface, h, r, dpi) { return false }
+    // A child edit or a different app can take the mouse without sending the
+    // panel another move event. Clear the old highlight on the next frame.
+    if app.chats.hot.width() > 0 {
+        let cursor = Point {}
+        if app.panel.page != 0 || app.chats.sheet.kind != .Closed || Shell.cursor(mut cursor) == 0 ||
+            !app.chats.hot.contains(logical(cursor.x - r.l, dpi), logical(cursor.y - r.t, dpi)) {
+            app.chats.hot = Rect {}
+        }
+    }
+    app.show_input()
+    paint_panel(mut app.panel, app.art, app.options)
+    if app.panel.page == 0 { paint_chat(app.panel.surface, app.art, app.options, mut app.chats) }
+    if !app.hidden {
+        position(h, r, app.behind)
+        reveal(h, false)
+        if app.panel.active {
+            let _ = Shell.activate(h)
+            let target = if app.panel.page != 0 || app.chats.sheet.kind == .Diagnostics || app.chats.sheet.kind == .History || app.chats.sheet.kind == .Usage || app.chats.sheet.kind == .Hardware || app.chats.sheet.kind == .Connections { h }
+            else if app.chats.sheet.kind == .Connect {
+                if app.chats.links.url != 0 { app.chats.links.url } else { app.chats.links.password }
+            } else if app.chats.sheet.kind == .ToolForm {
+                if app.chats.form.boxes.is_empty() { h } else { app.chats.form.boxes[0] }
+            } else if app.chats.sheet.kind == .Goal || app.chats.sheet.kind == .Writing || app.chats.sheet.kind == .Commands {
+                app.chats.work.command
+            } else if app.chats.sheet.kind == .Document {
+                if app.chats.work.enter_command { app.chats.work.command } else { app.chats.work.body }
+            } else if app.chats.sheet.kind != .Closed { app.chats.preview } else { app.chats.input }
+            let _ = Shell.focus(target)
+        }
+    }
+    app.panel.active = false
+    true
+}
+
+fn paint_panel(mut panel: Panel, art: Atlas, o: Options) needs { Gdi } {
+    let c = panel.surface
+    let dpi = c.dpi
+    let width = panel.width
+    let height = logical(c.height, dpi)
+    let p = palette(o.theme())
+    c.fill(Rect { r: c.width, b: c.height }, p.panel)
+    if panel.page == 0 {
+        chat_controls(width, height).title(c, art, p)
+    } else {
+        let title = if panel.page == 1 { "Calendar" } else { "Notes" }
+        let icon = if panel.page == 1 { icon_id(.Calendar, civil(panel.view.data.anchor_day()).day.to_u16()) } else { 0 }
+        art.draw(c, icon, scaled(21, 14, 49, 42, dpi))
+        c.label(scaled(59, 8, width - 146, 49, dpi), title, p.text, 19, 0)
+        let pin = scaled(width - 133, 12, width - 62, 44, dpi)
+        if o.pinned { c.rounded(width - 133, 12, width - 62, 44, 9, p.tint) }
+        c.label(pin, if o.pinned { "Unpin" } else { "Pin" }, p.accent, 13, 1)
+        c.chat_icon(Rect { l: width - 56, t: 12, r: width - 18, b: 44 }, 0xe711, p.soft, 13)
+    }
+    c.fill(scaled(18, 55, width - 18, 56, dpi), p.stroke)
+    if panel.page > 0 {
+        if panel.page != 1 && height > 880 && o.art { art.draw(c, 17, scaled(20, height - 236, width - 20, height - 118, dpi)) }
+        paint_planner(mut panel.view, c, o, 64, true)
+    }
+    let x = if o.right { 8 } else { width - 8 }
+    let mid = height / 2
+    c.fill(scaled(x - 2, mid - 28, x + 2, mid + 28, dpi), if panel.dragging { p.accent } else { p.soft })
+    if panel.dragging {
+        let left = if o.right { 22 } else { width - 100 }
+        let badge = scaled(left, mid - 14, left + 78, mid + 14, dpi)
+        c.fill(badge, p.tint)
+        c.label(badge, "$width px", p.text, 12, 1)
+    }
+}
+
+fn Desktop.panel_mouse(mut app: Desktop, msg: u32, x: i32, y: i32)
+    needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    let dpi = app.panel.surface.dpi
+    let lx = logical(x, dpi)
+    let ly = logical(y, dpi)
+    let width = app.panel.width
+    let right = app.options.right
+    let grip = if right { lx < 16 } else { lx >= width - 16 }
+    if app.panel.dragging || (grip && (msg == 0x201 || msg == 0x203)) {
+        let cursor = Point {}
+        if !app.hidden && Shell.cursor(mut cursor) == 0 { return }
+        let mouse = if app.hidden { lx } else { logical(cursor.x, dpi) }
+        if msg == 0x203 {
+            app.panel.width = panel_width(426, app.panel.available)
+            app.options.width = app.panel.width
+            app.persist()
+            app.fitting = true
+        } else if msg == 0x201 {
+            app.panel.start = width
+            app.panel.grab = mouse
+            app.panel.dragging = true
+            if !app.hidden { let _ = Shell.capture(app.panel.window) }
+        } else {
+            app.panel.resize(mouse, right)
+            if msg == 0x202 {
+                app.panel.dragging = false
+                if !app.hidden { let _ = Shell.release() }
+                app.panel.due = 0
+                app.fitting = true
+                if app.panel.start != app.panel.width {
+                    app.options.width = app.panel.width
+                    app.persist()
+                }
+            } else if app.options.pinned && app.panel.due == 0 { app.panel.due = Shell.tick() + 110 }
+        }
+        app.dirty = true
+        return
+    }
+    if grip { return }
+    if msg == 0x202 && ly >= 12 && ly < 44 {
+        let bar = chat_controls(width, logical(app.panel.surface.height, dpi))
+        let chat = app.panel.page == 0
+        let close = if chat { bar.close.contains(lx, ly) } else { lx >= width - 56 }
+        let pin = if chat { bar.pin.contains(lx, ly) } else { lx >= width - 133 && lx < width - 62 }
+        if close { app.hide_panel() }
+        else if pin {
+            app.options.pinned = !app.options.pinned
+            app.persist()
+            app.fitting = true
+            app.dirty = true
+        }
+        return
+    }
+    if app.panel.page > 0 {
+        let i = app.panel.view.hit(x, y)
+        if msg == 0x200 && app.panel.page == 1 && app.panel.view.week {
+            let stamp = if i < 0 { app.panel.view.schedule.slot(lx, ly) } else { 0 }
+            if app.panel.view.slot_hint != stamp { app.panel.view.slot_hint = stamp; app.dirty = true }
+        }
+        if msg == 0x202 && i < 0 && app.panel.page == 1 {
+            let stamp = app.panel.view.schedule.slot(lx, ly)
+            if stamp > 0 { app.navigate(true, .Slot(stamp)); return }
+        }
+        if app.panel.view.focus != i { app.panel.view.focus = i; app.dirty = true }
+        if msg == 0x202 && i >= 0 {
+            let action = app.panel.view.buttons[i.to_u64()].action
+            app.navigate(true, action)
+        }
+    }
+}
+
+test "inner resize edge is mirrored on the right and clamps to available space" {
+    let p = Panel { window: 0, grab: 430, start: 426, available: 1200 }
+    p.resize(520, false)
+    assert p.width == 516
+    p.resize(340, true)
+    assert p.width == 516
+    p.resize(-20, true)
+    assert p.width == 800
+}

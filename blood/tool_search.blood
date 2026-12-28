@@ -1,0 +1,126 @@
+namespace maple
+
+// Discovery only ranks the current catalog. It never opens the bridge or
+// interprets provider text as an executable operation.
+priv fn search_terms(input: str, query: bool = false) -> Vec<str> {
+    let text = ""
+    for c in std.text.chars(input) {
+        if std.text.is_alphanumeric(c) { std.text.push_char(mut text, std.text.lower_char(c)) }
+        else { text.push(" ") }
+    }
+    let result: Vec<str> = []
+    let browser = false
+    for word in std.text.split_whitespace(text) {
+        if std.text.char_count(word) < 2 { continue }
+        if query && phrase("the and or to of in on for my me please tool tools with can you from this", word) { continue }
+        if query && word == "browser" { browser = true; continue }
+        let term = match word {
+            "email" | "emails" | "mailbox" | "inbox" => "mail",
+            "apps" | "applications" | "application" => "app",
+            "health" => "status", "phone" => "mobile", "tabs" => "tab",
+            "messages" => "message", "events" => "event", "folders" => "folder",
+            "drafts" => "draft", "files" => "file", _ => word.clone()
+        }
+        if !result.contains(term) { result.push(move term) }
+    }
+    if browser && !result.contains("edge") && !result.contains("mobile") && !result.contains("vivaldi") { result.push("vivaldi") }
+    move result
+}
+
+priv fn same_terms(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for word in a { if !b.contains(word) { return false } }
+    true
+}
+
+struct SearchHit { id: u64, score: u64 }
+
+priv fn search_part(part: str, tools: Vec<ToolSpec>, commands: Commands) -> Vec<u64> {
+    if tool_index(tools, part) is .Some(i) { return [i] }
+    let reader = pc_reader(clean_request(part))
+    if !reader.is_empty() && tool_index(tools, reader) is .Some(i) { return [i] }
+    let words = search_terms(part, true)
+    let precise: Vec<u64> = []
+    let hits: Vec<SearchHit> = []
+    for i in 0..tools.len() {
+        let spec = tools[i]
+        let names = search_terms(spec.name)
+        let exact = same_terms(words, names)
+        let actions: Vec<str> = []
+        let hints = "${spec.summary} ${std.text.join(spec.fields, " ")}"
+        for command in commands.items {
+            if command.tool != spec.name { continue }
+            let path = search_terms(command.path)
+            if same_terms(words, path) { exact = true }
+            for key in path { actions.push(key.clone()) }
+            hints.push(" ${command.hint}")
+        }
+        let description = search_terms(hints)
+        let topic = false
+        let score: u64 = 0
+        for word in words {
+            let weight: u64 = if names.contains(word) { 6 } else if actions.contains(word) { 4 }
+                else if description.contains(word) { 2 } else { 0 }
+            score += weight
+            if weight > 0 && !phrase("get list show find check open read search current recent", word) { topic = true }
+        }
+        if !topic { continue }
+        if exact { precise.push(i); continue }
+        let index = hits.len()
+        hits.push(SearchHit { id: i, score })
+        while index > 0 {
+            let other = hits[index - 1]
+            if other.score > score || other.score == score && (!spec.read_only || tools[other.id].read_only) { break }
+            hits.swap(index - 1, index)
+            index -= 1
+        }
+        if hits.len() > 6 { hits.truncate(6) }
+    }
+    if !precise.is_empty() { return move precise }
+    for hit in hits { if hit.score * 3 >= hits[0].score * 2 { precise.push(hit.id) } }
+    move precise
+}
+
+fn search_tools(query: str, tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    if query.is_empty() || query.len() > 256 { return [] }
+    for i in 0..query.len() { if query.byte(i) < 32 || query.byte(i) == 127 { return [] } }
+    let text = std.text.join(std.text.split_whitespace(std.text.lower(query)), " ")
+    if tool_index(tools, text) is .Some(i) { return [tools[i].clone()] }
+    let commands = command_catalog(tools)
+    let groups: Vec<Vec<u64>> = []
+    for part in std.text.split(text.replace(" and ", ",").replace(";", ","), ",") {
+        let term = std.text.trim(part)
+        if term.is_empty() { continue }
+        groups.push(search_part(term, tools, commands))
+        if groups.len() == 6 { break }
+    }
+    let found: Vec<ToolSpec> = []
+    for rank in 0..6 {
+        for group in groups {
+            if rank >= group.len() { continue }
+            let spec = tools[group[rank]]
+            if tool_index(found, spec.name) is .None { found.push(spec.clone()) }
+            if found.len() == 6 { return move found }
+        }
+    }
+    move found
+}
+
+test "discovery covers every registered name and balances compound requests" {
+    let tools = pc_tools()
+    for key in ["vivaldi_list_tabs", "mobile_list_tabs", "vivaldi_mail_list_messages", "edge_list_tabs"] {
+        tools.push(ToolSpec { name: key.clone(), read_only: true })
+    }
+    for spec in tools {
+        let found = search_tools(std.text.upper(spec.name), tools)
+        assert found.len() == 1 && found[0].name == spec.name
+    }
+    let both = search_tools("browser list tabs and phone list tabs, audio mute", tools)
+    assert both.len() >= 3 && both.len() <= 6
+    assert both[0].name == "vivaldi_list_tabs" && both[1].name == "mobile_list_tabs" && both[2].name == "pc_audio"
+    assert search_tools("my pc health", tools)[0].name == "pc_status"
+    assert search_tools("list messages email", tools)[0].name == "vivaldi_mail_list_messages"
+    assert search_tools("clipboard write", tools)[0].name == "pc_copy"
+    assert search_tools("list, check, open", tools).is_empty() && search_tools("x\npc_status", tools).is_empty()
+    assert search_tools("spellingmistakexx", tools).is_empty()
+}

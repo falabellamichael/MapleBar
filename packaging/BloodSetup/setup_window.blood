@@ -1,0 +1,108 @@
+namespace maple
+
+const SETUP_TITLE: str = "Maple Bar setup"
+
+priv fn active_desktop() -> bool needs { Win } {
+    let handle = Win.open_event(0x100000, 0, wide(STOP_NAME))
+    if handle == 0 { return false }
+    let _ = Win.close(handle)
+    true
+}
+
+priv fn SetupPlan.apply(p: SetupPlan, h: u64, remove: bool, view: SetupView) -> str
+    needs { Win, SetupWin, Mixer, Devices, Appearance, Vault, std.sys.Fs, std.sys.Clock } {
+    if remove {
+        // Take the same single-instance reservation as the installed app.
+        // Never close a running bar or interrupt an editor or reply.
+        let name = wide(INSTANCE)
+        let guard = Win.mutex(0, 0, name)
+        let prior = Win.error()
+        if guard == 0 { return "Windows could not check for a running Maple Bar." }
+        defer { let _ = Win.close(guard) }
+        if prior == 183 || active_desktop() { return "Save your work and quit Maple Bar from its menu first." }
+        return p.remove()
+    }
+    let issue = p.install(view.login)
+    if !issue.is_empty() { return move issue }
+    if active_desktop() { return "" }
+    let app = std.path.join(p.folder(), "MapleBar.exe")
+    if Devices.master(h, 0, wide(app), 0, wide(p.folder()), 1) <= 32 {
+        return "The installation is complete. Windows could not open Maple Bar. Try the Start menu."
+    }
+    for _ in 0..40 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        if active_desktop() {
+            std.sys.Clock.sleep(std.time.millis(650))
+            if active_desktop() { return "" }
+        }
+    }
+    "Maple Bar was installed, but setup could not confirm startup. Check the desktop or try the Start menu."
+}
+
+priv fn setup_window(p: SetupPlan, proof: str) -> str
+    needs { Win, SetupWin, Shell, Mixer, Gdi, Devices, Appearance, Vault, std.sys.Fs, std.sys.Clock } {
+    let error = "Windows could not display the installer."
+    if !setup_matches(p.source) { return INVALID_ZIP }
+    let art = load_art(p.source, 0)
+    defer art.close()
+    if art.dc == 0 || !art.images.contains(17) { return INVALID_ZIP }
+    let atom = register_windows()
+    if atom == 0 { return error }
+    let style: u32 = 0x00ca0000
+    let h = Win.create(0, atom, wide(SETUP_TITLE), style, 0, 0, 1, 1, 0, 0, Win.module(0), 0)
+    if h == 0 { return error }
+    defer { let _ = Win.destroy(h) }
+    let area = display().work
+    let dpi = Win.dpi(h)
+    if dpi == 0 { return error }
+    let box = scaled(0, 0, SETUP_WIDTH, SETUP_HEIGHT, dpi)
+    if SetupWin.adjust(mut box, style, 0, 0, dpi) == 0 { return error }
+    let x = area.l + (area.width() - box.width()) / 2
+    let y = area.t + std.num.max(0i32, (area.height() - box.height()) / 2)
+    if Win.position(h, 0, x, y, box.width(), box.height(), 0x14) == 0 { return error }
+    let c = canvas(px(SETUP_WIDTH, dpi), px(SETUP_HEIGHT, dpi), dpi)
+    if c.dc == 0 { return error }
+    defer { let _ = Win.set_long(h, USER_DATA, 0); c.close() }
+    let _ = Win.set_long(h, USER_DATA, c.dc)
+    let view = SetupView { present: normal_file(std.path.join(p.folder(), "MapleBar.exe")) }
+    if !proof.is_empty() {
+        let client = Rect {}
+        if Win.client(h, mut client) == 0 || client.width() != c.width || client.height() != c.height { return error }
+        view.present = false
+        view.paint(c, art)
+        if !c.save(std.path.join(proof, "install.bmp")) { return error }
+        view.present = true
+        view.paint(c, art)
+        if !c.save(std.path.join(proof, "remove.bmp")) { return error }
+        return ""
+    }
+    view.paint(c, art)
+    let _ = Win.show(h, 5)
+    let message = Message {}
+    loop {
+        let got = Win.get(mut message, 0, 0, 0)
+        if got <= 0 { return if got == 0 { "" } else { error } }
+        if message.window == h && (message.id == EVENT_CLOSE || message.id == EVENT_FOREGROUND ||
+            message.id == 0x100 || message.id >= 0x200 && message.id <= 0x202) {
+            let hover = view.hot
+            let hit = view.input(message, dpi, Shell.key_state(16) < 0)
+            if hit == 3 || hit == 1 && !view.present { return "" }
+            if hit == 0 && !view.present { view.login = !view.login }
+            if hit == 1 || hit == 2 {
+                if hit == 1 && Win.alert(h, wide("Remove Maple Bar and its shortcuts? Your settings and notes will stay on this PC."), wide(SETUP_TITLE), 0x124) != 6 { continue }
+                let _ = Win.enable(h, 0)
+                let issue = p.apply(h, hit == 1, view)
+                let _ = Win.enable(h, 1)
+                if issue.is_empty() { return "" }
+                let _ = Win.alert(h, wide(issue), wide(SETUP_TITLE), 0x30)
+            }
+            if message.id == 0x100 || message.id == 0x201 || hit == 0 || view.hot != hover {
+                view.paint(c, art)
+                let _ = Win.invalidate(h, 0, 0)
+            }
+            continue
+        }
+        let _ = Win.translate(message)
+        let _ = Win.dispatch(message)
+    }
+}

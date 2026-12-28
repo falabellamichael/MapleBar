@@ -1,0 +1,107 @@
+namespace maple
+
+const CASCADE: str = "nemotron-cascade-3-30b-a3b"
+const CALL_ERROR: str = "Incomplete or ambiguous Nemotron request. No new action ran."
+
+struct NativeCall {
+    id: str = "", name: str = "", args: str = "", seen: bool = false
+}
+
+fn cascade(provider: i32, id: str) -> bool { provider == REACH && std.text.ascii_lower_str(id) == CASCADE }
+
+priv fn index_zero(node: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if node.opt_field("index")? is .Some(n) { return n.as_u64()? == 0 }
+    true
+}
+
+fn NativeCall.append(mut call: NativeCall, calls: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let items = calls
+    let .Some(item) = items.next_elem()? else { return false }
+    if !index_zero(item)? { return false }
+    if item.opt_field("type")? is .Some(kind) && kind.as_str()? != "function" { return false }
+    if item.opt_field("id")? is .Some(id) {
+        if !call.id.is_empty() { return false }
+        call.id = id.as_str()?
+        if call.id.is_empty() || call.id.len() > 180 || !safe_header(call.id) { return false }
+    }
+    let f = item.field("function")?
+    if f.kind()? != .Object { return false }
+    if f.opt_field("name")? is .Some(name) { call.name.push(name.as_str()?) }
+    if f.opt_field("arguments")? is .Some(args) { call.args.push(args.as_str()?) }
+    call.seen = true
+    call.args.len() <= 64000 && call.name.len() <= 128 && items.next_elem()? is .None
+}
+
+// An empty choices array is reserved for usage. Any extra choice or call,
+// even one in a later fragment, invalidates the entire operation.
+fn Reply.native_frame(mut r: Reply, item: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !unique_fields(item, 0)? { return false }
+    let choices = item.field("choices")?
+    let .Some(first) = choices.next_elem()? else { return item.opt_field("usage")? is .Some }
+    if !index_zero(first)? || !r.finish.is_empty() { return false }
+    let node = first.field("delta") ?? first.field("message") ?? std.json.Cursor.new("{}")
+    if node.kind()? != .Object || first.opt_field("delta")? is .Some && first.opt_field("message")? is .Some { return false }
+    if node.opt_field("role")? is .Some(role) && role.as_str()? != "assistant" { return false }
+    if node.opt_field("refusal")? is .Some(value) && value.kind()? != .Null || node.opt_field("function_call")? is .Some { return false }
+    if node.opt_field("tool_calls")? is .Some(calls) && calls.kind()? != .Null && !r.call.append(calls)? { return false }
+    if node.opt_field("content")? is .Some(value) && value.kind()? != .Null {
+        let part = chunk(value)?
+        if !part.is_empty() {
+            r.timing.arrival(std.perf.now_ns(), wide(part).len() - 1)
+            r.content.push(part)
+        }
+    }
+    if first.opt_field("finish_reason")? is .Some(end) && end.kind()? != .Null {
+        r.finish = end.as_str()?
+        if r.finish != "tool_calls" && r.finish != "stop" { return false }
+    }
+    choices.next_elem()? is .None
+}
+
+fn ToolSpec.parameters(spec: ToolSpec) -> str {
+    if !spec.schema.is_empty() { return spec.schema.clone() }
+    let props: Vec<str> = []
+    let required: Vec<str> = []
+    let rules = spec.field_rules("") ?? []
+    for field in spec.fields {
+        let kind = match field {
+            "n" | "level" | "limit" | "pid" | "mhz" | "queue_position" | "destination_position" => "integer",
+            "enabled" => "boolean", "rate" => "number", _ => "string"
+        }
+        let key = std.json.encode(field)
+        props.push("$key:{\"type\":\"$kind\"}")
+        let needed = field == "action" || spec.name == "search_tools"
+        if spec.name != "discord" && spec.name != "pc_gpu" && spec.name != "pc_audio" && spec.name != "pc_ram" && spec.name != "spotify_playback" {
+            for row in rules { if row.name == field && row.required { needed = true } }
+        }
+        if needed { required.push(move key) }
+    }
+    "{\"type\":\"object\",\"properties\":{${std.text.join(props, ",")}},\"required\":[${std.text.join(required, ",")}],\"additionalProperties\":false}"
+}
+
+fn NativeCall.parse(call: NativeCall, tools: Vec<ToolSpec>) -> Proposal fails { std.json.Bad } {
+    let .Some(i) = tool_index(tools, call.name) else { return Proposal {} }
+    if !call.seen || call.id.is_empty() || !complete_record(call.args)? { return Proposal {} }
+    let schema_text = tools[i].parameters()
+    let schema = std.json.Cursor.new(schema_text)
+    let props = schema.field("properties") ?? std.json.Cursor.new("{}")
+    let args = std.json.Cursor.new(call.args)
+    let required = schema.field("required") ?? std.json.Cursor.new("[]")
+    while required.next_elem()? is .Some(key) {
+        let v = args.field(key.as_str()?)?
+        if v.kind()? == .Str && std.text.trim(v.as_str()?).is_empty() { return Proposal {} }
+    }
+    let fields = args
+    while fields.next_field()? is .Some(field) {
+        let param = props.field(field.key_str()?)?
+        let kind = field.value.kind()?
+        if kind == .Null { return Proposal {} }
+        let valid = match text_field(param, "type") {
+            "string" => kind == .Str, "boolean" => (try field.value.as_bool()) is .Ok,
+            "integer" => (try field.value.as_i64()) is .Ok, "number" => kind == .Number,
+            "array" => kind == .Array, "object" => kind == .Object, _ => true
+        }
+        if !valid { return Proposal {} }
+    }
+    proposal("{\"name\":${std.json.encode(call.name)},\"arguments\":${call.args}}", tools)?
+}

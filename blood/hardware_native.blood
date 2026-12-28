@@ -1,0 +1,97 @@
+namespace maple
+
+shareable extern service Devices {
+    fn firmware(kind: u32, id: u32, @ptr mut destination: [u8], capacity: u32) -> u32 = "GetSystemFirmwareTable";
+    fn algorithm(mut handle: Handle, @ptr name: [u16], implementation: u64, flags: u32) -> i32 = "BCryptOpenAlgorithmProvider";
+    fn hash(handle: u64, secret: u64, count: u32, @ptr input: [u8], size: u32, @ptr mut digest: [u8], len: u32) -> i32 = "BCryptHash";
+    fn close(handle: u64, flags: u32) -> i32 = "BCryptCloseAlgorithmProvider";
+    fn clock(mut data: LocalTime) = "GetLocalTime";
+    fn master(h: u64, verb: u64, @ptr file: [u16], params: u64, @ptr cwd: [u16], show: i32) -> i64 = "ShellExecuteW";
+}
+
+const GPU_DIGEST: str = "8218e79ea2264e007a0fed87b68bb2c8a0ddc01fc2c76013f17cb1c66b0a2fe1"
+const PEAK_DIGEST: str = "963c9c8f3e97df63d2bbb24d658e1b910d86e595ef09a0ab3219bedb8ce85700"
+
+fn verified_binary(path: str, expected: str) -> bool needs { std.sys.Fs, Devices } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 8000000) else { return false }
+    if data.is_empty() { return false }
+    let handle = Handle {}
+    if Devices.algorithm(mut handle, wide("SHA256"), 0, 0) != 0 { return false }
+    defer { let _ = Devices.close(handle.value, 0) }
+    let output = Vec.filled<u8>(32, 0)
+    if Devices.hash(handle.value, 0, 0, data.view_of(), data.len().to_u32(), mut output, 32) != 0 { return false }
+    std.text.to_hex(output) == expected
+}
+
+// RawSMBIOSData records have a fixed header followed by a double-NUL
+// terminated string table. Keep serial numbers and asset tags out of chat.
+priv fn dimm_string(fields: Vec<str>, number: u8) -> str {
+    let index = number.to_u64()
+    if index == 0 || index > fields.len() { return "" }
+    std.text.trim(fields[index - 1])
+}
+
+fn memory_modules(data: [u8]) -> str {
+    if data.len() < 8 || std.bytes.load_u32_le(data, 4).to_u64() != data.len() - 8 { return "" }
+    let pos: u64 = 8
+    let cpu = ""
+    let board = ""
+    let total: u64 = 0
+    let modules: Vec<str> = []
+    while pos + 4 <= data.len() {
+        let kind = data[pos]
+        if kind == 127 { break }
+        let size = data[pos + 1].to_u64()
+        if size < 4 || pos + size + 2 > data.len() { return "" }
+        let tail = pos + size
+        let fields: Vec<str> = []
+        loop {
+            let start = tail
+            while tail < data.len() && data[tail] != 0 { tail += 1 }
+            if tail + 1 >= data.len() || fields.len() > 255 { return "" }
+            if kind == 2 || kind == 4 || kind == 17 { fields.push(std.text.from_utf8_slice(data[start..tail]) ?? "") }
+            tail += 1
+            if data[tail] == 0 { tail += 1; break }
+        }
+        if kind == 4 && size > 16 && cpu.is_empty() { cpu = dimm_string(fields, data[pos + 16]) }
+        if kind == 2 && size > 5 && board.is_empty() { board = dimm_string(fields, data[pos + 5]) }
+        if kind == 17 && size >= 19 {
+            let capacity = std.bytes.load_u16_le(data, pos + 12)
+            if capacity != 0 {
+                let mb = capacity.to_u64()
+                if capacity == 65535 { return "" }
+                if capacity == 32767 {
+                    if size < 32 { return "" }
+                    mb = std.bytes.load_u32_le(data, pos + 28).to_u64() & 0x7fffffff
+                } else if capacity >= 32768 { mb = (mb - 32768) / 1024 }
+                total += mb
+                let slot = dimm_string(fields, data[pos + 16])
+                let part = if size >= 27 { dimm_string(fields, data[pos + 26]) } else { "" }
+                let generation = match data[pos + 18] { 24 => "DDR3", 26 => "DDR4", 34 => "DDR5", 35 => "LPDDR5", _ => "RAM" }
+                let rate = if size >= 34 { std.bytes.load_u16_le(data, pos + 32).to_u64() } else { 0u64 }
+                if rate == 65535 { rate = if size >= 92 { std.bytes.load_u32_le(data, pos + 88).to_u64() } else { 0u64 } }
+                let speed = if rate > 0 { "$rate MT/s" } else { "rate unavailable" }
+                modules.push("$slot  ${tenths(mb.to_f64() / 1024.0, true)} GB $generation  $speed\n$part")
+            }
+        }
+        pos = tail
+    }
+    if modules.is_empty() { return "" }
+    "$cpu\n$board\n${tenths(total.to_f64() / 1024.0, true)} GB across ${modules.len()} modules\n${std.text.join(modules, "\n")}"
+}
+
+fn system_memory() -> (str, str) needs { Devices } {
+    let buf = Vec.filled<u8>(1048576, 0)
+    let n = Devices.firmware(0x52534d42, 0, mut buf, 1048576).to_u64()
+    let text = if n > 8 && n <= buf.len() { memory_modules(buf[..n]) } else { "" }
+    if text.is_empty() { return ("", "Windows could not read the memory module configuration.") }
+    (move text, "")
+}
+
+fn open_master(root: str) -> (str, str) needs { Devices, std.sys.Fs } {
+    let dir = std.path.join(root, "AMD/RyzenMaster/bin").replace("/", "\\")
+    let file = "$dir\\AMD Ryzen Master.exe"
+    if root.is_empty() || !(std.sys.Fs.exists(file) ?? false) { return ("", "AMD Ryzen Master was not found.") }
+    if Devices.master(0, 0, wide(file), 0, wide(dir), 1) <= 32 { return ("", "Windows did not open Ryzen Master.") }
+    ("Requested Ryzen Master. Open Tuning → Workspace → RAM to review settings. Maple made no memory changes.", "")
+}

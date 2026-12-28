@@ -1,0 +1,211 @@
+namespace maple
+
+// A six-week view always fits in one 64-bit mask. Count every occurrence
+// with two boundary updates, but retain only the three visible markers per
+// date. Even a calendar full of year-long events fills at most 126 slots.
+@derive(Copy)
+struct MonthMarks {
+    ids: [u64; 3] = [0, 0, 0], count: u64 = 0
+}
+
+priv fn month_marks(a: Agenda, first: i64) -> Vec<MonthMarks> {
+    let marks = Vec.filled<MonthMarks>(42, MonthMarks {})
+    let delta = Vec.filled<i64>(43, 0)
+    let open = (1u64 << 42) - 1
+    // Give spanning events first pick so a strip stays in the same lane
+    // even when there are single-day meetings along its route.
+    for spans in [true, false] {
+        for i in 0..a.items.len() {
+            let e = a.items[i]
+            if e.start <= 0 { continue }
+            let day = e.start / DAY_US
+            let last = if e.end > e.start { (e.end - 1) / DAY_US } else { day }
+            if (last > day) != spans || day >= first + 42 || last < first { continue }
+            let lo = std.num.max(0i64, day - first).to_u64()
+            let hi = std.num.min(42i64, last - first + 1).to_u64()
+            delta[lo] += 1
+            delta[hi] -= 1
+            let vacant = ((1u64 << hi) - (1u64 << lo)) & open
+            while vacant != 0 {
+                let k = vacant.trailing_zeros()
+                let m = marks[k]
+                m.ids[m.count] = i
+                m.count += 1
+                if m.count == 3 { open = open ^ (1u64 << k) }
+                marks[k] = m
+                vacant = vacant & (vacant - 1)
+            }
+        }
+    }
+    let count: i64 = 0
+    for i in 0..42 {
+        count += delta[i]
+        marks[i].count = count.to_u64()
+    }
+    move marks
+}
+
+priv fn month_controls(w: i32, y: i32) -> [Rect; 4] {
+    let t = y + 7
+    let b = y + 41
+    [Rect { l: w - 215, t, r: w - 184, b }, Rect { l: w - 184, t, r: w - 130, b },
+        Rect { l: w - 130, t, r: w - 99, b }, Rect { l: w - 91, t, r: w - 19, b }]
+}
+
+// Register controls after the day targets so the keyboard can traverse a
+// rectangular grid. The same header also serves the single-week view.
+fn paint_month_header(mut v: Planner, c: Canvas, p: Palette, width: i32, y: i32, date: std.time.Date) needs { Gdi } {
+    let controls = month_controls(width, y)
+    let prev = controls[0]
+    let next = controls[2]
+    let month = if width < 332 { std.time.month_short(date.month) } else { std.time.month_long(date.month) }
+    c.label(scaled(20, y + 2, prev.l - 3, y + 19, c.dpi), "${date.year}", p.accent, 12, 0)
+    c.label(scaled(19, y + 16, prev.l - 3, y + 45, c.dpi), month, p.text, if width < 370 { 18 } else { 22 }, 0)
+    c.rounded(prev.l, prev.t, next.r, prev.b, 11, p.well)
+    for i in 0..4 {
+        let r = controls[i]
+        let hot = v.buttons.len().to_i32() == v.focus
+        let action = if i == 3 && v.picking { Nav.Back } else if i == 3 { Nav.Compose(-1) } else { Nav.Shift(i.to_i32() - 1) }
+        v.buttons.push(Target { r: r.pixels(c.dpi), action })
+        if i == 3 && v.picking {
+            c.rounded(r.l, r.t, r.r, r.b, 10, if hot { p.tint } else { p.well })
+            c.label(r.pixels(c.dpi), "Cancel", p.accent, 12, 1)
+        } else if i == 3 {
+            c.rounded(r.l, r.t, r.r, r.b, 11, if hot { calendar_blend(p.accent, p.text, 30) } else { p.accent })
+            c.chat_icon(Rect { l: r.l + 7, t: r.t, r: r.l + 24, b: r.b }, 0xe710, p.panel, 12)
+            c.label(scaled(r.l + 28, r.t, r.r - 4, r.b, c.dpi), "Event", p.panel, 12, 0)
+        } else {
+            if hot { c.rounded(r.l, r.t, r.r, r.b, 10, p.tint) }
+            if i == 1 { c.label(r.pixels(c.dpi), "Today", p.accent, 12, 1) }
+            else { c.chat_icon(r, if i == 0 { 0xe76b } else { 0xe76c }, p.text, 12) }
+        }
+    }
+}
+
+priv fn month_cell(i: u64, width: i32, y: i32, step: i32) -> Rect {
+    let col = i.to_i32() % 7
+    let top = y + 79 + i.to_i32() / 7 * step
+    Rect { l: 18 + col * (width - 36) / 7, t: top, r: 18 + (col + 1) * (width - 36) / 7, b: top + step }
+}
+
+priv fn month_dots(c: Canvas, p: Palette, m: MonthMarks, x: i32, y: i32) needs { Gdi } {
+    let dots = std.num.min(3u64, m.count)
+    for j in 0..dots {
+        let left = x - (dots.to_i32() - 1) * 4 + 8 * j.to_i32()
+        if j == 2 && m.count > 3 {
+            c.fill(scaled(left - 2, y - 1, left + 3, y, c.dpi), p.soft)
+            c.fill(scaled(left, y - 3, left + 1, y + 2, c.dpi), p.soft)
+        } else { c.rounded(left - 2, y - 2, left + 2, y + 2, 2, calendar_ink(p, m.ids[j])) }
+    }
+}
+
+priv fn month_date(c: Canvas, p: Palette, data: Agenda, i: u64, r: Rect, m: MonthMarks, lanes: u64) needs { Gdi } {
+    let day = data.month - data.month % 7 + i.to_i64()
+    let d = civil(day)
+    let dim = d.month != civil(data.month).month
+    let selected = day == data.selected
+    let today = day == data.today
+    let room = r.height() - (if lanes > 0 { lanes.to_i32() * 19 + 4 } else { 6i32 })
+    let radius = std.num.clamp((room - 2) / 2, 9i32, 14i32)
+    let x = (r.l + r.r) / 2
+    let y = r.t + room / 2
+    let color = if selected { p.panel } else if today { p.accent }
+        else if dim { calendar_blend(p.panel, p.soft, 66) } else if i % 7 >= 5 { p.accent } else { p.text }
+    if selected || today {
+        c.rounded(x - radius, y - radius, x + radius, y + radius, radius, p.accent)
+        if !selected { c.rounded(x - radius + 1, y - radius + 1, x + radius - 1, y + radius - 1, radius - 1, p.panel) }
+    }
+    let size = if radius < 11 { 12i32 } else if radius < 13 { 13i32 } else { 14i32 }
+    c.label(scaled(x - 14, y - radius, x + 14, y + radius, c.dpi), "${d.day.to_i32()}", color, size, 1, false, selected || today || !dim)
+    if lanes == 0 { month_dots(c, p, m, x, r.b - 4) }
+    else if m.count > lanes {
+        let extra = m.count - lanes
+        let label = if r.width() < 57 || extra > 9 { "+" } else { "+$extra" }
+        c.label(scaled(x + radius, r.t, r.r - 1, r.t + 16, c.dpi), label, p.soft, 10, 1)
+    }
+}
+
+// Merge adjacent chips by event identity, ending at Sunday. Keep hit
+// targets on individual dates even where the title spans several cells.
+priv fn month_chips(c: Canvas, p: Palette, a: Agenda, marks: Vec<MonthMarks>, width: i32,
+    y: i32, step: i32, lanes: u64) needs { Gdi } {
+    for lane in 0..lanes {
+        let i: u64 = 0
+        while i < 42 {
+            if marks[i].count <= lane { i += 1; continue }
+            let id = marks[i].ids[lane]
+            let first = month_cell(i, width, y, step)
+            i += 1
+            while i < marks.len() && i % 7 != 0 && marks[i].count > lane && marks[i].ids[lane] == id { i += 1 }
+            let last = month_cell(i - 1, width, y, step)
+            let t = first.b - 4 - 19 * (lanes - lane).to_i32()
+            let ink = calendar_ink(p, id)
+            c.rounded(first.l + 1, t, last.r - 2, t + 17, 4, calendar_blend(p.panel, ink, 16))
+            c.label(scaled(first.l + 4, t, last.r - 4, t + 17, c.dpi), a.items[id].title, ink, 11, 0)
+        }
+    }
+}
+
+fn paint_month(mut v: Planner, c: Canvas, p: Palette, width: i32, y: i32, step: i32) -> i32 needs { Gdi } {
+    let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let lanes = if step >= 66 { 2u64 } else if step >= 48 { 1u64 } else { 0u64 }
+    let marks = month_marks(v.data, v.data.month - v.data.month % 7)
+    let end = y + 79 + step * 6
+    let sat = month_cell(5, width, y, step)
+    c.rounded(sat.l, y + 52, width - 18, end, 10, calendar_blend(p.panel, p.well, 60))
+    for i in 0..42 {
+        let r = month_cell(i, width, y, step)
+        if i < 7 {
+            c.label(scaled(r.l, y + 52, r.r, y + 77, c.dpi), names[i], if i < 5 { p.soft } else { p.accent }, 11, 1)
+        }
+        if i % 7 == 0 && i > 0 && lanes > 0 {
+            c.fill(scaled(18, r.t - 1, width - 18, r.t, c.dpi), calendar_blend(p.panel, p.stroke, 42))
+        }
+        if v.focus == i.to_i32() { c.rounded(r.l + 1, r.t, r.r - 2, r.b - 1, 8, p.tint) }
+        month_date(c, p, v.data, i, r, marks[i], lanes)
+        v.buttons.push(Target { r: r.pixels(c.dpi), action: .Day(i.to_i32()) })
+    }
+    month_chips(c, p, v.data, marks, width, y, step, lanes)
+    paint_month_header(mut v, c, p, width, y, civil(v.data.month))
+    end + 15
+}
+
+test "month markers obey midnight boundaries, clip long spans and count overflow" {
+    let first = 155001i64
+    let a = Agenda {}
+    for i in 0..5 {
+        a.items.push(Entry { title: "Meeting $i", start: (first + 5) * DAY_US + 900 })
+    }
+    a.items.push(Entry { title: "Travel", start: (first - 8) * DAY_US, end: (first + 6) * DAY_US, all_day: true })
+    a.items.push(Entry { title: "Late", start: (first + 6) * DAY_US + 22, end: (first + 7) * DAY_US + 1 })
+    a.items.push(Entry { title: "Next month", start: (first + 42) * DAY_US })
+    a.items.push(Entry { title: "Last day", start: (first + 41) * DAY_US, end: (first + 60) * DAY_US })
+    let marks = month_marks(a, first)
+    assert marks[5].count == 6 && marks[5].ids[0] == 5 && marks[5].ids[1] == 0 && marks[5].ids[2] == 1
+    for i in 0..42 {
+        let n: u64 = 0
+        for e in a.items { if e.occurs(first + i.to_i64()) { n += 1 } }
+        assert marks[i].count == n
+        for j in 0..std.num.min(3u64, n) { assert a.items[marks[i].ids[j]].occurs(first + i.to_i64()) }
+    }
+}
+
+test "month cells and navigation share crisp nonoverlapping targets across scales" {
+    for width in [338i32, 360, 426, 496, 620] {
+        let controls = month_controls(width, 9)
+        for j in 0..4 {
+            assert controls[j].l >= 17 && controls[j].r <= width - 17 && controls[j].width() >= 30
+            if j > 0 { assert controls[j - 1].r <= controls[j].l }
+        }
+        for step in [26i32, 48, 66, 76] {
+            for dpi in [96u32, 120, 144, 192] {
+                for i in 0..42 {
+                    let r = month_cell(i, width, 9, step).pixels(dpi)
+                    assert r.t >= px(controls[3].b, dpi) && r.width() > 0 && r.height() > 0
+                    if i % 7 != 0 { assert r.l == month_cell(i - 1, width, 9, step).pixels(dpi).r }
+                    if i >= 7 { assert r.t == month_cell(i - 7, width, 9, step).pixels(dpi).b }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,32 @@
+namespace maple
+
+// Probe without authentication. Startup may wake only the existing registered
+// Vivaldi handler and only if the user has already paired the local bridge.
+fn bridge_health(root: str) -> bool needs { Http } {
+    let r = Request { root: root.clone(), local: true, path: "/health", timeout: 1200 }
+    let (code, body) = fetch(r)
+    if code != 200 { return false }
+    let doc = std.json.Cursor.new(body)
+    text_field(doc, "service") == "vivaldi-ai-panel-bridge" &&
+        ((doc.field("ok") ?? std.json.Cursor.new("false")).as_bool() ?? false)
+}
+
+fn ready_bridge() -> bool needs { Http, Appearance, std.sys.Fs, std.sys.Clock } {
+    if bridge_health(BRIDGE) { return true }
+    if !(std.sys.Fs.exists(SHARED_ADAPTER) ?? false) { return false }
+    let lock = Appearance.mutex(0, 0, wide("Local\\MapleBar.BridgeStartup"))
+    if lock == 0 { return false }
+    defer { let _ = Appearance.close(lock) }
+    let rc = Appearance.wait(lock, 5000)
+    if rc != 0 && rc != 128 { return false }
+    defer { let _ = Appearance.release(lock) }
+    if bridge_health(BRIDGE) { return true }
+    if Http.wake(0, 0, wide("vivaldi-ai-bridge://start"), 0, 0, 0) <= 32 { return false }
+    for _ in 0..10 {
+        std.sys.Clock.sleep(std.time.millis(350))
+        if bridge_health(BRIDGE) { return true }
+    }
+    false
+}
+
+const BRIDGE_OFFLINE: str = "The paired Vivaldi AI Panel bridge is offline. Start it and refresh."

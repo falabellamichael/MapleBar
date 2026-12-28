@@ -1,0 +1,141 @@
+namespace maple
+
+// Center the start page within the available space on tall displays. Keep
+// compact rows usable without forcing the illustration into short panels.
+priv fn home_art(width: i32, height: i32, art: bool) -> Rect {
+    let left = std.num.max(20i32, (width - 530) / 2)
+    let top = 140 + std.num.max(0i32, height - 795) * 2 / 5
+    let image = Rect { l: left, t: top, r: width - left, b: top }
+    if art && height >= 700 {
+        let natural = image.width() * 126 / 390
+        image.b += if width >= 550 { natural } else { std.num.min(natural, std.num.max(110i32, height - 619)) }
+    }
+    image
+}
+
+fn quick_rows(width: i32, height: i32, art: bool) -> Vec<Rect> {
+    let image = home_art(width, height, art)
+    let first = image.b + (if image.height() > 0 { 74i32 } else { 63i32 })
+    let columns = if width >= 550 { 2i32 } else { 1i32 }
+    let space = height - 177 - first
+    let step = if height >= 635 { std.num.clamp(space * columns / 4, 57i32, 70i32) } else { 49i32 }
+    let rows: Vec<Rect> = []
+    for i in 0..4 {
+        let t = first + step * (i.to_i32() / columns)
+        if t + step > height - 177 { break }
+        let l = if columns == 2 && i % 2 == 1 { width / 2 + 4 } else { image.l }
+        let r = if columns == 2 && i % 2 == 0 { width / 2 - 4 } else { image.r }
+        rows.push(Rect { l, t, r, b: t + step - 7 })
+    }
+    move rows
+}
+
+fn quick_name(i: u64) -> str {
+    match i { 0 => "pc_status", 1 => "pc_notes", 2 => "vivaldi_list_events", _ => "vivaldi_mail_recent" }
+}
+
+fn quick_tools() -> Vec<ToolSpec> {
+    let list = pc_tools()
+    list.push(ToolSpec { name: "vivaldi_list_events", fields: ["since", "until", "limit"],
+        read_only: true, summary: "Browse events in a date range",
+        schema: "{\"properties\":{\"since\":{\"type\":\"string\",\"description\":\"Start date\"},\"until\":{\"type\":\"string\",\"description\":\"End date\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100}}}" })
+    list.push(ToolSpec { name: "vivaldi_mail_recent", fields: ["n"], read_only: true, summary: "Review recent inbox messages",
+        schema: "{\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":50}}}" })
+    move list
+}
+
+fn paint_home(c: Canvas, art: Atlas, o: Options, p: Palette, thread: Chat) needs { Gdi } {
+    let dpi = c.dpi
+    let width = logical(c.width, dpi)
+    let height = logical(c.height, dpi)
+    let picture = home_art(width, height, o.art)
+    let t = if picture.height() > 0 { picture.b + 11 } else { picture.t }
+    let rows = quick_rows(width, height, o.art)
+    if picture.height() > 0 { art.draw(c, 17, scaled(picture.l, picture.t, picture.r, picture.b, dpi)) }
+    c.label(scaled(20, t, width - 20, t + 31, dpi), "Start a conversation", p.text, 19, 1)
+    let hint = if o.yolo { "YOLO shares results with this provider." } else { "Review each action before it runs." }
+    c.label(scaled(20, t + 29, width - 20, t + 51, dpi), hint, if o.yolo { p.accent } else { p.soft }, 13, 1, false, false)
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let title = match i { 0 => "Check this PC", 1 => "Review my notes", 2 => "Plan my day", _ => "Check my inbox" }
+        let detail = match i { 0 => "CPU and memory usage", 1 => "Maple and Vivaldi notes",
+            2 => "Events in the next 24 hours", _ => "Five recent Vivaldi messages" }
+        let available = tool_index(thread.tools, quick_name(i)) is .Some
+        let mid = (r.t + r.b) / 2
+        let roomy = r.height() >= 50
+        let icon: u32 = match i { 0 => 10, 1 => 5, 2 => 6, _ => 8 }
+        c.rounded(r.l, r.t, r.r, r.b, 10, p.well)
+        c.rounded(r.l + 11, mid - 16, r.l + 43, mid + 16, 8, if available { p.tint } else { p.panel })
+        art.draw(c, icon, scaled(r.l + 17, mid - 10, r.l + 37, mid + 10, dpi))
+        let y = if roomy { mid - 10 } else { mid }
+        c.label(scaled(r.l + 55, y - 12, r.r - 32, y + 12, dpi), title, if available { p.text } else { p.soft }, 14, 0)
+        if roomy {
+            c.label(scaled(r.l + 55, mid, r.r - 32, mid + 21, dpi),
+                if available { detail } else { "Connect the Vivaldi bridge" }, p.soft, 12, 0, false, false)
+        }
+        c.label(scaled(r.r - 35, r.t, r.r - 5, r.b, dpi), "›", if available { p.accent } else { p.stroke }, 20, 1)
+    }
+}
+
+fn quick_action(i: u64, tools: Vec<ToolSpec>, now: i64) -> Proposal {
+    if i >= 4 { return Proposal {} }
+    let name = quick_name(i)
+    let args = "{}"
+    if i == 2 {
+        let a = std.time.format_rfc3339(std.time.Timestamp { ns: now })
+        let b = std.time.format_rfc3339(std.time.Timestamp { ns: now + DAY_US * 1000 })
+        args = "{\"since\":\"$a\",\"until\":\"$b\",\"limit\":12}"
+    } else if i == 3 { args = "{\"n\":5}" }
+    proposal("{\"name\":\"$name\",\"arguments\":$args}", tools) ?? Proposal {}
+}
+
+fn Desktop.start_shortcut(mut app: Desktop, row: i32) needs { Win, Vault } {
+    let i = app.chats.active.to_u64()
+    if row < 0 || app.chats.busy() || app.chats.sheet.kind != .Closed || app.chats.picker ||
+        !app.chats.threads[i].messages.is_empty() || !app.chats.threads[i].proposal.name.is_empty() { return }
+    app.draft()
+    app.dirty = true
+    if app.options.yolo && app.chats.threads[i].model.is_empty() {
+        app.chats.notice = "Choose a model first."
+        return
+    }
+    let clock = FileTime {}
+    Vault.now(mut clock)
+    let now = (clock.value.to_i64() - EPOCH_DAYS * DAY_US * 10) * 100
+    let action = quick_action(row.to_u64(), app.chats.threads[i].tools, now)
+    if action.name.is_empty() { app.chats.notice = "Refresh the Vivaldi tool list to use this."; return }
+    app.chats.threads[i].begin_turn(.Shortcut, app.options.yolo)
+    app.chats.threads[i].run.single = true
+    app.chats.threads[i].proposal = move action
+    app.new_proposal()
+}
+
+test "home shortcuts validate registered fields, preserve the composer and limit follow up to a summary" {
+    let tools = quick_tools()
+    let day = quick_action(2, tools, 0)
+    assert day.args.contains("1970-01-01") && day.args.contains("1970-01-02")
+    assert quick_action(3, tools, 0).args == "{\"n\":5}"
+    assert quick_action(2, pc_tools(), 0).name.is_empty()
+    for h in [500i32, 680, 720, 750, 780, 1000] {
+        let rows = quick_rows(360, h, true)
+        assert rows.len() >= 2 && rows[rows.len() - 1].b < h - 174
+    }
+    for width in [360i32, 426, 481, 549, 550, 620, 1280] {
+        let rows = quick_rows(width, 750, true)
+        assert rows.len() == 4 && rows[3].b < 576
+        for row in rows {
+            let hits: i32 = 0
+            for other in rows { if other.contains(row.l + 10, row.t + 10) { hits += 1 } }
+            assert hits == 1
+        }
+    }
+    let c = Chat { tools: move tools, draft: "unsent", attachment: "still local" }
+    c.begin_turn(.Shortcut, true)
+    c.run.single = true
+    c.proposal = day.clone()
+    c.route_proposal()
+    c.begin_action(day, 7, "")
+    c.finish_action(7, "calendar events", "")
+    assert c.choices(true).is_empty() && c.request("").contains("calendar events")
+    assert !c.request("").contains("unsent") && !c.request("").contains("still local")
+}

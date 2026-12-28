@@ -1,0 +1,94 @@
+namespace maple
+
+test "theme transitions preserve old preferences and provider metadata" {
+    let raw = "{\"Models\":{\"REACH\":\"保留🍁\"},\"LastProvider\":2,\"DiscordReplies\":true,\"future\":[42,null,false]}"
+    for from in 0..11 {
+        for to in 0..11 {
+            let a = parse_options(raw)?
+            a.choose(from.to_i32())
+            let b = parse_options(encode_options(a))?
+            assert b.theme() == from.to_i32()
+            b.choose(to.to_i32())
+            let c = parse_options(encode_options(b))?
+            assert c.valid
+            assert c.theme() == to.to_i32()
+            assert c.fields.get("Models")? == "{\"REACH\":\"保留🍁\"}"
+            assert c.fields.get("future")? == "[42,null,false]"
+            assert c.fields.get("LastProvider")? == "2"
+            assert c.fields.get("DiscordReplies")? == "true"
+            assert palette(c.theme()).name.len() > 0
+            assert night(c.theme()) == (c.dusk || c.tokyo)
+        }
+    }
+}
+
+test "save does not overwrite newer preferences or damaged JSON" {
+    provide { std.sys.MemFs } {
+        let path = "/preferences.json"
+        let o = load_options(path)
+        assert o.valid && !o.present && o.width == 426
+        o.right = true
+        assert save_options(mut o)
+        assert load_options(path).right
+        std.sys.write_text(path, "{}")?
+        assert !save_options(mut o)
+        std.sys.write_text(path, "{")?
+        let broken = load_options(path)
+        assert !save_options(mut broken)
+        assert std.sys.Fs.read_text(path)? == "{"
+    }
+}
+
+test "resize and restore use logical pixels" {
+    assert panel_width(10, 1200) == 360
+    assert panel_width(1300, 1200) == 800
+    assert panel_width(980, 500) == 426
+    assert panel_width(400, 280) == 280
+    assert mode(979) == 0 && mode(980) == 1 && mode(1230) == 2
+    assert mode(1500) == 3 && mode(1800) == 4
+    assert middle_left(2000, 240, 1500, 200) == 900
+}
+
+test "Explorer reservation includes the panel but the visible rail never does" {
+    let screen = Rect { r: 2560, b: 1440 }
+    let top = reservation(.Top, screen, screen, 144, 0)
+    assert top.b == 36
+    let work = Rect { t: top.b, r: 2560, b: 1390 }
+    for edge in [Edge.Left, Edge.Right] {
+        let slot = reservation(edge, screen, work, 144, 426)
+        let rail = rail_rect(edge, slot, 144)
+        let panel = panel_frame(rail, edge == .Right, px(426, 144))
+        assert rail.width() == 36 && slot.width() == 675
+        assert rail.t == 36 && rail.b == 1390
+        assert rail.contains(rail.l, 36) && !rail.contains(rail.r, 36)
+        assert !reserved(edge, slot, work)
+        if edge == .Right { assert panel.l == slot.l } else { assert panel.r == slot.r }
+    }
+}
+
+test "RustyFiles reservations stay idempotent and release only owned dimensions" {
+    let base = Rect { l: 8, t: 4, r: 2520, b: 1390 }
+    let state = WorkClaim { enabled: true }
+    let desktop = base
+    let writes: i32 = 0
+    for size in [0i32, 24, 521, 521] {
+        let current = desktop
+        let actual = claim_area(mut state, current, 24, size, 0, 1000) { rect =>
+            desktop = rect
+            writes += 1
+            true
+        }
+        assert actual == base && desktop.l == 8 + size && desktop.t == 28
+    }
+    assert writes == 3
+    desktop.b = 1360
+    let other = claim_area(mut state, desktop, 24, 0, 490, 1100) { _ => true }
+    assert other.b == 1360 && state.applied.r == 2030
+    let last = state.applied
+    let released = claim_area(mut state, last, 0, 0, 0, 1150) { _ => true }
+    assert released.l == 8 && released.r == 2520 && released.b == 1360
+    assert !state.active
+    let _ = claim_area(mut state, base, 24, 521, 0, 2000) { _ => true }
+    let _ = claim_area(mut state, base, 24, 521, 0, 2050) { _ => true }
+    assert !state.enabled
+}

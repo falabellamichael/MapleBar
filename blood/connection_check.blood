@@ -1,0 +1,60 @@
+namespace maple
+
+@derive(Copy, Eq)
+enum LinkCheck { None, Verify, Tabs }
+
+// Never pass an arbitrary server body back to the edit controls or chat.
+fn checked_models(provider: i32, code: i32, body: str, key: str) -> Catalog {
+    if code < 200 || code >= 300 { return Catalog { issue: status_issue(code, provider_name(provider)) } }
+    let bad = "No chat models were returned."
+    let doc = std.json.Cursor.new(body)
+    if (doc.next_doc() ?? .None) is .None || !doc.at_end() { return Catalog { issue: bad } }
+    let models = parse_catalog(provider, body) ?? Catalog {}
+    if models.ids.is_empty() { return Catalog { issue: bad } }
+    if !models.issue.is_empty() { return Catalog { issue: "The provider only returned a cached list." } }
+    for id in models.ids {
+        if !key.is_empty() && id.contains(key) { return Catalog { issue: "Unexpected model response." } }
+    }
+    move models
+}
+
+fn check_connection(job: Job) -> Delivery needs { Http, std.sys.Clock } {
+    let result = Delivery { ticket: job.ticket, provider: job.provider, link: job.link, final: true }
+    if job.link == .Tabs {
+        if job.isolated { return move result }
+        std.sys.Clock.sleep(std.time.millis(1400))
+        let (text, issue) = bridge_action(job.http)
+        text.zeroize()
+        result.issue = move issue
+    } else if job.isolated {
+        let id = if job.provider == API { "sample-chat" } else { default_model(COHERE) }
+        result.verified = checked_models(job.provider, 200, "{\"data\":[{\"id\":\"${id}\"}]}", "")
+    } else {
+        let problem = key_problem(job.provider, job.http.root, job.http.token)
+        if !problem.is_empty() || job.http.path != catalog_path(job.provider) || !job.http.body.is_empty() {
+            result.issue = "Check the API URL and key."
+            return move result
+        }
+        let (status, body) = fetch(job.http)
+        defer body.zeroize()
+        result.verified = checked_models(job.provider, status, body, job.http.token)
+    }
+    if !result.verified.issue.is_empty() { result.issue = result.verified.issue.clone() }
+    move result
+}
+
+test "connection verification requires usable chat models and never copies an error body or reflected key" {
+    let sample = "sample-only"
+    let id = "{\"data\":[{\"id\":\"chat\"},{\"id\":\"test-embed\"}]}"
+    let good = checked_models(API, 200, id, sample)
+    assert good.issue.is_empty() && good.ids.len() == 1 && good.ids[0] == "chat"
+    for status in [0i32, 302, 401, 403, 429, 500] {
+        let error = checked_models(COHERE, status, sample, sample)
+        assert !error.issue.is_empty() && error.ids.is_empty() && !error.issue.contains(sample)
+    }
+    for data in ["{}", "[]", "$id x", "{\"models\":[\"auto\"]}", "{\"models\":[\"sample-only\"]}",
+        "{\"data\":[{\"id\":\"hidden\",\"capabilities\":{\"chat\":false}}]}"] {
+        let invalid = checked_models(API, 200, data, sample)
+        assert invalid.ids.is_empty() && !invalid.issue.is_empty() && !invalid.issue.contains(sample)
+    }
+}

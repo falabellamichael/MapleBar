@@ -44,10 +44,10 @@ internal static class LauncherArt
             return base.MeasureOverride(constraint);
         }
     }
-    static DrawingImage Art(Emblem kind,Paint paint)
+    internal static DrawingImage Art(Emblem kind,Paint paint,int? calendarDay=null)
     {
         var key=(kind,paint.Theme);
-        int day=kind==Emblem.Calendar?DateTime.Today.Day:0;
+        int day=kind==Emblem.Calendar?(calendarDay??DateTime.Today.Day):0;
         if(cache.TryGetValue(key,out var ready)&&ready.day==day)return ready.art;
         var drawing=new DrawingGroup();
         using(var dc=drawing.Open()){

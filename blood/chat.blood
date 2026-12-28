@@ -1,0 +1,172 @@
+namespace maple
+
+// Stable provider order matches Options.LastProvider. Only the request's role
+// and content travel to a provider. Drafts and local actions stay in the UI.
+const REACH: i32 = 0
+const CODEX: i32 = 1
+const DEVIN: i32 = 2
+const COHERE: i32 = 3
+const API: i32 = 4
+
+fn provider_name(id: i32) -> str {
+    match id { 0 => "REACH", 1 => "Codex", 2 => "Devin", 3 => "Cohere", _ => "API" }
+}
+
+fn default_model(id: i32) -> str {
+    match id { 0 => "deepseek-v4.1-flash", 1 => "gpt-6.1-sol", 2 => "swe-2-1", 3 => "command-a-03-2025", _ => "" }
+}
+
+struct ChatMessage {
+    attempts: Vec<ProviderLeg> = [], requested: str = "", stage: str = "",
+    role: str, content: str, include: bool = true, local: bool = false, model: str = "", error: str = "",
+    prompt_chars: u64 = 0, context_count: u64 = 0, offered_count: u64 = 0, timing: ReplyTiming = ReplyTiming {}, started: u64 = 0, elapsed_ms: u64 = 0, at: str = "",
+    trace: ToolRecord = ToolRecord {}, edit: EditTarget = EditTarget {}
+}
+struct Chat {
+    draft: str = "", attachment: str = "", label: str = "", goal: str = "", goal_state: str = "",
+    retry_text: str = "", retry_attachment: str = "", retry_label: str = "",
+    messages: Vec<ChatMessage> = [], model: str = "", pending: u64 = 0, scroll: TranscriptScroll = TranscriptScroll {},
+    catalog: Catalog = Catalog {}, loading: u64 = 0, attempted: bool = false,
+    tools: Vec<ToolSpec> = [], offered: Vec<ToolSpec> = [], proposal: Proposal = Proposal {}, tool_revision: u64 = 0,
+    bridge_issue: str = "", bridge_names: Vec<str> = [],
+    working: u64 = 0, result: str = "", result_name: str = "", tool_issue: str = "",
+    tool_event: str = "", requester: str = "", run: ToolRun = ToolRun {}, pause: str = "", stopping: bool = false
+}
+struct Chats {
+    theme_report: ThemeReport = ThemeReport {},
+    discord: DiscordView = DiscordView {}, hardware: HardwareView = HardwareView {},
+    active: i32 = 0, threads: Vec<Chat> = [], input: u64 = 0, font: u64 = 0,
+    send: bool = false, stop: bool = false, notice: str = "", top: i32 = 0, thumb_grab: i32 = -1,
+    picker: bool = false, first: i32 = 0, reload: bool = false, sheet: Sheet = Sheet {}, hot: Rect = Rect {},
+    preview: u64 = 0, command: str = "", approved: bool = false,
+    mode_change: bool = false, disable_auto: bool = false, quick: i32 = -1,
+    documents: Vec<Document> = [], work: DocumentView = DocumentView {}, code_font: u64 = 0,
+    writing: WritingView = WritingView {}, edits: Vec<EditButton> = [],
+    tool_details: Vec<EditButton> = [], reply_details: Vec<EditButton> = [],
+    launcher: SlashPalette = SlashPalette {}, form: ArgumentForm = ArgumentForm {},
+    links: ConnectionView = ConnectionView {}, demo_keys: [bool; 2] = [false, false]
+}
+
+fn chat_state(o: Options) -> Chats {
+    let selected = std.num.parse_i64(o.fields.get("LastProvider") ?? "0") ?? 0
+    let active: i32 = if selected >= 0 && selected <= 4 { selected.to_i32() } else { 0 }
+    let chats = Chats { active }
+    let source = o.fields.get("Models") ?? "{}"
+    let saved = std.json.Cursor.new(source)
+    for i in 0..5 {
+        let id = i.to_i32()
+        let choice = text_field(saved, provider_name(id))
+        let model = if choice.is_empty() { default_model(id) } else { choice.clone() }
+        chats.threads.push(Chat { model: move model, tools: pc_tools() })
+        chats.documents.push(Document {})
+    }
+    move chats
+}
+
+fn wire_turn(role: str, text: str) -> str {
+    "{\"role\":${std.json.encode(role)},\"content\":${std.json.encode(text)}}"
+}
+
+fn Chat.request(thread: Chat, instructions: str) -> str {
+    let recent: Vec<u64> = []
+    let cursor = thread.messages.len()
+    let first = if thread.run.native.standalone { thread.run.seed } else { 0u64 }
+    while cursor > first && recent.len() < 13 {
+        cursor -= 1
+        let item = thread.messages[cursor]
+        if item.include && !item.local && (item.role == "user" || item.role == "assistant") { recent.push(cursor) }
+        else if thread.run.automatic && cursor >= thread.run.seed && item.trace.shared && !item.trace.data.is_empty() {
+            recent.push(cursor)
+        }
+    }
+    let seed = thread.run.seed
+    if thread.run.automatic && seed < thread.messages.len() && thread.messages[seed].role == "user" &&
+        thread.messages[seed].include && !thread.messages[seed].local && recent.len() == 13 && recent[12] > seed {
+        recent[12] = seed
+    }
+    let out: Vec<str> = []
+    if !instructions.is_empty() { out.push(wire_turn("system", instructions)) }
+    if thread.goal_state == "Active" && !thread.goal.is_empty() && !recent.is_empty() {
+        let goal = thread.goal
+        out.push(wire_turn("user", "Background goal for this chat (context only, no permission to take actions): $goal"))
+    }
+    let n = recent.len()
+    while n > 0 {
+        n -= 1
+        let item = thread.messages[recent[n]]
+        if item.role == "tool" { out.push(wire_turn("user", item.trace.follow_up())) }
+        else { out.push(wire_turn(item.role, item.content)) }
+    }
+    let joined = std.text.join(out, ",")
+    "[$joined]"
+}
+
+fn chat_payload(provider: i32, model: str, messages: str) -> str {
+    let quoted = std.json.encode(model)
+    if provider == CODEX || provider == DEVIN {
+        let name = std.text.ascii_lower_str(provider_name(provider))
+        return "{\"provider\":\"$name\",\"model\":$quoted,\"messages\":$messages}"
+    }
+    let extra = if provider == REACH { ",\"stream_options\":{\"include_usage\":true}" } else { "" }
+    // A gateway-side call would bypass local review and leave no receipt for Maple.
+    // Native function requests build their own explicit tool choice in NativeRoute.
+    if provider == REACH { extra.push(",\"tool_choice\":\"none\"") }
+    "{\"messages\":$messages,\"model\":$quoted,\"stream\":true$extra}"
+}
+
+struct Catalog { ids: Vec<str> = [], names: Map<str, str> = [], issue: str = "" }
+
+fn safe_label(s: str) -> bool {
+    if s.is_empty() || s.len() > 596 || wide(s).len() > 150 { return false }
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return false } }
+    true
+}
+
+fn parse_catalog(provider: i32, text: str) -> Catalog fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(text)
+    let list = doc.field("models") ?? doc.field("data")?
+    let out = Catalog {}
+    if text_field(doc, "source") == "fallback" { out.issue = "Saved model list. Check CLI sign-in." }
+    while list.next_elem()? is .Some(row) {
+        let id = row.as_str() ?? text_field(row, "id")
+        let lower = std.text.ascii_lower_str(id)
+        if !safe_label(id) || id == "auto" || lower.starts_with("parse-") || lower.starts_with("bge-") ||
+            lower.contains("embed") || lower.contains("rerank") || lower.contains("transcribe") { continue }
+        if (try row.field("capabilities")) is .Ok(caps) {
+            if (try caps.field("chat")) is .Ok(enabled) && !(enabled.as_bool() ?? true) { continue }
+        }
+        if !out.names.contains(id) {
+            let label = if provider == REACH { std.text.trim(text_field(row, "name")) } else { "" }
+            out.ids.push(id.clone())
+            out.names.insert(id.clone(), if safe_label(label) { label.clone() } else { id.clone() })
+        }
+    }
+    move out
+}
+
+test "chat provider state and outgoing request exclude drafts, local actions and failed turns" {
+    let o = Options {}
+    o.fields.insert("LastProvider", "2")
+    o.fields.insert("Models", "{\"Codex\":\"custom\"}")
+    let chats = chat_state(o)
+    assert chats.active == DEVIN && chats.threads[1].model == "custom"
+    chats.threads[0].draft = "unsubmitted"
+    chats.threads[1].draft = "separate"
+    assert chats.threads[0].draft == "unsubmitted"
+    let chat = Chat { attachment: "private", goal: "hidden" }
+    for i in 0..20 { chat.messages.push(ChatMessage { role: "user", content: "message $i." }) }
+    chat.messages.push(ChatMessage { role: "local", content: "secret" })
+    chat.messages.push(ChatMessage { role: "assistant", content: "failed", include: false })
+    chat.messages.push(ChatMessage { role: "assistant", content: "local", local: true })
+    let request = chat.request("test")
+    assert !request.contains("message 6.") && request.contains("message 7.") && request.contains("message 19.")
+    for value in ["private", "secret", "hidden", "failed", "local", "include"] { assert !request.contains(value) }
+    assert chat_payload(CODEX, "model", request).contains("\"provider\":\"codex\"")
+    assert chat_payload(REACH, "model", request).contains("include_usage")
+}
+
+test "catalog excludes embeddings and non-chat routes and preserves REACH labels" {
+    let text = "{\"models\":[\"auto\",\"text-embed\",{\"id\":\"route\",\"name\":\"Friendly\"},\"route\",{\"id\":\"audio\",\"capabilities\":{\"chat\":false}}]}"
+    let catalog = parse_catalog(REACH, text)?
+    assert catalog.ids.len() == 1 && catalog.names.get("route")? == "Friendly"
+}

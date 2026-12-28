@@ -1,0 +1,252 @@
+namespace maple
+
+const GPU_UNAVAILABLE: str = "The verified Maple AMD helper is missing or changed."
+const PEAK_LIMIT: str = "The 30-second GPU benchmark time limit expired."
+const PEAK_INVALID: str = "No complete FP32 and VRAM scores returned. Previous results are unchanged."
+
+fn driver_field(text: str, label: str) -> str {
+    for line in std.text.split(text, "\n") {
+        if line.starts_with("$label ") { return std.text.trim(line[label.len() + 1..]) }
+    }
+    ""
+}
+
+fn gpu_command(h: Helper, args: Vec<str>, fixture: str = "") -> std.sys.Command {
+    let program = if fixture.is_empty() { std.path.join(h.dir, "MapleGpu.exe") } else { h.node.clone() }
+    let items: Vec<str> = [move program]
+    if !fixture.is_empty() { items.push(fixture.clone()) }
+    for arg in args { items.push(arg.clone()) }
+    let cmd = std.sys.argv_command(items)
+    cmd.cwd = h.dir.clone()
+    cmd.env = .Some(h.environment.clone())
+    move cmd
+}
+
+fn gpu_output(cmd: std.sys.Command, deadline: u64, stopped: () -> bool) -> (str, str) needs { std.sys.Process } {
+    if stopped() || std.perf.now_ns() >= deadline { return ("", "Stopped before launch.") }
+    let .Ok(child) = try std.sys.spawn_io(cmd, helper_pipes()) else { return ("", "Could not launch the GPU helper.") }
+    let pipe = move child
+    defer std.sys.IoChild.abort(move pipe)
+    pipe.close_stdin()
+    let buffer = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        if stopped() { return ("", "Stopped. Read GPU status before retrying a change.") }
+        if std.perf.now_ns() >= deadline { return ("", "GPU request timed out. Read GPU status before retrying.") }
+        chunk.clear()
+        if (try pipe.read_stdout_within(mut chunk, 100000000)) is .Err(e) {
+            if e.kind is .TimedOut { continue }
+            return ("", "GPU helper read failed.")
+        }
+        if chunk.is_empty() { break }
+        if buffer.len() + chunk.len() > 65536 { return ("", "Unexpected GPU helper output.") }
+        buffer.push_bytes(chunk.view_of())
+    }
+    let result = std.text.trim((buffer.to_str() ?? "").replace("\r", ""))
+    let code = pipe.wait_within(500000000) ?? .None
+    if code is .Some(status) && status == (std.sys.Exit.Code { code: 0 }) && !result.is_empty() { return (move result, "") }
+    ("", if result.is_empty() { "GPU helper exited without a result." } else { preview_limit(result, 1600) })
+}
+
+fn driver_request(h: Helper, op: str, value: str, stopped: () -> bool, fixture: str = "") -> (str, str)
+    needs { std.sys.Process } {
+    let args: Vec<str> = [op.clone()]
+    if !value.is_empty() { args.push(value.clone()) }
+    let deadline = std.perf.now_ns() + if op == "set_auto" { 120000000000u64 } else { 20000000000u64 }
+    let (text, issue) = gpu_output(gpu_command(h, args, fixture), deadline, stopped)
+    if !issue.is_empty() { return ("", move issue) }
+    if op == "set_reset" {
+        let (after, problem) = gpu_output(gpu_command(h, ["status"], fixture), deadline, stopped)
+        if !problem.is_empty() || driver_field(after, "Factory tuning") != "yes" {
+            return ("", "AMD did not confirm factory tuning. Read GPU status before retrying.")
+        }
+        return ("Radeon factory tuning verified.\n$after", "")
+    }
+    (move text, "")
+}
+
+fn peak_device(list: str) -> str {
+    let selected = ""
+    for line in std.text.split(list, "\n") {
+        let (device, name) = command_parts(std.text.join(std.text.split_whitespace(line), " "))
+        if !name.starts_with("AMD Radeon RX 6750 XT [Discrete GPU]") || !device.starts_with("vulkan:") || device.len() < 8 { continue }
+        for i in 7..device.len() { if device.byte(i) < 48 || device.byte(i) > 57 { return "" } }
+        if !selected.is_empty() { return "" }
+        selected = device.clone()
+    }
+    move selected
+}
+
+fn sensor_frame(mut pipe: std.sys.IoChild, deadline: u64, stopped: () -> bool) -> (str, str) needs { std.sys.Process } {
+    let data = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while data.len() < 8192 {
+        if stopped() { return ("", "Benchmark stopped.") }
+        if std.perf.now_ns() >= deadline { return ("", "Benchmark stopped because AMD sensor readings timed out.") }
+        chunk.clear()
+        if (try pipe.read_stdout_within(mut chunk, 50000000)) is .Err(e) {
+            if e.kind is .TimedOut { continue }
+            break
+        }
+        if chunk.is_empty() || data.len() + chunk.len() > 8192 { break }
+        data.push_bytes(chunk.view_of())
+        let text = (data.to_str() ?? "").replace("\r", "")
+        if text.ends_with("\n.\n") { return (move text, "") }
+    }
+    ("", "AMD sensor connection ended. The previous benchmark is unchanged.")
+}
+
+fn sensor_value(data: str, key: str) -> f64 {
+    let parts = std.text.split_whitespace(driver_field(data, key))
+    if parts.is_empty() { return -1.0 }
+    let number = std.num.parse_f64(parts[0].replace("%", "")) ?? -1.0
+    if number.is_finite() { number } else { -1.0 }
+}
+
+fn thermal_issue(data: str) -> str {
+    let hot = sensor_value(data, "Hotspot")
+    if hot < 0.0 || sensor_value(data, "Temperature") < 0.0 { return "AMD temperature reading unavailable." }
+    if hot >= 90.0 { return "Benchmark stopped at the 90 °C hotspot limit." }
+    ""
+}
+
+fn tuning_snapshot(data: str) -> str {
+    let timing = driver_field(data, "VRAM timing")
+    let fields: Vec<str> = []
+    let names = ["Millivolts", "MinMHz", "MaxMHz", "VramMHz", "PowerPercent"]
+    let labels = ["Voltage setting", "Minimum setting", "Maximum setting", "Maximum VRAM", "Power limit"]
+    for i in 0..5 {
+        let words = std.text.split_whitespace(driver_field(data, labels[i]))
+        let value = "null"
+        if !words.is_empty() {
+            let parsed: Option<i64> = try std.num.parse_i64(words[0])
+            if parsed is .Some(n) { value = "$n" }
+        }
+        fields.push("\"${names[i]}\":$value")
+    }
+    let mode = if timing.starts_with("fast,") { "\"fast\"" } else if timing.starts_with("default,") { "\"default\"" } else { "null" }
+    "{${std.text.join(fields, ",")},\"Timing\":$mode}"
+}
+
+struct GpuTrace { rows: Vec<str> = [], stamp: f64 = 0.0, peak: f64 = 0.0, temp: f64 = 0.0 }
+
+fn GpuTrace.sample(mut trace: GpuTrace, data: str, millis: u64) {
+    let stamp = sensor_value(data, "Sample time")
+    if stamp > 0.0 && trace.stamp == stamp { return }
+    trace.stamp = stamp
+    let labels = ["Load", "Live core clock", "Live VRAM clock", "Live core voltage", "GPU power", "Board power",
+        "Fan", "VRAM used", "Temperature", "Hotspot"]
+    let keys = sensor_keys()
+    let row = "{\"Ms\":$millis"
+    for i in 0..keys.len() {
+        let n = sensor_value(data, labels[i])
+        if i == 8 { trace.temp = std.num.max(trace.temp, n) }
+        if i == 9 { trace.peak = std.num.max(trace.peak, n) }
+        let value = if n < 0.0 || i == 2 && n == 0.0 { "null" } else { std.json.encode(n) }
+        row.push(",\"${keys[i]}\":$value")
+    }
+    row.push("}")
+    trace.rows.push(move row)
+}
+
+fn GpuTrace.json(trace: GpuTrace, initial: str) -> str {
+    let voltage = sensor_value(initial, "Voltage setting").to_i64()
+    "{\"Millivolts\":$voltage,\"Hotspot\":${std.json.encode(trace.peak)},\"Temperature\":${std.json.encode(trace.temp)},\"Count\":${trace.rows.len()},\"Profile\":${tuning_snapshot(initial)},\"Readings\":[${std.text.join(trace.rows, ",")}]}"
+}
+
+fn peak_path(folder: str) -> str needs { Devices } {
+    let t = LocalTime {}
+    Devices.clock(mut t)
+    let ms = if t.millis < 100 { "0${two(t.millis)}" } else { "${t.millis}" }
+    std.path.join(folder, "RX6750XT-${t.year}${two(t.month)}${two(t.day)}-${two(t.hour)}${two(t.minute)}${two(t.second)}-$ms").replace("/", "\\")
+}
+
+fn peak_workload(cmd: std.sys.Command, mut sensor: std.sys.IoChild, initial: str, deadline: u64, stopped: () -> bool)
+    -> (str, str) needs { std.sys.Process } {
+    let opts = helper_pipes()
+    opts.stdout = .Null
+    if stopped() || std.perf.now_ns() >= deadline { return ("", "Benchmark stopped before launch.") }
+    let .Ok(child) = try std.sys.spawn_io(cmd, opts) else { return ("", "Could not launch clpeak.") }
+    let job = move child
+    defer std.sys.IoChild.abort(move job)
+    job.close_stdin()
+    let trace = GpuTrace { stamp: sensor_value(initial, "Sample time") }
+    let started = std.perf.now_ns()
+    loop {
+        if stopped() { return ("", "Benchmark stopped.") }
+        if std.perf.now_ns() >= deadline { return ("", PEAK_LIMIT) }
+        let .Ok(exit) = try job.wait_within(100000000) else { return ("", PEAK_INVALID) }
+        if exit is .Some(status) {
+            if status != (std.sys.Exit.Code { code: 0 }) { return ("", PEAK_INVALID) }
+            return (trace.json(initial), "")
+        }
+        if (try sensor.write_all("s")) is .Err { return ("", "AMD sensor connection ended.") }
+        let (data, issue) = sensor_frame(mut sensor, std.num.min(deadline, std.perf.now_ns() + 1000000000), stopped)
+        if !issue.is_empty() { return ("", move issue) }
+        let alert = thermal_issue(data)
+        if !alert.is_empty() { return ("", move alert) }
+        if (job.try_wait() ?? .None) is .None { trace.sample(data, (std.perf.now_ns() - started) / 1000000) }
+    }
+}
+
+// The desktop always uses the pinned clpeak binary. The test entry point
+// substitutes a fixed JS fixture for both children and an empty test folder.
+fn peak_run(h: Helper, folder: str, stopped: () -> bool, fixture: str = "") -> (str, str)
+    needs { std.sys.Process, std.sys.Fs, Devices, Appearance } {
+    let deadline = std.perf.now_ns() + 30000000000
+    let dir = std.path.join(h.local_app, "Programs/MapleBar/Benchmark")
+    let binary = std.path.join(dir, "clpeak.exe")
+    let listing = gpu_command(h, ["--list-devices", "--vulkan"], fixture)
+    if fixture.is_empty() {
+        if !verified_binary(binary, PEAK_DIGEST) { return ("", "Install the verified clpeak 3.1.1 release with Install-Benchmark.ps1.") }
+        listing = std.sys.argv_command([binary.clone(), "--list-devices", "--vulkan"])
+        listing.cwd = dir.clone()
+        listing.env = .Some(h.environment.clone())
+    }
+    let (list, error) = gpu_output(listing, deadline, stopped)
+    if !error.is_empty() { return ("", move error) }
+    let device = peak_device(list)
+    if device.is_empty() { return ("", "Could not identify one RX 6750 XT Vulkan device.") }
+    let .Ok(child) = try std.sys.spawn_io(gpu_command(h, ["monitor"], fixture), helper_pipes()) else { return ("", GPU_UNAVAILABLE) }
+    let monitor = move child
+    defer std.sys.IoChild.abort(move monitor)
+    let (first, issue) = sensor_frame(mut monitor, deadline, stopped)
+    if !issue.is_empty() { return ("", move issue) }
+    let problem = thermal_issue(first)
+    if !problem.is_empty() { return ("", move problem) }
+    let voltage = sensor_value(first, "Voltage setting")
+    if !first.starts_with("GPU AMD Radeon RX 6750 XT\n") || voltage <= 0.0 || voltage > 99999.0 {
+        return ("", "Cannot confirm RX 6750 XT tuning settings.")
+    }
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err { return ("", "Could not open the benchmark folder.") }
+    let base = peak_path(folder)
+    let temp = "$base.running.json"
+    let final_path = "$base.json"
+    let extra = "$base.sensors.json"
+    for target in [temp.clone(), final_path.clone(), extra.clone()] {
+        if std.sys.Fs.exists(target) ?? true { return ("", "Benchmark filename already in use.") }
+    }
+    let flags: Vec<str> = ["--devices", device.clone(), "--single-precision-compute", "--global-memory-bandwidth",
+        "--max-time-gpu", "150", "--warmup", "1", "--output", temp.clone()]
+    let cmd = gpu_command(h, flags, fixture)
+    if fixture.is_empty() {
+        let argv: Vec<str> = [binary.clone()]
+        for flag in flags { argv.push(flag.clone()) }
+        cmd = std.sys.argv_command(argv)
+        cmd.cwd = dir.clone()
+        cmd.env = .Some(h.environment.clone())
+    }
+    defer { let _ = try std.sys.Fs.remove(temp) }
+    let (sensors, failed) = peak_workload(cmd, mut monitor, first, deadline, stopped)
+    monitor.close_stdin()
+    if !failed.is_empty() { return ("", move failed) }
+    let run = score_data(score_file(temp)) ?? GpuScore {}
+    if run.when.is_empty() || sensors.len() > 131072 || !(run.add_trace(sensors) ?? false) { return ("", PEAK_INVALID) }
+    if stopped() || std.perf.now_ns() >= deadline { return ("", "Benchmark stopped. Previous results are unchanged.") }
+    if (try std.sys.Fs.write_atomic(extra, sensors)) is .Err { return ("", "Could not save GPU sensor readings.") }
+    if stopped() || std.perf.now_ns() >= deadline || Appearance.rename(wide(temp), wide(final_path)) == 0 {
+        let _ = try std.sys.Fs.remove(extra)
+        return ("", "Benchmark not saved. Previous results are unchanged.")
+    }
+    (run.report(), "")
+}

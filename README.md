@@ -7,6 +7,8 @@
 
 **A Windows desktop bar with a pinned AI workspace, a local notebook, and eleven illustrated themes.**
 
+**Native Blood edition (in development)** · [Build and test the Windows x64 port](blood/README.md). It includes the desktop bar, AI sidebar, calendar, notebook and a per-user installer. The download links below still point to the published desktop release.
+
 Check CPU and GPU activity, jump into your calendar, or ask an assistant about the page you’re reading. Pick a theme once and carry its colors across Maple, the Windows taskbar or RustyFiles One bar, and supported Windhawk surfaces.
 
 ![Maple Bar with app launchers, live meters, notifications and clock](docs/images/bar-1366-light.png)

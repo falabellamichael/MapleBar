@@ -1,0 +1,226 @@
+namespace maple
+
+const TUNING_STEP: i32 = 53
+
+struct HardwareReport {
+    status: str = "", error: str = "", last: GpuScore = GpuScore {}, comparison: str = ""
+}
+
+struct HardwareRow {
+    title: str, detail: str = "", current: str = "", key: str = "", value: str = "", metric: i32 = -1
+}
+
+struct HardwareView {
+    page: i32 = 0, details: i32 = 0, requested: bool = false, ticket: u64 = 0, offset: i32 = 0,
+    report: HardwareReport = HardwareReport {}, rows: Vec<HardwareRow> = [], height: i32 = 0
+}
+
+fn sample_hardware(ram: bool) -> HardwareReport {
+    if ram { return HardwareReport { status: SAMPLE_RAM } }
+    let score = GpuScore { voltage: 1165, peak: 62.0, temp: 41.0, count: 6,
+        when: "2026-12-23T01:26:11Z", seconds: 3.47,
+        compute: Widths { values: [12.12, 12.35, 12.46] }, memory: Widths { values: [380.2, 386.2, 395.1] } }
+    for load in [10.0f64, 92.0, 96.0, 63.0, 94.0, 81.0] {
+        score.samples.push([load, 240.0 + load * 24.0, -1.0, 900.0 + load * 2.0, 20.0 + load,
+            -1.0, 0.0, 6124.0, 32.0 + load * 0.09, 43.0 + load * 0.2, 11.0 + load * 0.11])
+    }
+    HardwareReport { status: SAMPLE_GPU, comparison: compare_scores([score.clone()]), last: move score }
+}
+
+fn read_panel(job: Job, stopped: () -> bool) -> HardwareReport needs { std.sys.Fs, std.sys.Process, Devices } {
+    let ram = job.messages == "ram"
+    if job.isolated { return sample_hardware(ram) }
+    if ram {
+        let (text, issue) = system_memory()
+        return HardwareReport { status: move text, error: move issue }
+    }
+    let h = job.helper
+    let result = HardwareReport {}
+    if !h.dir.is_empty() && verified_binary(std.path.join(h.dir, "MapleGpu.exe"), GPU_DIGEST) {
+        let (text, issue) = driver_request(h, "status", "", stopped)
+        result.status = move text
+        result.error = move issue
+    } else { result.error = GPU_UNAVAILABLE }
+    if !stopped() && !h.local_app.is_empty() {
+        let scores = recent_scores(std.path.join(h.local_app, "MapleBar/Benchmarks"), 24)
+        result.comparison = compare_scores(scores)
+        if !scores.is_empty() { result.last = scores[0].clone() }
+    }
+    move result
+}
+
+fn Desktop.hardware_tab(mut app: Desktop, page: i32, refresh: bool = false) {
+    let ram = page == 2
+    if !refresh && !ram && app.chats.hardware.page != 2 && !app.chats.hardware.report.status.is_empty() {
+        app.chats.hardware.page = page
+        app.chats.hardware.populate(0)
+    } else { app.chats.hardware = HardwareView { page, requested: true } }
+    app.chats.sheet = Sheet { kind: .Hardware, attached: app.isolated }
+    app.panel.active = true
+    app.dirty = true
+}
+
+fn Desktop.queue_hardware(mut app: Desktop, jobs: std.sync.Channel<Job>) needs { std.sys.Env } {
+    let h = if app.isolated { Helper {} } else { maple_helper(app.dir, app.options) }
+    let ticket = std.sync.next_unique_id()
+    let job = Job { ticket, provider: app.chats.active, model: "", messages: if app.chats.hardware.page == 2 { "ram" } else { "gpu" },
+        isolated: app.isolated, program_files: "", http: Request { root: "", path: "" }, helper: move h, tool: "_hardware" }
+    app.chats.hardware.requested = false
+    if jobs.try_send(move job) is .Err { app.chats.hardware.report.error = "Tools busy. Select Refresh to try again." }
+    else { app.chats.hardware.ticket = ticket }
+    app.dirty = true
+}
+
+fn setting_row(setting: RadeonSetting, text: str) -> HardwareRow {
+    let raw = driver_field(text, setting.prefix)
+    let row = HardwareRow { title: setting.title.clone(), key: setting.key.clone() }
+    if raw.is_empty() { row.key = ""; return move row }
+    let (value, tail) = command_parts(raw)
+    row.value = value.clone()
+    if setting.key == "preset" || setting.key == "auto" {
+        row.value = ""
+        let options: Vec<str> = []
+        for line in std.text.split(text, "\n") {
+            if !line.starts_with("${setting.prefix} ") { continue }
+            let (option, more) = command_parts(driver_field(line, setting.prefix))
+            if more == "(active)" { row.current = option.clone() }
+            options.push(move option)
+        }
+        row.detail = std.text.join(options, "  /  ")
+    } else if setting.key == "reset" {
+        row.value = ""
+        row.detail = "Restore every GPU and fan setting"
+    } else if setting.key == "fan" {
+        row.detail = value.clone()
+    } else if setting.key == "timing" {
+        row.value = value.replace(",", "")
+        row.current = row.value.clone()
+        row.detail = tail.replace("options ", "Options  ·  ")
+    } else if setting.key == "zero" {
+        row.current = value.clone()
+        row.detail = "Stop fans when cool"
+    } else {
+        row.current = "$value ${setting.unit}"
+        if (try std.text.split_once(raw, "driver range ")) is .Ok(pair) {
+            row.detail = pair.after.replace(" to ", "–").replace(", step ", "  ·  step ")
+        }
+    }
+    move row
+}
+
+fn HardwareView.populate(mut view: HardwareView, details: i32) {
+    view.details = details
+    view.offset = 0
+    view.rows.clear()
+    let report = view.report
+    if view.page == 2 {
+        let lines = std.text.split(report.status, "\n")
+        let i: u64 = 3
+        while i < lines.len() {
+            view.rows.push(HardwareRow { title: lines[i].clone(), detail: if i + 1 < lines.len() { lines[i + 1].clone() } else { "" } })
+            i += 2
+        }
+        view.rows.push(HardwareRow { title: "AMD Ryzen Master", detail: "Review memory timings manually", key: "open" })
+    } else if details > 0 {
+        let text = if details == 1 { report.last.report() } else { report.comparison.clone() }
+        let names = ["GPU load", "Core", "VRAM clock", "Live voltage", "GPU power", "Board power", "Fan", "VRAM used", "GPU temp", "Hotspot", "Hotspot − GPU"]
+        for line in std.text.split(text, "\n") {
+            if line.is_empty() { continue }
+            let row = HardwareRow { title: line.clone() }
+            if details == 1 && !report.last.samples.is_empty() {
+                for i in 0..names.len() { if line.starts_with("${names[i]}  ") { row.metric = i.to_i32(); break } }
+            }
+            view.rows.push(move row)
+        }
+    } else {
+        for setting in radeon_settings() {
+            if setting.memory != (view.page == 1) { continue }
+            let row = setting_row(setting, report.status)
+            if !row.key.is_empty() { view.rows.push(move row) }
+        }
+    }
+    view.height = 0
+    for row in view.rows { view.height += row.row_height(details) }
+}
+
+fn HardwareRow.row_height(row: HardwareRow, details: i32) -> i32 {
+    if details == 0 { TUNING_STEP } else if row.metric >= 0 { 70 } else if row.title.len() > 48 { 47 } else { 31 }
+}
+
+fn HardwareView.top(v: HardwareView) -> i32 {
+    if v.details > 0 { 188 } else if v.page == 2 { 257 } else { 335 }
+}
+
+fn HardwareView.scroll(mut view: HardwareView, delta: i32, h: i32) {
+    let limit = std.num.max(0i32, view.height + view.top() - h + 44)
+    view.offset = std.num.clamp(view.offset.saturating_add(delta), 0, limit)
+}
+
+fn Desktop.hardware_back(mut app: Desktop) needs { Win } {
+    if app.chats.hardware.details != 0 { app.chats.hardware.populate(0); app.dirty = true }
+    else { app.close_sheet() }
+}
+
+fn Desktop.hardware_key(mut app: Desktop, m: Message) -> bool needs { Win } {
+    if app.chats.sheet.kind != .Hardware || app.panel.window != m.window || m.id != 0x100 { return false }
+    let page = app.chats.hardware.page
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    if m.w == 27 { app.hardware_back() }
+    else if m.w == 116 { app.hardware_tab(page, true) }
+    else if m.w == 37 || m.w == 39 || m.w == 9 { app.hardware_tab((page + if m.w == 37 { 2 } else { 1 }) % 3) }
+    else if m.w == 38 || m.w == 40 || m.w == 33 || m.w == 34 {
+        let delta = if m.w == 33 || m.w == 34 { std.num.max(58i32, h - app.chats.hardware.top() - 60) } else { TUNING_STEP }
+        app.chats.hardware.scroll(if m.w == 38 || m.w == 33 { -delta } else { delta }, h)
+        app.dirty = true
+    }
+    true
+}
+
+fn hardware_tab_box(w: i32, i: i32) -> Rect {
+    Rect { l: 19 + (w - 38) * i / 3, t: 104, r: 19 + (w - 38) * (i + 1) / 3, b: 137 }
+}
+
+fn Desktop.hardware_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, wheel: i32, h: i32) needs { Win } {
+    let w = app.panel.width
+    if msg == 0x20a { app.chats.hardware.scroll(-wheel, h); app.dirty = true; return }
+    if msg != 0x202 || x < 19 || x >= w - 19 { return }
+    let page = app.chats.hardware.page
+    if y >= 64 && y < 102 {
+        if x >= w - 79 { app.hardware_back() }
+        else if x >= w - 154 { app.hardware_tab(page, true) }
+        return
+    }
+    if app.chats.hardware.ticket != 0 || app.chats.hardware.requested { return }
+    for i in 0..3 {
+        if hardware_tab_box(w, i.to_i32()).contains(x, y) { app.hardware_tab(i.to_i32()); return }
+    }
+    if app.chats.hardware.details > 0 {
+        if y >= 144 && y < 184 { app.hardware_back() }
+        return
+    }
+    let cmd = ""
+    if page != 2 && y >= 290 && y < 326 {
+        if x >= hardware_tab_box(w, 2).l { cmd = "/gpu benchmark" }
+        else if !app.chats.hardware.report.last.when.is_empty() {
+            app.chats.hardware.populate(if x < hardware_tab_box(w, 1).l { 1 } else { 2 })
+            app.dirty = true
+            return
+        }
+    }
+    let area = app.chats.hardware.top()
+    if y >= area && y < h - 40 {
+        let n = (y - area + app.chats.hardware.offset) / TUNING_STEP
+        if n.to_u64() >= app.chats.hardware.rows.len() { return }
+        let row = app.chats.hardware.rows[n.to_u64()]
+        if row.key == "open" { cmd = "/ram open" }
+        else if !row.key.is_empty() && x >= w - 143 {
+            let write = x >= w - 79
+            let verb = if write { "set" } else { "check" }
+            cmd = if write && row.key == "reset" { "/gpu reset" } else { "/gpu $verb ${row.key} ${row.value}" }
+        }
+    }
+    if !cmd.is_empty() {
+        app.close_sheet()
+        app.chats.command = move cmd
+    }
+}

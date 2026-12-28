@@ -1,0 +1,188 @@
+namespace maple
+
+// The goal field holds literal prose. A sentence beginning with “pause” or
+// “clear” must never be interpreted as a slash command on Save.
+fn Chat.save_goal(mut thread: Chat, text: str, start: bool) -> str {
+    let value = std.text.trim(text)
+    if value.is_empty() { return "Enter a goal first." }
+    if wide(value).len() > 1501 || value.contains("\0") { return "Use up to 1,500 characters for the goal." }
+    thread.goal = move value
+    thread.goal_state = "Active"
+    if start && thread.draft.is_empty() { thread.draft = CONTINUE_GOAL }
+    ""
+}
+
+fn Desktop.goal_command(mut app: Desktop, cmd: str, arg: str, typed: bool) needs { Win } {
+    let i = app.chats.active.to_u64()
+    app.draft()
+    let action = if cmd == "/continue" { std.text.trim("start $arg") } else { arg.clone() }
+    let (verb, rest) = command_parts(action)
+    let missing = app.chats.threads[i].goal.is_empty()
+    let draft = app.chats.threads[i].draft.clone()
+    if typed { app.chats.threads[i].draft = "" }
+    if action.is_empty() || missing && rest.is_empty() && one_of(["pause", "resume", "done", "start"], verb) {
+        app.chats.sheet = Sheet { kind: .Goal, label: app.chats.threads[i].goal_state.clone() }
+        app.panel.active = true
+    } else {
+        let issue = app.chats.threads[i].set_goal(action)
+        if !issue.is_empty() {
+            app.chats.threads[i].draft = move draft
+            app.chats.notice = move issue
+            return
+        }
+        if !typed && verb == "start" && !draft.is_empty() { app.chats.notice = "Goal active. Your draft was kept." }
+    }
+    if typed || app.chats.threads[i].draft != draft {
+        let _ = Win.set_text(app.chats.input, wide(app.chats.threads[i].draft))
+        let end = wide(app.chats.threads[i].draft).len() - 1
+        let _ = Win.send(app.chats.input, 0xb1, end, end)
+    }
+}
+
+@derive(Copy)
+struct GoalLayout {
+    field: Rect, back: Rect, pause: Rect, done: Rect, clear: Rect, save: Rect, start: Rect
+}
+
+fn goal_layout(w: i32, h: i32) -> GoalLayout {
+    let lower = std.num.min(h - 173, 377i32)
+    let a = 20 + (w - 40) / 3
+    let b = w - a
+    GoalLayout {
+        field: Rect { l: 31, r: w - 31, t: 170, b: lower },
+        back: Rect { l: w - 85, r: w - 19, t: 64, b: 100 },
+        pause: Rect { l: 20, r: a - 3, t: lower + 19, b: lower + 54 },
+        done: Rect { l: a + 3, r: b - 3, t: lower + 19, b: lower + 54 },
+        clear: Rect { l: b + 3, r: w - 20, t: lower + 19, b: lower + 54 },
+        save: Rect { l: 20, r: w / 2 - 4, t: h - 59, b: h - 19 },
+        start: Rect { l: w / 2 + 4, r: w - 20, t: h - 59, b: h - 19 }
+    }
+}
+
+fn Desktop.show_goal(mut app: Desktop, height: i32, dpi: u32) needs { Win } {
+    let field = goal_layout(app.panel.width, height).field
+    if app.chats.work.command == 0 {
+        let h = edit_field(app.panel.window, app.chats.font, dpi, field, 1500, true)
+        app.chats.work.command = h
+        let text = app.chats.threads[app.chats.active.to_u64()].goal.replace("\r\n", "\n").replace("\n", "\r\n")
+        if h == 0 || Win.set_text(h, wide(text)) == 0 {
+            app.close_sheet()
+            app.chats.notice = "Could not open the goal editor."
+            return
+        }
+        let _ = Win.send(h, 0xb1, 0xffffffff, 0xffffffff)
+        app.chats.sheet.text = read_field(h)
+    }
+    app.chats.sheet.goal_count = std.num.max(0i32, Win.text_size(app.chats.work.command)).to_u64()
+    position_input(app.chats.work.command, field, palette(app.options.theme()), dpi)
+}
+
+fn Desktop.goal_action(mut app: Desktop, action: str) needs { Win } {
+    if app.chats.sheet.kind != .Goal || app.chats.busy() || app.chats.work.command == 0 { return }
+    let i = app.chats.active.to_u64()
+    let draft = app.chats.threads[i].draft.clone()
+    let field = read_field(app.chats.work.command)
+    let save = action == "save" || action == "start"
+    let issue = if save { app.chats.threads[i].save_goal(field, action == "start") }
+        else if field != app.chats.sheet.text { "Save edits first or use Back to discard them." }
+        else { app.chats.threads[i].set_goal(action) }
+    app.dirty = true
+    if !issue.is_empty() { app.chats.sheet.note = move issue; return }
+    app.close_sheet()
+    app.chats.notice = ""
+    if action == "start" {
+        if draft.is_empty() {
+            let _ = Win.set_text(app.chats.input, wide(app.chats.threads[i].draft))
+            let _ = Win.send(app.chats.input, 0xb1, CONTINUE_GOAL.len(), CONTINUE_GOAL.len())
+        } else { app.chats.notice = "Goal active. Your draft was kept." }
+    }
+}
+
+fn Desktop.goal_input(mut app: Desktop, m: Message) -> bool needs { Win, Shell } {
+    if app.chats.sheet.kind != .Goal || m.window == 0 || m.window != app.chats.work.command { return false }
+    if m.id == 0x100 && m.w == 27 { app.close_sheet() }
+    else if m.id == 0x100 && m.w == 13 && Shell.key_state(17) < 0 { app.goal_action("save") }
+    else {
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+        if query_changed(m) {
+            app.chats.sheet.note = ""
+            app.dirty = true
+        }
+    }
+    true
+}
+
+fn Desktop.goal_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    if msg != 0x202 { return }
+    let layout = goal_layout(w, h)
+    if layout.back.contains(x, y) { app.close_sheet(); return }
+    if layout.save.contains(x, y) { app.goal_action("save"); return }
+    if layout.start.contains(x, y) { app.goal_action("start"); return }
+    let state = app.chats.sheet.label
+    if state.is_empty() { return }
+    if layout.pause.contains(x, y) { app.goal_action(if state == "Active" { "pause" } else { "resume" }) }
+    else if layout.done.contains(x, y) { app.goal_action("done") }
+    else if layout.clear.contains(x, y) { app.goal_action("clear") }
+}
+
+priv fn goal_button(c: Canvas, p: Palette, box: Rect, text: str, primary: bool = false) needs { Gdi } {
+    c.rounded(box.l, box.t, box.r, box.b, 8, if primary { p.accent } else { p.well })
+    c.label(box.pixels(c.dpi), text, if primary { p.panel } else { p.text }, 13, 1)
+}
+
+fn draw_goal(c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let d = c.dpi
+    let w = logical(c.width, d)
+    let h = logical(c.height, d)
+    let layout = goal_layout(w, h)
+    let r = layout.field
+    let state = chats.sheet.label
+    let active = state == "Active"
+    let name = provider_name(chats.active)
+    c.chat_icon(Rect { l: 18, r: 43, t: 64, b: 100 }, 0xe7c1, p.accent, 17)
+    c.label(scaled(49, 64, w - 87, 100, d), "Chat goal", p.text, 17, 0)
+    c.label(layout.back.pixels(d), "Back", p.accent, 13, 2)
+    c.label(scaled(20, 101, w - 115, 127, d), "$name   ·   This conversation", p.soft, 12, 0)
+    c.rounded(w - 106, 102, w - 20, 126, 10, p.tint)
+    c.label(scaled(w - 106, 102, w - 20, 126, d), if state.is_empty() { "New" } else { state.clone() }, p.accent, 12, 1)
+    c.label(scaled(21, 130, w - 130, 159, d), "What should Maple work on?", p.text, 13, 0)
+    let count = if chats.work.command == 0 { wide(chats.threads[chats.active.to_u64()].goal).len() - 1 }
+        else { chats.sheet.goal_count }
+    c.label(scaled(w - 125, 130, w - 21, 159, d), "$count / 1,500", p.soft, 12, 2)
+    c.rounded(20, r.t - 8, w - 20, r.b + 8, 9, p.stroke)
+    c.rounded(21, r.t - 7, w - 21, r.b + 7, 8, p.well)
+    if !state.is_empty() {
+        goal_button(c, p, layout.pause, if active { "Pause" } else { "Resume" })
+        goal_button(c, p, layout.done, "Done")
+        goal_button(c, p, layout.clear, "Clear")
+    }
+    let t = if state.is_empty() { r.b + 22 } else { r.b + 69 }
+    if h - 114 - t >= 58 {
+        c.paragraph(scaled(21, t, w - 21, h - 114, d), "Active goals go with your messages in this chat. Pause to leave the goal out. Saving a goal never runs a tool.", p.soft, 13)
+    }
+    let note = if !chats.sheet.note.is_empty() { chats.sheet.note.clone() }
+        else if !chats.threads[chats.active.to_u64()].draft.is_empty() { "Start draft keeps the text already in your composer." }
+        else { "Start draft prepares a message for you to send." }
+    c.paragraph(scaled(21, h - 105, w - 21, h - 62, d), note, if chats.sheet.note.is_empty() { p.soft } else { p.accent }, 12)
+    goal_button(c, p, layout.save, "Save goal")
+    goal_button(c, p, layout.start, "Start draft", true)
+}
+
+test "literal goal edits, draft protection, limits and small windows" {
+    let chat = Chat { draft: "keep me", label: "Plan", attachment: "local file" }
+    assert chat.save_goal("Clear the backlog", true).is_empty()
+    assert chat.goal == "Clear the backlog" && chat.goal_state == "Active" && chat.draft == "keep me" && chat.attachment == "local file"
+    assert !chat.save_goal(" \r\n ", false).is_empty() && chat.goal == "Clear the backlog"
+    let many = ""
+    for _ in 0..750 { many.push("🍁") }
+    assert chat.save_goal(many, false).is_empty()
+    assert !chat.save_goal("${many}x", false).is_empty() && chat.goal == many
+    for w in [360i32, 426i32, 620i32] {
+        for h in [420i32, 600i32, 750i32, 1416i32] {
+            let box = goal_layout(w, h)
+            assert box.field.height() >= 60 && box.field.b < box.pause.t && box.pause.b < box.start.t
+            assert box.pause.r < box.done.l && box.done.r < box.clear.l && box.save.r < box.start.l
+        }
+    }
+}

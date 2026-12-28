@@ -1,0 +1,127 @@
+namespace maple
+
+const ADDON_HEADER: str = "# Maple Bar | RustyFiles add-ons\n"
+
+fn rgb(value: u32) -> str {
+    let bytes = [(value & 255).to_u8(), ((value >> 8) & 255).to_u8(), ((value >> 16) & 255).to_u8()]
+    "#${std.enc.hex_str_in(bytes, .Upper)}"
+}
+
+fn light_mode(theme: i32) -> str { if night(theme) { "dark" } else { "light" } }
+
+priv fn material(value: str) -> bool {
+    match value { "mica" | "micaalt" | "acrylic" | "glass" | "solid" => true, _ => false }
+}
+
+priv fn root_scalar(line: str, start: u64) -> u64 {
+    if start >= line.len() { return 0 }
+    let end = start
+    if line.byte(start) == 34 {
+        end += 1
+        while end < line.len() {
+            let byte = line.byte(end)
+            end += 1
+            if byte == 34 { break }
+            if byte == 92 { end += 1 }
+        }
+        if end > line.len() || end <= start + 1 || line.byte(end - 1) != 34 { return 0 }
+    } else if line[start..].starts_with("true") { end += 4 }
+    else if line[start..].starts_with("false") { end += 5 }
+    else { return 0 }
+    let tail = std.text.trim_start(line[end..])
+    if !tail.is_empty() && !tail.starts_with("#") { return 0 }
+    end
+}
+
+struct ProfilePatch { valid: bool = false, text: str = "", backdrop: str = "mica" }
+
+// Edit root scalar values only. A missing key, duplicate key or unknown syntax
+// cancels the entire update before a file can be written.
+fn rusty_patch(text: str, theme: i32) -> ProfilePatch {
+    let p = palette(theme)
+    let keys = ["theme", "theme_folder", "accent_color", "dock_text_color", "dock_bar_app_theme",
+        "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "menu_material"]
+    let values = ["\"${light_mode(theme)}\"", "\"${p.name}\"", "\"${rgb(p.accent)}\"", "\"\"",
+        "true", "true", "\"solid\"", "false", "\"solid\""]
+    let lines = std.text.split(text, "\n")
+    let seen: Map<str, bool> = []
+    let backdrop = "mica"
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let offset: u64 = if i == 0 && line.starts_with("﻿") { 3 } else { 0 }
+        if std.text.trim_start(line[offset..]).starts_with("[") { break }
+        if i > 0 && line.starts_with("﻿") { return ProfilePatch {} }
+        if line.contains("\"\"\"") || line.contains("'''") { return ProfilePatch {} }
+        let eq = std.text.find(line, "=") ?? line.len()
+        if eq == line.len() || eq <= offset { continue }
+        let key = std.text.trim(line[offset..eq])
+        let tail = std.text.trim_start(line[eq + 1..])
+        let start = line.len() - tail.len()
+        let end = root_scalar(line, start)
+        if key == "backdrop" && end > start + 1 && line.byte(start) == 34 {
+            let value = line[start + 1..end - 1]
+            if material(value) { backdrop = value.clone() }
+        }
+        for j in 0..keys.len() {
+            if keys[j] != key { continue }
+            if seen.contains(key) || end == 0 || (line.byte(start) == 34) != values[j].starts_with("\"") {
+                return ProfilePatch {}
+            }
+            seen.insert(key.clone(), true)
+            lines[i] = "${line[..start]}${values[j]}${line[end..]}"
+        }
+    }
+    for j in 0..8 { if !seen.contains(keys[j]) { return ProfilePatch {} } }
+    ProfilePatch { valid: true, text: std.text.join(lines, "\n"), backdrop: move backdrop }
+}
+
+fn addon_text(theme: i32, backdrop: str) -> str {
+    let p = palette(theme)
+    let mode = light_mode(theme)
+    let color = rgb(p.accent)
+    "${ADDON_HEADER}theme = \"$mode\"\ntheme_folder = \"${p.name}\"\naccent_color = \"$color\"\nbackdrop = \"$backdrop\"\n"
+}
+
+fn managed_addon(text: str) -> bool {
+    if !text.starts_with(ADDON_HEADER) || text.contains("\r") { return false }
+    let lines = std.text.split(text, "\n")
+    if lines.len() != 6 || !lines[5].is_empty() { return false }
+    if lines[1] != "theme = \"light\"" && lines[1] != "theme = \"dark\"" { return false }
+    if !lines[2].starts_with("theme_folder = \"") || !lines[2].ends_with("\"") ||
+        lines[2].len() <= 17 || lines[2][16..lines[2].len() - 1].contains("\"") { return false }
+    if !lines[3].starts_with("accent_color = \"#") || lines[3].len() != 24 || !lines[3].ends_with("\"") { return false }
+    for i in 17..23 {
+        let c = lines[3].byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 65 && c <= 70) { return false }
+    }
+    let last = lines[4]
+    last.starts_with("backdrop = \"") && last.len() > 13 && last.ends_with("\"") && material(last[12..last.len() - 1])
+}
+
+fn lock_name(path: str) -> str {
+    let s = std.text.lower(path.replace("/", "\\"))
+    let hash: u32 = 2166136261
+    for i in 0..s.len() { hash = (hash ^ s.byte(i).to_u32()).wrapping_mul(16777619) }
+    let bytes = [(hash >> 24).to_u8(), ((hash >> 16) & 255).to_u8(), ((hash >> 8) & 255).to_u8(), (hash & 255).to_u8()]
+    "Local\\rustyfiles-settings-${std.enc.hex_str(bytes)}"
+}
+
+test "RustyFiles root edits leave nested tables and comments unchanged" {
+    let input = "﻿theme = \"light\" # custom\r\ntheme_folder=\"old\"\naccent_color=\"#000000\"\ndock_text_color=\"abc\"\ndock_bar_app_theme=false\ndock_backdrop_always=false\ndock_maximized_backdrop=\"mica\"\ndock_backdrop_hide_maximized=true\nbackdrop = \"glass\"\nmenu_material = \"auto\"\n[other]\ntheme = \"light\"\n"
+    let patch = rusty_patch(input, 4)
+    assert patch.valid && patch.backdrop == "glass"
+    assert patch.text.starts_with("﻿theme = \"dark\" # custom\r\n")
+    assert patch.text.ends_with("[other]\ntheme = \"light\"\n")
+    assert patch.text.contains("menu_material = \"solid\"")
+    assert rusty_patch(patch.text, 4).text == patch.text
+    assert !rusty_patch("theme = \"dark\"\n$input", 0).valid
+    assert !rusty_patch(input.replace("theme_folder=", "theme = \"dark\"\ntheme_folder="), 0).valid
+    assert !rusty_patch(input.replace("dock_backdrop_always=false", "dock_backdrop_always=3"), 0).valid
+    for i in 0..11 {
+        let next = addon_text(i.to_i32(), "glass")
+        assert managed_addon(next)
+        assert !managed_addon("${next}personal = true\n")
+    }
+    assert rgb(palette(0).accent) == "#A73911"
+    assert lock_name("C:/Folder/Settings.toml") == lock_name("c:\\folder\\settings.toml")
+}

@@ -1,0 +1,69 @@
+namespace maple
+
+// A theme is loaded once. Each image owns one premultiplied 32-bit GDI bitmap.
+@derive(Copy)
+struct Picture { bitmap: u64, width: i32, height: i32 }
+struct Atlas { dc: u64 = 0, images: Map<u32, Picture> = [] }
+
+fn Atlas.close(mut a: Atlas) needs { Gdi } {
+    if a.dc == 0 { return }
+    let _ = Gdi.delete_dc(a.dc)
+    for id in a.images.keys_view() {
+        if a.images.get_cloned(id) is .Some(picture) {
+            let _ = Gdi.delete(picture.bitmap)
+        }
+    }
+    a.images.clear()
+    a.dc = 0
+}
+
+fn Atlas.decode(mut a: Atlas, data: [u8]) -> bool needs { Gdi } {
+    let reader = std.bytes.Reader.new(data)
+    if (reader.u32_le() ?? 0) != 0x3130424d { return false }
+    while !reader.is_empty() {
+        let id = reader.u32_le() ?? 1000
+        let w = reader.u32_le() ?? 0
+        let h = reader.u32_le() ?? 0
+        if id > 71 || a.images.contains(id) || w < 1 || w > 4096 || h < 1 || h > 4096 { return false }
+        let bytes = w.to_u64() * h.to_u64() * 4
+        let .Some(pixels) = reader.take(bytes) else { return false }
+        let header = BitmapHeader { width: w.to_i32(), height: -h.to_i32() }
+        let address = Handle {}
+        let bitmap = Gdi.dib(a.dc, header, 0, mut address, 0, 0)
+        if bitmap == 0 { return false }
+        if address.value == 0 {
+            let _ = Gdi.delete(bitmap)
+            return false
+        }
+        // BI_RGB, 32 bpp, no row padding. The slice was checked against the exact allocation.
+        let _ = Gdi.copy(address.value, pixels, bytes)
+        a.images.insert(id, Picture { bitmap, width: w.to_i32(), height: h.to_i32() })
+    }
+    a.images.len() == 58
+}
+
+fn load_art(directory: str, theme: i32) -> Atlas needs { Gdi, std.sys.Fs } {
+    let path = std.path.join(directory, "Art/$theme.atlas")
+    let data = std.sys.Fs.read_regular_bounded(path, 16 * 1024 * 1024) ?? std.bytes.Bytes.new()
+    let a = Atlas { dc: Gdi.memory_dc(0) }
+    if a.dc != 0 && !a.decode(data.view_of()) { a.close() }
+    move a
+}
+
+fn Atlas.draw(a: Atlas, c: Canvas, id: u32, r: Rect, half: i32 = 0) needs { Gdi } {
+    if r.width() < 1 || r.height() < 1 { return }
+    let .Some(p) = a.images.get_cloned(id) else { return }
+    let w = if half == 0 { p.width } else { p.width / 2 }
+    let x = if half == 2 { w } else { 0 }
+    let old = Gdi.select(a.dc, p.bitmap)
+    let _ = Gdi.blend(c.dc, r.l, r.t, r.width(), r.height(), a.dc, x, 0, w, p.height, 0x01ff0000)
+    let _ = Gdi.select(a.dc, old)
+}
+
+fn Atlas.valley(a: Atlas, c: Canvas, left: i32, right: i32, half: i32) needs { Gdi } {
+    let w = (right - left) * 96 / c.dpi.to_i32()
+    if w < 70 { return }
+    let id: u32 = if w < 150 { 20 } else if w < 280 { 21 } else if w < 470 { 22 }
+        else if w < 710 { 23 } else if w < 1070 { 24 } else { 25 }
+    a.draw(c, id, Rect { l: left, r: right, b: c.height }, half)
+}

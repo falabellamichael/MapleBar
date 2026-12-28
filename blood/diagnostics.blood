@@ -1,0 +1,158 @@
+namespace maple
+
+// Only report the last observed catalogs and file presence. Opening the page
+// never starts a helper, contacts a provider or writes to the desktop.
+struct HelperFiles {
+    node: bool = false, adapter: bool = false, music: bool = false, gpu: bool = false
+}
+
+fn helper_files(req: ThemeRequest) -> HelperFiles needs { std.sys.Fs } {
+    HelperFiles {
+        node: !req.program_files.is_empty() && (std.sys.Fs.exists(std.path.join(req.program_files, "nodejs/node.exe")) ?? false),
+        adapter: std.sys.Fs.exists(SHARED_ADAPTER) ?? false,
+        music: std.sys.Fs.exists(SPOTIFY_SERVER) ?? false,
+        gpu: !req.dir.is_empty() && (std.sys.Fs.exists(std.path.join(req.dir, "MapleGpu.exe")) ?? false)
+    }
+}
+
+fn HelperFiles.found(files: HelperFiles) -> u64 {
+    let n: u64 = 0
+    for present in [files.node, files.adapter, files.music, files.gpu] { if present { n += 1 } }
+    n
+}
+
+fn HelperFiles.description(files: HelperFiles) -> str {
+    let text = "File presence only. Maple checks access when you use a service.\n"
+    let labels = ["Node.js", "Vivaldi adapter", "Spotify server", "Maple GPU"]
+    let flags = [files.node, files.adapter, files.music, files.gpu]
+    for i in 0..4 {
+        let status = if flags[i] { "Found" } else { "Missing" }
+        text.push("\n${labels[i]}    $status")
+    }
+    move text
+}
+
+fn diagnostic_row(i: i32, w: i32, h: i32, dock: bool = false) -> Rect {
+    let gap = std.num.clamp((h - 246) / 9, 20i32, 54i32)
+    let y = 132 + i * gap + (if i >= 5 { 38i32 } else { 0i32 })
+    if i == 9 { return Rect { l: 19, t: h - 58, r: if dock { w / 2 - 4 } else { w - 19 }, b: h - 19 } }
+    if i == 10 { return Rect { l: w / 2 + 4, t: h - 58, r: w - 19, b: h - 19 } }
+    Rect { l: 19, t: y, r: w - 19, b: y + gap - 3 }
+}
+
+fn Desktop.diagnostic_page(mut app: Desktop) needs { Win } {
+    app.close_sheet()
+    if app.isolated {
+        app.chats.theme_report = ThemeReport { windows: .Match, windhawk: .Match, rusty: .Match, live: .Match }
+    }
+    app.chats.sheet = Sheet { kind: .Diagnostics, attached: app.isolated }
+}
+
+fn Chat.model_status(thread: Chat) -> str {
+    if thread.loading != 0 { return "Checking…" }
+    let count = thread.catalog.ids.len()
+    if !thread.catalog.issue.is_empty() { return if count == 0 { "Unavailable" } else { "$count saved" } }
+    if !thread.attempted { return "Unchecked" }
+    if count == 0 { "No models" } else { "$count listed" }
+}
+
+fn Chat.bridge_status(thread: Chat) -> str {
+    if thread.loading != 0 { return "Checking…" }
+    let count = thread.bridge_names.len()
+    if !thread.bridge_issue.is_empty() { return if count == 0 { "Unavailable" } else { "Offline · $count saved" } }
+    if thread.tool_revision == 0 { return "Unchecked" }
+    "$count listed"
+}
+
+fn Desktop.diagnostic_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    if msg != 0x202 { return }
+    if y >= 64 && y < 101 && x >= w - 85 && x < w - 19 { app.close_sheet(); return }
+    let report = app.chats.theme_report
+    let thread = app.chats.threads[app.chats.active.to_u64()]
+    if diagnostic_row(0, w, h).contains(x, y) {
+        let state = thread.catalog.issue.clone()
+        if state.is_empty() { state = "Model discovery only. Access is checked when sending." }
+        app.chats.info("Model list", "$state\n\n${std.text.join(thread.catalog.ids, "\n")}")
+    } else if diagnostic_row(2, w, h).contains(x, y) {
+        let state = thread.bridge_issue.clone()
+        if state.is_empty() { state = "Actions from the last bridge refresh." }
+        else if !thread.bridge_names.is_empty() { state.push("\nSaved names only. Use /refresh before running these tools.") }
+        app.chats.info("Browser tools", "$state\n\n${std.text.join(thread.bridge_names, "\n")}")
+    } else if diagnostic_row(4, w, h).contains(x, y) && (report.revision != 0 || app.isolated) {
+        app.chats.info("Helper files", if app.isolated { "The preview uses sample helpers." } else { report.files.description() })
+    } else if !app.isolated && report.enabled() {
+        if diagnostic_row(9, w, h, report.live == .Different).contains(x, y) { app.offer_repair(false) }
+        else if report.live == .Different && diagnostic_row(10, w, h).contains(x, y) { app.offer_repair(true) }
+    }
+    if app.chats.sheet.kind == .Info {
+        app.chats.sheet.note = if app.isolated { "Sample data" } else { "Last check on this PC" }
+        app.panel.active = true
+        app.dirty = true
+    }
+}
+
+fn draw_diagnostics(c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let d = c.dpi
+    let w = logical(c.width, d)
+    let h = logical(c.height, d)
+    let demo = chats.sheet.attached
+    let thread = chats.threads[chats.active.to_u64()]
+    let report = chats.theme_report
+    let checking = report.revision == 0 && !demo
+    let provider = provider_name(chats.active)
+    let local: u64 = 0
+    for spec in thread.tools { if spec.local { local += 1 } }
+    let live = match report.live { .Match => "Detected", .Different => "Missing", _ => report.live.caption() }
+    let labels = ["$provider models", "Local tools", "Browser tools", "Discord replies", "Helper files",
+        "Windows colors", "Windhawk", "RustyFiles profiles", "Live refresh"]
+    let values = [thread.model_status(), "$local registered", thread.bridge_status(), chats.discord.status.clone(),
+        if demo { "Sample" } else { "${report.files.found()} of 4 found" },
+        report.windows.caption(), report.windhawk.caption(), report.rusty.caption(), move live]
+    c.label(scaled(20, 64, w - 88, 101, d), "Diagnostics", p.text, 18, 0)
+    c.label(scaled(w - 85, 64, w - 19, 101, d), "Back", p.accent, 13, 2)
+    c.label(scaled(20, 102, w - 20, 128, d), if demo { "PREVIEW    /    Sample connections" } else { "CONNECTIONS    /    Last check" }, p.soft, 12, 0)
+    let divider = diagnostic_row(5, w, h).t
+    c.label(scaled(20, divider - 34, w - 19, divider - 3, d), "THEME    /    ${p.name}", p.soft, 12, 0)
+    for i in 0..9 {
+        let r = diagnostic_row(i.to_i32(), w, h, report.live == .Different)
+        let detail = i == 0 || i == 2 || i == 4 && !checking
+        let value = if checking && i >= 4 { "Checking…" } else { values[i].clone() }
+        if detail { value.push("   ›") }
+        c.rounded(r.l, r.t, r.r, r.b, 7, if detail { p.tint } else { p.well })
+        c.label(scaled(r.l + 11, r.t, w / 2, r.b, d), labels[i], p.text, 13, 0)
+        c.label(scaled(w / 2, r.t, r.r - 11, r.b, d), value, if detail || value == "Needs attention" || value == "Missing" { p.accent } else { p.soft }, 13, 2)
+    }
+    if demo || !report.enabled() {
+        let note = if demo { "Preview only   ·   Repairs disabled" } else if checking { "Checking desktop settings…" } else { "Theme sync is off" }
+        c.label(scaled(19, h - 58, w - 19, h - 19, d), note, p.soft, 13, 1)
+        return
+    }
+    for i in 9..11 {
+        if i == 10 && report.live != .Different { continue }
+        let r = diagnostic_row(i.to_i32(), w, h, report.live == .Different)
+
+        c.rounded(r.l, r.t, r.r, r.b, 8, p.tint)
+        c.label(r.pixels(d), if i == 9 { "Repair theme sync" } else { "Repair RustyFiles" }, p.accent, 13, 1)
+    }
+}
+
+test "diagnostic rows fit compact panels and saved lists stay explicit" {
+    for h in [430i32, 560, 750, 1400] {
+        for i in 0..9 {
+            let row = diagnostic_row(i.to_i32(), 360, h)
+            assert row.height() >= 17 && row.b < diagnostic_row(i.to_i32() + 1, 360, h).t
+        }
+    }
+    assert diagnostic_row(9, 360, 430).contains(300, 390)
+    assert !diagnostic_row(9, 360, 430, true).contains(300, 390) && diagnostic_row(10, 360, 430).contains(300, 390)
+    let thread = Chat { attempted: true }
+    thread.refresh_tools(quick_tools(), "")
+    assert thread.bridge_status() == "2 listed"
+    thread.refresh_tools(pc_tools(), BRIDGE_OFFLINE)
+    assert thread.bridge_status() == "Offline · 2 saved"
+    thread.catalog.ids.push("demo")
+    thread.catalog.issue = "Stopped"
+    assert thread.model_status() == "1 saved"
+    let files = HelperFiles { node: true, music: true }
+    assert files.found() == 2 && files.description().contains("Maple GPU    Missing")
+}

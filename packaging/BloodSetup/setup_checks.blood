@@ -1,0 +1,54 @@
+namespace maple
+
+// An exclusive directory is mandatory. This never uses real Start menu paths
+// or launches a live bar. Leave the final installation for the preview test.
+priv fn check_setup(source: str, proof: str) -> u8
+    needs { SetupWin, Win, Gdi, Mixer, Shell, std.sys.Clock, Appearance, Vault, Devices, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !setup_dir(proof) { return 10 }
+    let root = std.path.join(proof, "Test & data")
+    std.sys.Fs.create_dir_mode(root, 0o700)?
+    let p = SetupPlan { source: source.clone(), programs: std.path.join(root, "Programs"),
+        menu: std.path.join(root, "Start menu"), login: std.path.join(root, "Startup") }
+    if !setup_window(p, root).is_empty() { return 26 }
+    let folder = p.folder()
+    let menu = setup_link(p.menu)
+    let login = setup_link(p.login)
+    let prefs = std.path.join(root, "preferences.json")
+    let extra = std.path.join(folder, "unrelated.txt")
+    let helper = std.path.join(folder, "MapleWeb.mjs")
+    let exe = std.path.join(folder, "MapleBar.exe")
+    std.sys.Fs.write_atomic(prefs, "untouched")?
+    if !setup_matches(source) || setup_matches(root) { return 11 }
+    if !setup_dir(folder) { return 12 }
+    std.sys.Fs.write_atomic(extra, "user file")?
+    if p.install(false) != DIFFERENT_BUILD || !setup_missing(exe) { return 13 }
+    std.sys.Fs.remove(extra)?
+    if SetupWin.empty(wide(folder)) == 0 { return 14 }
+    if !setup_dir(p.menu) || !shortcut_file(menu, source, true) { return 15 }
+    if p.install(true) != BAD_LINK || !setup_missing(exe) || !shortcut_file(menu, source, false) { return 16 }
+    std.sys.Fs.remove(menu)?
+    let issue = p.install(false)
+    if !issue.is_empty() { std.sys.Stdio.write_out("Install check failed. $issue\n")?; return 17 }
+    if !shortcut_file(menu, folder, false) || !setup_missing(login) { return 18 }
+    if !p.install(true).is_empty() || !shortcut_file(login, folder, false) { return 19 }
+    if !p.install(true).is_empty() { return 20 }
+    // Keep a mid-list helper locked without DELETE sharing. A failed
+    // removal must restore the executable and both original shortcuts.
+    let lock = SetupWin.read_lock(wide(helper), 0x80000000, 1, 0, 3, 0, 0)
+    if lock == 0xffffffffffffffff { return 27 }
+    let refused = !p.remove().is_empty()
+    let _ = Win.close(lock)
+    if !refused || !setup_matches(folder) || !shortcut_file(menu, folder, false) || !shortcut_file(login, folder, false) { return 28 }
+    std.sys.Fs.write_atomic(helper, "changed")?
+    if p.install(false) != DIFFERENT_BUILD || p.remove() != DIFFERENT_BUILD ||
+        !normal_file(exe) || (std.sys.Fs.read_text(helper) ?? "") != "changed" { return 21 }
+    std.sys.Fs.write_atomic(helper, std.sys.Fs.read_text(std.path.join(source, "MapleWeb.mjs")) ?? "")?
+    std.sys.Fs.write_atomic(extra, "user file")?
+    if !p.remove().is_empty() || !setup_missing(menu) || !setup_missing(login) || !setup_missing(exe) { return 22 }
+    if (std.sys.Fs.read_text(extra) ?? "") != "user file" || (std.sys.Fs.read_text(prefs) ?? "") != "untouched" { return 23 }
+    std.sys.Fs.remove(extra)?
+    if SetupWin.empty(wide(folder)) == 0 { return 24 }
+    if !p.install(false).is_empty() || !setup_matches(folder) { return 25 }
+    std.sys.Stdio.write_out("Native setup verified ${SETUP_FILES.len()} files, both shell links, conflict refusal, locked-file rollback, tamper detection, removal, data preservation and reinstall.\n")?
+    0
+}

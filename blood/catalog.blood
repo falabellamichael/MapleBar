@@ -1,0 +1,162 @@
+namespace maple
+
+fn catalog_path(provider: i32) -> str {
+    match provider {
+        0 => "/api/reach/models", 1 => "/api/models?provider=codex", 2 => "/api/models?provider=devin",
+        3 => "/compatibility/v1/models", _ => "/models"
+    }
+}
+
+fn list_models(job: Job, output: std.sync.Channel<Delivery>, offline: bool) needs { Http } {
+    let issue = ""
+    let data = ""
+    if job.isolated {
+        data = "{\"models\":[{\"id\":${std.json.encode(default_model(job.provider))},\"name\":\"Test model\"},\"fixture-model\"]}"
+    } else if job.http.token.is_empty() { issue = "Connect the selected provider first." }
+    else if job.provider == REACH && job.http.reach.is_empty() { issue = "Sign in to REACH in OpenCode." }
+    else {
+        let (code, body) = fetch(job.http)
+        if code < 200 || code > 299 { issue = status_issue(code, provider_name(job.provider)) }
+        else { data = move body }
+    }
+    let (tools, bridge_issue) = if job.isolated { (quick_tools(), "") }
+        else if offline { (pc_tools(), BRIDGE_OFFLINE) }
+        else { fetch_catalog(BRIDGE, job.tools_token) }
+    let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, catalog: true, issue: move issue,
+        delta: move data, tools: move tools, bridge_issue: move bridge_issue })
+}
+
+fn Desktop.load_models(mut app: Desktop, jobs: std.sync.Channel<Job>)
+    needs { std.sys.Env, std.sys.Fs, Vault, Meters } {
+    if app.panel.page != 0 { return }
+    let provider = app.chats.active
+    let index = provider.to_u64()
+    if app.chats.threads[index].loading != 0 || app.chats.threads[index].busy() ||
+        (app.chats.threads[index].attempted && !app.chats.reload) { return }
+    let req = if app.isolated { Request { root: "", path: "" } } else { connection(provider, app.state) }
+    req.path = catalog_path(provider)
+    req.stream = false
+    let ticket = std.sync.next_unique_id()
+    let job = Job { ticket, provider, isolated: app.isolated, model: "", messages: "", program_files: "",
+        http: move req, catalog: true, tools_token: if app.isolated { "" } else { bridge_key() } }
+    if jobs.try_send(move job) is .Ok {
+        app.chats.reload = false
+        app.chats.threads[index].loading = ticket
+        app.chats.threads[index].attempted = true
+        app.dirty = true
+    }
+}
+
+fn saved_model(mut o: Options, provider: i32, model: str) -> bool {
+    let original = o.fields.get("Models") ?? "{}"
+    let .Ok(values) = try std.json.decode<Map<str, str>>(original) else { return false }
+    let updated = move values
+    updated.insert(provider_name(provider), model.clone())
+    o.fields.insert("Models", std.json.encode(updated))
+    true
+}
+
+fn Desktop.choose_model(mut app: Desktop, model: str) needs { Win, std.sys.Fs } {
+    let provider = app.chats.active
+    let index = provider.to_u64()
+    if app.chats.threads[index].busy() || !safe_label(model) { return }
+    if saved_model(mut app.options, provider, model) {
+        app.chats.threads[index].model = model.clone()
+        app.persist()
+    } else { app.chats.notice = "Could not update saved models." }
+    app.chats.picker = false
+    app.dirty = true
+}
+
+// Retain only names for the offline list. Cached schemas must never be
+// offered to a model or reused by a previously opened action form.
+fn Chat.refresh_tools(mut thread: Chat, tools: Vec<ToolSpec>, issue: str) {
+    thread.tool_revision += 1
+    thread.bridge_issue = issue.clone()
+    if !issue.is_empty() { thread.tools = pc_tools(); return }
+    thread.tools = tools.clone()
+    thread.bridge_names.clear()
+    for item in tools { if !item.local { thread.bridge_names.push(item.name.clone()) } }
+}
+
+test "bridge failures keep names only and a successful empty catalog clears them" {
+    let c = Chat {}
+    c.refresh_tools(quick_tools(), "")
+    assert c.bridge_names.len() == 2 && c.tools.len() == pc_tools().len() + 2
+    let (tools, issue) = catalog_reply("{\"error\":{}}")
+    assert !issue.is_empty()
+    c.refresh_tools(tools, issue)
+    c.begin_turn(.Direct, true)
+    assert c.bridge_names.len() == 2 && !c.bridge_issue.is_empty() && c.tool_revision == 2
+    assert c.tools.len() == pc_tools().len() && tool_index(c.choices(false), "vivaldi_list_events") is .None
+    let (empty, ok) = catalog_reply("{\"result\":{\"tools\":[]}}")
+    assert ok.is_empty()
+    c.refresh_tools(empty, ok)
+    assert c.bridge_names.is_empty() && c.bridge_issue.is_empty() && c.tool_revision == 3
+}
+
+fn Desktop.model_result(mut app: Desktop, d: Delivery) needs { Win, std.sys.Fs } {
+    let i = d.provider.to_u64()
+    if app.chats.threads[i].loading != d.ticket { return }
+    app.chats.threads[i].loading = 0
+    app.chats.threads[i].refresh_tools(d.tools, d.bridge_issue)
+
+    if app.chats.active == d.provider && app.chats.launcher.opened {
+        let query = app.chats.launcher.query.clone()
+        app.chats.launcher = slash_palette(app.chats.threads[i].tools, query)
+    }
+    let result = parse_catalog(d.provider, d.delta) ?? Catalog { issue: "No model catalog was returned." }
+    if !d.issue.is_empty() { result.issue = d.issue.clone() }
+    if result.ids.is_empty() {
+        app.chats.threads[i].catalog.issue = if result.issue.is_empty() { "No chat models were returned." } else { result.issue.clone() }
+        return
+    }
+    let current = app.chats.threads[i].model.clone()
+    if app.chats.active == d.provider && !result.names.contains(current) {
+        let nemotron = "nemotron-cascade-3-30b-a3b"
+        let next = if d.provider == REACH && current == "qwen4-35b" && result.names.contains(nemotron) {
+            nemotron
+        } else { result.ids[0].clone() }
+        app.choose_model(next)
+    }
+    app.chats.threads[i].catalog = move result
+}
+
+fn paint_picker(c: Canvas, chats: Chats, p: Palette) needs { Gdi } {
+    let dpi = c.dpi
+    let width = logical(c.width, dpi)
+    let height = logical(c.height, dpi)
+    let thread = chats.threads[chats.active.to_u64()]
+    let catalog = thread.catalog
+    c.fill(scaled(17, 128, width - 17, height - 173, dpi), p.panel)
+    c.label(scaled(24, 130, width - 24, 162, dpi), if catalog.issue.is_empty() { "Choose a model" } else { "Saved models" }, p.text, 15, 0)
+    c.label(scaled(width - 90, 130, width - 24, 162, dpi), "‹ Back", p.accent, 12, 2)
+    if thread.loading != 0 {
+        c.label(scaled(24, 168, width - 24, 206, dpi), "Loading…", p.soft, 12, 0)
+        return
+    }
+    if catalog.ids.is_empty() {
+        c.paragraph(scaled(24, 170, width - 24, 270, dpi), catalog.issue, p.soft, 13)
+        return
+    }
+    for i in chats.first.to_u64()..catalog.ids.len() {
+        let top = 165 + (i.to_i32() - chats.first) * 35
+        if top + 35 > height - 173 { break }
+        let id = catalog.ids[i]
+        let row = scaled(24, top, width - 24, top + 35, dpi)
+        if thread.model == id { c.fill(row, p.tint) }
+        c.label(scaled(30, top, width - 43, top + 35, dpi), catalog.names.get(id) ?? id.clone(), p.text, 13, 0)
+        if thread.model == id { c.label(row, "✓", p.accent, 13, 2) }
+    }
+}
+
+test "model selection preserves other providers and rejects unreadable metadata" {
+    let o = Options {}
+    o.fields.insert("Models", "{\"REACH\":\"custom\",\"NewProvider\":\"future\"}")
+    assert saved_model(mut o, DEVIN, "choice")
+    let json = o.fields.get("Models")?
+    assert json.contains("future") && json.contains("custom") && json.contains("choice")
+    o.fields.insert("Models", "false")
+    assert !saved_model(mut o, CODEX, "choice")
+    assert o.fields.get("Models")? == "false"
+}

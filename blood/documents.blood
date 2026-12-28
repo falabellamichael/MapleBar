@@ -1,0 +1,106 @@
+namespace maple
+
+@repr(C)
+struct FolderDialog {
+    owner: u64, root: u64 = 0, display: u64 = 0, title: u64,
+    flags: u32 = 0x51, callback: u64 = 0, state: u64 = 0, image: i32 = 0
+}
+
+fn pick_folder(owner: u64) -> str needs { Win } {
+    let title = wide("Choose a folder to list in Maple")
+    let item = Win.folder(FolderDialog { owner, title: Win.find_char(title, title[0]) })
+    keep_name(title)
+    if item == 0 { return "" }
+    defer Win.task_free(item)
+    let path = Vec.filled<u16>(32768, 0)
+    if Win.folder_path(item, mut path, 32768, 0) == 0 { return "" }
+    nul_text(path)
+}
+
+fn folder_entries(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(list) = try std.sys.Fs.list(path) else { return "Could not read the selected folder." }
+    let names: Vec<str> = []
+    for item in list {
+        if names.len() == 150 { break }
+        names.push(item.name.clone())
+    }
+    if names.is_empty() { return "This folder is empty." }
+    names.sort()
+    let text = std.text.join(names, "\n")
+    "Directory entries (up to 150)\n$text"
+}
+
+fn document_name(name: str) -> bool {
+    if !allowed_text(name) || name.contains("/") || name.contains("\\") || !safe_label(name) { return false }
+    let lower = std.text.ascii_lower_str(name)
+    for ext in [".txt", ".md", ".csv", ".json"] { if lower.ends_with(ext) && name.len() > ext.len() { return true } }
+    false
+}
+
+fn choose_save(owner: u64, suggested: str, editor: bool = false) -> str needs { Win } {
+    let name = std.path.file_name(suggested.replace("\\", "/")) ?? ""
+    let initial = wide(if document_name(name) || editor && document_path_ok(name) && safe_label(name) { name.clone() } else { "Maple.txt" })
+    let path = Vec.filled<u16>(32768, 0)
+    for i in 0..initial.len() { path[i] = initial[i] }
+    let caption = wide("Save a new text file")
+    let extensions = if editor { wide("All files\0*.*\0Text\0*.txt\0Markdown\0*.md\0JSON\0*.json\0") }
+        else { wide("Text\0*.txt\0Markdown\0*.md\0CSV\0*.csv\0JSON\0*.json\0") }
+    let ext = wide("txt")
+    let dialog = FileDialog { owner, capacity: path.len().to_u32(), path: Win.find_char(path, path[0]),
+        title: Win.find_char(caption, caption[0]), flags: 0x0008080c,
+        filters: Win.find_char(extensions, extensions[0]), extension: Win.find_char(ext, ext[0]) }
+    let ok = Win.save_file(mut dialog)
+    keep_name(caption)
+    keep_name(extensions)
+    keep_name(ext)
+    if ok == 0 { return "" }
+    nul_text(path)
+}
+
+fn new_document(path: str, content: str) -> str needs { std.sys.Fs } {
+    let name = std.path.file_name(path.replace("\\", "/")) ?? ""
+    if !document_name(name) { return "Choose a new .txt, .md, .csv or .json file." }
+    let .Ok(file) = try std.sys.Fs.open(path, .CreateNew) else {
+        return "Could not create this file. Choose an unused name in a writable folder."
+    }
+    let wrote = (try std.sys.Fs.write_all(file, content)) is .Ok
+    let closed = (try std.sys.Fs.close(move file)) is .Ok
+    if !wrote || !closed { return "The write did not finish. Check the new file for partial content." }
+    "Saved $name"
+}
+
+fn latest_notes(items: Vec<Entry>) -> str {
+    let indices: Vec<u64> = []
+    for i in 0..items.len() { indices.push(i) }
+    indices.sort_by_key() { index => -items[index].start }
+    let result = ""
+    for i in indices[..std.num.min(indices.len(), 15u64)] {
+        if !result.is_empty() { result.push("\n\n") }
+        result.push(items[i].title)
+        result.push("\n")
+        result.push(items[i].body)
+        if result.len() > 36000 { break }
+    }
+    move result
+}
+
+test "a document must be new and have an approved file extension" {
+    assert std.mem.size_of<FolderDialog>() == 64
+    for name in ["script.exe", ".env.json", "folder/a.txt", "x.txt:stuff.csv", "x.key"] { assert !document_name(name) }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/docs")?
+        assert new_document("/docs/example.md", "Maple 🍁") == "Saved example.md"
+        assert !new_document("/docs/example.md", "replace").starts_with("Saved")
+        assert std.sys.Fs.read_text("/docs/example.md")? == "Maple 🍁"
+        assert folder_entries("/docs").contains("example.md")
+        let (text, issue) = file_preview("/docs/example.md")
+        assert issue.is_empty() && text == "example.md\nMaple 🍁"
+    }
+}
+
+test "recent notes preview is ordered and limited to fifteen entries" {
+    let items: Vec<Entry> = []
+    for i in 0..18 { items.push(Entry { title: "Note $i.", start: i.to_i64() + 1 }) }
+    let text = latest_notes(items)
+    assert text.starts_with("Note 17.") && text.contains("Note 3.") && !text.contains("Note 2.")
+}

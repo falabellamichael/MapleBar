@@ -1,0 +1,606 @@
+namespace maple
+
+fn Desktop.draft(mut app: Desktop) needs { Win } {
+    if app.chats.sheet.kind == .Document { let _ = app.read_document() }
+    let input = app.chats.input
+    let id = app.chats.active.to_u64()
+    if input != 0 { app.chats.threads[id].draft = read_field(input) }
+}
+
+fn Desktop.switch_chat(mut app: Desktop, provider: i32) needs { Win, std.sys.Fs } {
+    if provider < 0 || provider > 4 || provider == app.chats.active { return }
+    if app.chats.threads[app.chats.active.to_u64()].busy() && app.chats.threads[app.chats.active.to_u64()].run.automatic {
+        app.chats.notice = "Stop this task before switching providers."
+        app.dirty = true
+        return
+    }
+    app.draft()
+    app.chats.launcher = SlashPalette {}
+    app.chats.active = provider
+    app.chats.picker = false
+    app.chats.first = 0
+    app.chats.notice = ""
+    let _ = Win.set_text(app.chats.input, wide(app.chats.threads[provider.to_u64()].draft))
+    app.options.fields.insert("LastProvider", "$provider")
+    app.persist()
+    app.dirty = true
+}
+
+fn Desktop.chat_input(mut app: Desktop, msg: Message) -> bool needs { Win, Shell, std.sys.Fs } {
+    if app.usage_key(msg) { return true }
+    if app.goal_input(msg) || app.hardware_key(msg) || app.connection_key(msg) || app.form_input(msg) || app.command_keys(msg) { return true }
+    if app.chats.sheet.kind == .Writing && msg.window != 0 &&
+        (msg.window == app.chats.work.body || msg.window == app.chats.work.command) {
+        if msg.id == 0x100 && msg.w == 27 { app.close_sheet() }
+        else if msg.id == 0x100 && msg.w == 9 {
+            let _ = Shell.focus(if msg.window == app.chats.work.command { app.chats.work.body } else { app.chats.work.command })
+        } else { let _ = Win.translate(msg); let _ = Win.dispatch(msg) }
+        return true
+    }
+    if app.chats.sheet.kind == .Document && app.document_input(msg) { return true }
+    if app.chats.preview != 0 && msg.window == app.chats.preview {
+        if msg.id == 0x100 && msg.w == 27 { app.close_sheet() }
+        else { let _ = Win.translate(msg); let _ = Win.dispatch(msg) }
+        return true
+    }
+    if app.panel.page == 0 && !app.panel.dragging && app.chats.sheet.kind == .Closed &&
+        !app.chats.launcher.opened && msg.window != 0 && (msg.window == app.chats.input || msg.window == app.panel.window) {
+        // Windows may deliver the wheel to the focused child even over the transcript.
+        // Leave a multiline draft's own wheel and navigation keys with the edit control.
+        if msg.id == 0x20a && msg.window == app.chats.input {
+            let panel = Rect {}
+            let sx = (msg.l & 65535).to_i16().to_i32()
+            let sy = ((msg.l >> 16) & 65535).to_i16().to_i32()
+            if app.hidden || (Win.rect(app.panel.window, mut panel) != 0 && panel.contains(sx, sy)) {
+                let dpi = app.panel.surface.dpi
+                let x = logical(sx - panel.l, dpi)
+                let y = logical(sy - panel.t, dpi)
+                let box = composer_box(app.panel.width, logical(app.panel.surface.height, dpi))
+                if !box.contains(x, y) || Win.text_size(msg.window) == 0 {
+                    app.chat_mouse(msg.id, x, y, ((msg.w >> 16) & 65535).to_i16().to_i32())
+                    return true
+                }
+            }
+        }
+        if msg.id == 0x100 && (msg.w == 33 || msg.w == 34) && !app.chats.picker &&
+            (msg.window == app.panel.window || Win.text_size(msg.window) == 0) {
+            app.chats.threads[app.chats.active.to_u64()].scroll.page(msg.w == 34)
+            app.dirty = true
+            return true
+        }
+    }
+    if app.chats.input == 0 || msg.window != app.chats.input { return false }
+    if msg.id == 0x100 && msg.w == 85 && Shell.key_state(17) < 0 && app.chats.sheet.kind == .Closed {
+        app.chats.command = "/usage"
+        return true
+    }
+    if msg.id == 0x100 && msg.w == 67 && Shell.key_state(17) < 0 && Shell.key_state(16) < 0 {
+        app.chats.command = "/copy"
+        return true
+    }
+    if msg.id == 0x100 && msg.w == 13 && (app.hidden || Shell.key_state(16) >= 0) {
+        if app.chats.threads[app.chats.active.to_u64()].busy() { app.chats.stop = true }
+        else { app.chats.send = true }
+    } else if msg.id == 0x100 && msg.w == 27 {
+        if app.chats.threads[app.chats.active.to_u64()].busy() { app.chats.stop = true }
+        else if app.chats.picker { app.chats.picker = false; app.dirty = true }
+        else { app.hide_panel() }
+    }
+    else {
+        let _ = Win.translate(msg)
+        let _ = Win.dispatch(msg)
+        if query_changed(msg) { app.update_query(msg.window) }
+    }
+    true
+}
+
+fn Desktop.send_chat(mut app: Desktop, jobs: std.sync.Channel<Job>, cancel: std.sync.Atomic<u64>)
+    needs { Win, Vault, Meters, std.sys.Fs, std.sys.Env } {
+    let id = app.chats.active.to_u64()
+    if app.chats.stop {
+        app.chats.stop = false
+        app.chats.send = false
+        app.stop_run(id, cancel)
+        return
+    }
+    if !app.chats.send { return }
+    app.chats.send = false
+    if app.chats.input == 0 || app.chats.threads[id].busy() { return }
+    if app.chats.busy() {
+        app.chats.notice = "A request is running in another chat."
+        app.dirty = true
+        return
+    }
+    if !app.chats.threads[id].proposal.name.is_empty() { app.review_tool(); return }
+    app.draft()
+    app.dirty = true
+    let text = std.text.trim(app.chats.threads[id].draft)
+    if text.starts_with("/") && !text.starts_with("//") {
+        let raw = std.text.trim_start(app.chats.threads[id].draft)
+        app.command(raw, true)
+        return
+    }
+    if app.chats.threads[id].attachment.is_empty() {
+        let action = desktop_command(text)
+        let city = weather_city(text)
+        if !city.is_empty() && !cascade(id.to_i32(), app.chats.threads[id].model) {
+            action = Proposal { name: "weather_now", local: true, args: "{\"city\":${std.json.encode(city)}}" }
+        }
+        if action.name == "pc_audio" {
+            let (_, problem) = audio_args(action.args) ?? (AudioRequest {}, "Invalid Windows audio request.")
+            if !problem.is_empty() { app.chats.notice = move problem; return }
+        } else if action.name.starts_with("spotify_") {
+            let plan = spotify_plan(action.name, action.args) ?? SpotifyPlan { issue: SPOTIFY_INVALID }
+            if !plan.issue.is_empty() { app.chats.notice = plan.issue.clone(); return }
+        }
+        if !action.name.is_empty() {
+            app.chats.threads[id].begin_turn(.Direct, app.options.yolo)
+            app.chats.threads[id].proposal = move action
+            app.chats.threads[id].messages.push(ChatMessage { role: "user", content: move text, include: false, local: true })
+            app.chats.threads[id].draft = ""
+            let _ = Win.set_text(app.chats.input, wide(""))
+            app.new_proposal()
+            return
+        }
+    }
+    let (content, issue) = app.chats.threads[id].prompt(text)
+    if !issue.is_empty() { app.chats.notice = move issue; return }
+    if content.is_empty() { return }
+    if app.chats.threads[id].model.is_empty() { app.chats.notice = "Choose a chat model first."; return }
+    app.chats.threads[id].begin_turn(.Model, app.options.yolo)
+    let unquoted = app.chats.threads[id].attachment.is_empty()
+    let read = Proposal {}
+    if unquoted {
+        read = standalone_read(text, app.chats.threads[id].tools)
+        if read.name.is_empty() {
+            let clock = LocalTime {}
+            Win.clock(mut clock)
+            read = agenda_read(text, app.chats.threads[id].tools, local_stamp(clock) / DAY_US)
+        }
+        if read.name.is_empty() && app.chats.threads[id].run.recognize(text) {
+            let name = app.chats.threads[id].run.focus.clone()
+            read = proposal("{\"name\":\"$name\",\"arguments\":{}}", app.chats.threads[id].tools) ?? Proposal {}
+        }
+    }
+    app.chats.threads[id].messages.push(ChatMessage { role: "user", content: move content, at: sent_at() })
+    if !read.name.is_empty() {
+        app.chats.threads[id].requester = "Maple"
+        app.chats.threads[id].run.native.standalone = true
+        app.chats.threads[id].run.single = true
+        app.chats.threads[id].proposal = move read
+        app.chats.threads[id].draft = ""
+        let _ = Win.set_text(app.chats.input, wide(""))
+        app.new_proposal()
+        return
+    }
+    if !app.ask_model(jobs, false) {
+        let n = app.chats.threads[id].messages.len()
+        app.chats.threads[id].messages.truncate(n - 1)
+        return
+    }
+    app.chats.threads[id].retry_text = app.chats.threads[id].draft.clone()
+    app.chats.threads[id].retry_attachment = app.chats.threads[id].attachment.clone()
+    app.chats.threads[id].retry_label = app.chats.threads[id].label.clone()
+    app.chats.threads[id].detach()
+    app.chats.threads[id].draft = ""
+    let _ = Win.set_text(app.chats.input, wide(""))
+}
+
+// Follow-ups use the same provider, requested model and catalog as the first
+// request. They do not read, clear or resubmit the current composer.
+fn Desktop.ask_model(mut app: Desktop, jobs: std.sync.Channel<Job>, follow: bool) -> bool
+    needs { Win, Vault, Meters, std.sys.Fs, std.sys.Env } {
+    let id = app.chats.active.to_u64()
+    let model = app.chats.threads[id].run.model.clone()
+    let ticket = std.sync.next_unique_id()
+    let tools = app.chats.threads[id].choices(follow)
+    let native = NativeRoute {}
+    if !app.isolated && cascade(id.to_i32(), model) && !app.chats.threads[id].run.writing {
+        native = app.chats.threads[id].native_request(tools, follow) ?? NativeRoute {}
+        if native.step == .Off {
+            app.chats.threads[id].run = ToolRun {}
+            app.chats.notice = "No matching request and result. Check Tool details."
+            return false
+        }
+    }
+    let guide = if native.step == .Off { tool_prompt(tools, app.chats.threads[id].run.automatic) } else { "" }
+    if !follow && app.chats.threads[id].run.needs_call {
+        guide.push("\nRequest the action with a tool block. If details are missing, ask a brief question. State any limitation directly. Never claim progress or completion without a result.")
+    }
+    let messages = if native.step != .Off { std.text.join(native.base, ",") }
+        else if app.chats.threads[id].run.writing {
+        let n = app.chats.threads[id].messages.len()
+        writing_messages(app.chats.threads[id].messages[n - 1].content)
+    } else { app.chats.threads[id].request(guide) }
+    let http = if app.isolated || id == 1 || id == 2 { Request { root: "", path: "" } }
+        else { connection(id.to_i32(), app.state) }
+    let (prompt_chars, context_count) = if native.step == .Off { prompt_stats(messages) } else { (0u64, 0u64) }
+    let offered_count = tools.len()
+    let started = std.perf.now_ns()
+    let catalog_tools = if native.step != .Off { tools.clone() } else { [] }
+    let job = Job { ticket, provider: id.to_i32(), model: model.clone(), messages: move messages,
+        native: move native, catalog_tools: move catalog_tools,
+        program_files: std.os.env("ProgramFiles") ?? "", http: move http, isolated: app.isolated }
+    if jobs.try_send(move job) is .Err {
+        app.chats.threads[id].run = ToolRun {}
+        app.chats.notice = if follow { "Action finished. Could not queue its result." } else { "The request queue is busy." }
+        return false
+    }
+    app.chats.notice = ""
+    app.chats.threads[id].offered = move tools
+    app.chats.threads[id].pending = ticket
+    app.chats.threads[id].run.step = .Idle
+    // A continuation keeps the reader's position. Only begin_turn requests the newest message.
+    app.chats.threads[id].messages.push(ChatMessage { role: "assistant", content: "", requested: model.clone(), model: move model, include: false,
+        at: sent_at(), started, prompt_chars, context_count, offered_count })
+    true
+}
+
+fn Chat.receive(mut thread: Chat, d: Delivery) {
+    if d.ticket == 0 || thread.pending != d.ticket || thread.messages.is_empty() { return }
+    let index = thread.messages.len() - 1
+    thread.messages[index].content.push(d.delta)
+    if !d.final { return }
+    thread.pending = 0
+    let follow = !thread.run.actions.is_empty()
+    let issue = if thread.stopping { "Request stopped." } else { d.issue.clone() }
+    thread.stopping = false
+    if issue.is_empty() {
+        let (visible, action) = if d.native.step != .Off {
+            thread.run.native = d.native.clone()
+            let call = d.native.call
+            let parsed = if call.seen { proposal("{\"name\":${std.json.encode(call.name)},\"arguments\":${call.args}}", thread.offered) ?? Proposal {} }
+                else { Proposal {} }
+            if call.seen && parsed.name.is_empty() { issue = CALL_ERROR }
+            (thread.messages[index].content.clone(), move parsed)
+        } else { split_tool(thread.messages[index].content, thread.offered) }
+        if !action.name.is_empty() {
+            thread.messages[index].content = if thread.run.automatic { "Requested ${action.name}." } else { "Review the proposed action." }
+            thread.requester = "Model"
+            thread.proposal = move action
+            thread.route_proposal()
+        } else {
+            if follow && d.native.step == .Off && !thread.run.native.inbox.scope.is_empty() {
+                thread.messages[index].content = thread.run.native.inbox.review(visible)
+            } else if has_tool_markup(visible) {
+                issue = if follow { "Unavailable follow-up action. The previous action was not repeated." }
+                    else { "Invalid or unavailable tool request. No action ran." }
+            } else if !thread.run.writing && thread.run.missing_call(visible, follow) {
+                issue = if follow { "The action finished, but the model did not summarize the result." }
+                    else { "No tool was requested. No Maple action ran." }
+            }
+            if !issue.is_empty() { thread.messages[index].content = "" }
+            thread.run = ToolRun {}
+        }
+    } else {
+        if has_tool_markup(thread.messages[index].content) || thread.run.needs_call && !follow {
+            thread.messages[index].content = ""
+        }
+        thread.run = ToolRun {}
+    }
+    thread.offered.clear()
+    if !issue.is_empty() && (issue.contains("tool") || issue.contains("action") || issue == CALL_ERROR) {
+        thread.tool_event = if follow { "model follow-up failed" } else { "model proposal rejected" }
+    }
+    thread.messages[index].error = issue.clone()
+    thread.messages[index].include = issue.is_empty() && !d.native.call.seen
+    if !d.model.is_empty() { thread.messages[index].model = d.model.clone() }
+    thread.messages[index].timing = d.timing.clone()
+    if !d.attempts.is_empty() {
+        let final_leg = d.attempts[d.attempts.len() - 1]
+        thread.messages[index].attempts = d.attempts.clone()
+        thread.messages[index].prompt_chars = final_leg.prompt_chars
+        thread.messages[index].context_count = final_leg.context_count
+        thread.messages[index].offered_count = final_leg.offered_count
+    }
+    let start = thread.messages[index].started
+    let end = if d.ended_ns != 0 { d.ended_ns } else { std.perf.now_ns() }
+    if start != 0 { thread.messages[index].elapsed_ms = end.saturating_sub(start) / 1000000 }
+    if !issue.is_empty() && index > 0 && !follow {
+        thread.messages[index - 1].include = false
+        if thread.messages[index].content.is_empty() && thread.draft.is_empty() && thread.attachment.is_empty() {
+            thread.draft = thread.retry_text.clone()
+            thread.attachment = thread.retry_attachment.clone()
+            thread.label = thread.retry_label.clone()
+        }
+    }
+    thread.retry_text = ""
+    thread.retry_attachment = ""
+    thread.retry_label = ""
+}
+
+fn Desktop.drop_thumb(mut app: Desktop) needs { Shell } {
+    if app.chats.thumb_grab < 0 { return }
+    app.chats.thumb_grab = -1
+    if !app.hidden { let _ = Shell.release() }
+    app.dirty = true
+}
+
+// Consume the whole gesture, including button-up over a tool, title or resize edge.
+fn Desktop.transcript_mouse(mut app: Desktop, msg: u32, x: i32, y: i32) -> bool needs { Shell } {
+    let id = app.chats.active.to_u64()
+    let thumb = app.chats.threads[id].scroll.thumb(app.panel.width)
+    if app.chats.thumb_grab >= 0 {
+        if msg == 0x200 || msg == 0x202 {
+            app.chats.threads[id].scroll.drag(y - app.chats.thumb_grab, thumb.height())
+            app.dirty = true
+        }
+        if msg == 0x202 { app.drop_thumb() }
+        return true
+    }
+    if (msg != 0x201 && msg != 0x203) || app.chats.sheet.kind != .Closed || app.chats.picker ||
+        app.chats.launcher.opened || thumb.height() == 0 || x < thumb.l || x >= thumb.r ||
+        y < CHAT_TOP || y >= CHAT_TOP + app.chats.threads[id].scroll.viewport { return false }
+    if thumb.contains(x, y) {
+        app.chats.thumb_grab = y - thumb.t
+        if !app.hidden { let _ = Shell.capture(app.panel.window) }
+    } else { app.chats.threads[id].scroll.page(y > thumb.t) }
+    app.dirty = true
+    true
+}
+
+fn Desktop.chat_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, wheel: i32) needs { Win, std.sys.Fs } {
+    let width = app.panel.width
+    let height = logical(app.panel.surface.height, app.panel.surface.dpi)
+    let id = app.chats.active.to_u64()
+    let bar = chat_controls(width, height)
+    if msg == 0x200 && app.chats.sheet.kind == .Closed {
+        let hot = bar.hit(x, y)
+        if hot != app.chats.hot { app.chats.hot = hot; app.dirty = true }
+    }
+    if msg == 0x202 && bar.settings.contains(x, y) {
+        if !app.chats.busy() && app.chats.sheet.kind == .Closed { app.mode_page() }
+        return
+    }
+    if msg == 0x202 && bar.mode.contains(x, y) {
+        if app.options.yolo {
+            if app.chats.sheet.kind == .Mode { app.close_sheet() }
+            app.chats.disable_auto = true
+        }
+        else if !app.chats.busy() && app.chats.sheet.kind == .Closed { app.mode_page() }
+        return
+    }
+    if app.chats.sheet.kind == .Mode && msg == 0x202 && x >= 19 && x < width - 19 && y >= 128 && y < 161 {
+        if x >= width - 131 {
+            app.close_sheet()
+            if app.chats.threads[id].proposal.name.is_empty() { app.hardware_tab(0, true) } else { app.review_tool() }
+        } else { app.connection_page() }
+        return
+    }
+    if app.chats.sheet.kind == .Connections || app.chats.sheet.kind == .Connect {
+        app.connection_mouse(msg, x, y, height)
+        return
+    }
+    if app.chats.sheet.kind == .Mode && msg == 0x202 && x >= 19 && x < width - 19 && y >= 169 && y < 204 {
+        app.diagnostic_page()
+        return
+    }
+    if app.chats.sheet.kind == .Usage { app.usage_mouse(msg, x, y, wheel, width, height); return }
+    if app.chats.sheet.kind == .Info && app.chats.sheet.usage.opened && msg == 0x202 &&
+        y >= 65 && y < 99 && x >= width - 85 && x < width - 20 { app.inspection_back(); return }
+    if app.chats.sheet.inspection.index >= 0 {
+        if msg == 0x202 { app.inspect_mouse(x, y, width, height) }
+        return
+    }
+    if app.chats.sheet.kind == .Diagnostics { app.diagnostic_mouse(msg, x, y, width, height); return }
+    if app.chats.sheet.kind == .Goal { app.goal_mouse(msg, x, y, width, height); return }
+    if app.chats.sheet.kind == .Hardware { app.hardware_mouse(msg, x, y, wheel, height); return }
+    if app.command_mouse(msg, x, y, wheel, height) { return }
+    if app.chats.sheet.kind == .ToolForm { app.form_mouse(msg, x, y, width, height); return }
+    if app.chats.sheet.kind == .History { app.browse_history(msg, x, y, wheel, width, height); return }
+    if app.chats.sheet.kind == .Writing {
+        if msg != 0x202 { return }
+        if y >= 63 && y < 98 && x >= width - 85 && x < width - 20 { app.close_sheet() }
+        else if y >= height - 58 && y < height - 19 {
+            if x >= width - 190 && x < width - 19 { app.chats.writing.send = true }
+            else if x >= 19 && x < width - 200 { app.close_sheet(); app.edit_document("editor", "") }
+        }
+        return
+    }
+    if app.chats.sheet.kind == .Document {
+        if msg == 0x202 { app.document_mouse(x, y, width, height) }
+        return
+    }
+    if app.chats.sheet.kind != .Closed {
+        if msg != 0x202 { return }
+        if y >= 65 && y < 99 && x >= width - 85 && x < width - 20 { app.close_sheet() }
+        else if y >= height - 58 && y < height - 19 && app.chats.sheet.kind != .Info {
+            if x >= width - 190 && x < width - 19 { app.sheet_action(true) }
+            else if x >= 19 && x < width - 200 { app.sheet_action(false) }
+        }
+        return
+    }
+    if msg == 0x20a && app.chats.picker {
+        let count = app.chats.threads[id].catalog.ids.len().to_i32()
+        let visible = std.num.max(1i32, (height - 338) / 35)
+        app.chats.first = std.num.clamp(app.chats.first - wheel / 40, 0, std.num.max(0i32, count - visible))
+        app.dirty = true
+        return
+    }
+    if msg == 0x20a {
+        if app.chats.threads[id].scroll.wheel(wheel) { app.dirty = true }
+        return
+    }
+    if msg != 0x202 { return }
+    if !app.chats.picker && !app.chats.launcher.opened && y >= CHAT_TOP && y < height - 174 {
+        for hit in app.chats.reply_details {
+            if hit.rect.contains(x, y) {
+                let index = hit.message
+                app.chats.inspect_row(index, app.chats.threads[id].messages[index].attempts.len().saturating_sub(1), 0)
+                app.dirty = true
+                return
+            }
+        }
+        for hit in app.chats.tool_details {
+            if hit.rect.contains(x, y) {
+                let index = hit.message
+                app.chats.open_tool_details(index)
+                app.dirty = true
+                return
+            }
+        }
+        for i in 0..app.chats.edits.len() {
+            if app.chats.edits[i].rect.contains(x, y) {
+                let index = app.chats.edits[i].message
+                app.apply_writing(index)
+                return
+            }
+        }
+    }
+    if !app.chats.picker && !app.chats.launcher.opened && app.chats.threads[id].messages.is_empty() {
+        let rows = quick_rows(width, height, app.options.art)
+        for i in 0..rows.len() {
+            if rows[i].contains(x, y) { app.chats.quick = i.to_i32(); return }
+        }
+    }
+    for i in 0..5 {
+        if bar.provider(i.to_i32()).contains(x, y) { app.switch_chat(i.to_i32()); return }
+    }
+    for i in 0..4 {
+        if bar.shortcut(i.to_i32()).contains(x, y) {
+            app.chats.command = ["/tools", "/file", "/paste", "/help"][i].clone()
+            return
+        }
+    }
+    if bar.create.contains(x, y) {
+        app.chats.command = "/new"
+    } else if bar.history.contains(x, y) {
+        app.chats.command = "/history"
+    } else if bar.context.contains(x, y) {
+        let thread = app.chats.threads[id]
+        if !thread.goal.is_empty() && (x < bar.context.l + 33 ||
+            thread.attachment.is_empty() && app.chats.notice.is_empty() && thread.catalog.issue.is_empty()) {
+            app.chats.command = "/goal"
+            return
+        }
+        if !app.chats.threads[id].attachment.is_empty() {
+            app.chats.command = if x >= bar.context.r - 34 { "/detach" } else { "/attach" }
+        } else if x < bar.context.l + 133 && app.chats.notice.is_empty() &&
+            app.chats.threads[id].catalog.issue.is_empty() && app.chats.threads[id].goal.is_empty() {
+            app.open_commands("/")
+        } else if x >= bar.context.r - 158 && !thread.messages.is_empty() && app.chats.notice.is_empty() &&
+            thread.catalog.issue.is_empty() && thread.goal.is_empty() { app.chats.command = "/usage" }
+        else { app.chats.command = "/status" }
+    } else if bar.model.contains(x, y) || bar.refresh.contains(x, y) {
+        if bar.refresh.contains(x, y) { app.chats.reload = true }
+        else { app.chats.picker = !app.chats.picker }
+        app.chats.first = 0
+        app.dirty = true
+    } else if app.chats.picker && y >= 130 && y < height - 173 {
+        let index = app.chats.first + (y - 165) / 35
+        if y < 165 { app.chats.picker = false; app.dirty = true }
+        else if app.chats.threads[id].loading == 0 && index >= 0 &&
+            index.to_u64() < app.chats.threads[id].catalog.ids.len() && (y - 165) / 35 < (height - 338) / 35 {
+            let value = app.chats.threads[id].catalog.ids[index.to_u64()].clone()
+            app.choose_model(value)
+        }
+    } else if bar.send.contains(x, y) {
+        if app.chats.threads[id].busy() { app.chats.stop = true } else { app.chats.send = true }
+        app.dirty = true
+    }
+}
+
+fn Desktop.show_input(mut app: Desktop) needs { Win, Gdi } {
+    if app.panel.page != 0 {
+        app.chats.work.hide()
+        for h in app.chats.form.boxes { let _ = Win.show(h, 0) }
+        if app.chats.input != 0 { let _ = Win.show(app.chats.input, 0) }
+        if app.chats.preview != 0 { let _ = Win.show(app.chats.preview, 0) }
+        return
+    }
+    let dpi = app.panel.surface.dpi
+    let height = logical(app.panel.surface.height, dpi)
+    let bounds = composer_box(app.panel.width, height)
+    if app.chats.input == 0 {
+        app.chats.font = Gdi.font(-px(14, dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+        app.chats.input = edit_field(app.panel.window, app.chats.font, dpi, bounds, 32000, true)
+    }
+    if app.chats.sheet.kind == .Connections || app.chats.sheet.kind == .Connect {
+        let _ = Win.show(app.chats.input, 0)
+        if app.chats.sheet.kind == .Connect { app.show_key(dpi) }
+        return
+    }
+    if app.chats.sheet.kind == .Commands || app.chats.sheet.kind == .ToolForm {
+        let _ = Win.show(app.chats.input, 0)
+        if app.chats.sheet.kind == .Commands { app.show_commands(height, dpi) } else { app.show_arguments(height, dpi) }
+        if app.chats.sheet.kind != .Closed { return }
+    }
+    if app.chats.sheet.kind == .Goal {
+        let _ = Win.show(app.chats.input, 0)
+        app.show_goal(height, dpi)
+        if app.chats.sheet.kind == .Goal { return }
+    }
+    if app.chats.sheet.kind == .Diagnostics || app.chats.sheet.kind == .Hardware || app.chats.sheet.kind == .History || app.chats.sheet.kind == .Usage { let _ = Win.show(app.chats.input, 0); return }
+    if app.chats.sheet.kind == .Writing {
+        let _ = Win.show(app.chats.input, 0)
+        app.show_writing(height, dpi)
+        if app.chats.sheet.kind == .Writing { return }
+    }
+    if app.chats.sheet.kind == .Document {
+        let _ = Win.show(app.chats.input, 0)
+        app.show_document(height, dpi)
+        if app.chats.sheet.kind == .Document { return }
+    }
+    if app.chats.sheet.kind != .Closed { app.show_sheet(height, dpi); return }
+    let busy: u64 = if app.chats.threads[app.chats.active.to_u64()].busy() { 1 } else { 0 }
+    let _ = Win.send(app.chats.input, 0x00cf, busy, 0)
+    field_colors(app.chats.input, palette(app.options.theme()))
+    let _ = Win.position(app.chats.input, 0, px(bounds.l, dpi), px(bounds.t, dpi), px(bounds.width(), dpi),
+        px(bounds.height(), dpi), 0x0054)
+}
+
+fn composer_box(width: i32, height: i32) -> Rect {
+    Rect { l: 27, t: height - 130, r: width - 27, b: height - 64 }
+}
+
+fn paint_chat(c: Canvas, art: Atlas, o: Options, mut chats: Chats) needs { Gdi } {
+    let dpi = c.dpi
+    let width = logical(c.width, dpi)
+    let height = logical(c.height, dpi)
+    let p = palette(o.theme())
+    let bar = chat_controls(width, height)
+    bar.mode_buttons(c, p, o, chats)
+    chats.edits.clear()
+    chats.tool_details.clear()
+    chats.reply_details.clear()
+    if chats.sheet.kind == .Usage { draw_usage(c, p, mut chats); return }
+    if chats.sheet.kind == .Hardware { draw_hardware(c, p, mut chats.hardware, chats.sheet.attached); return }
+    if chats.sheet.kind == .Connections { draw_connections(c, p, chats); return }
+    if chats.sheet.kind == .Connect { draw_key(c, p, chats); return }
+    if chats.sheet.kind == .Commands { draw_commands(c, p, chats.launcher, true); return }
+    if chats.sheet.kind == .ToolForm { draw_arguments(c, p, chats.form, o.yolo); return }
+    if chats.sheet.kind == .Diagnostics { draw_diagnostics(c, p, chats); return }
+    if chats.sheet.kind == .Goal { draw_goal(c, p, chats); return }
+    if chats.sheet.kind == .History { draw_history(c, p, chats); return }
+    if chats.sheet.kind == .Writing { draw_writing(c, p, chats); return }
+    if chats.sheet.kind == .Document { draw_document(c, p, chats); return }
+    if chats.sheet.kind != .Closed { draw_sheet(c, p, chats.sheet); return }
+    let start = height - 174
+    paint_transcript(c, art, o, p, mut chats, start)
+    c.fill(scaled(16, 56, width - 16, 131, dpi), p.panel)
+    c.fill(scaled(16, start + 2, width - 16, height, dpi), p.panel)
+    bar.providers(c, p, chats)
+    if chats.picker { paint_picker(c, chats, p) }
+    else if chats.launcher.opened { draw_commands(c, p, chats.launcher, false) }
+    bar.composer(c, p, chats)
+}
+
+test "empty failed replies restore the original draft and attachment without resending" {
+    let chat = Chat { pending: 9, retry_text: "keep this", retry_attachment: "local preview", retry_label: "File" }
+    chat.messages.push(ChatMessage { role: "user", content: "keep this with local preview" })
+    chat.messages.push(ChatMessage { role: "assistant", content: "" })
+    chat.receive(Delivery { ticket: 9, provider: 0, issue: "Canceled", final: true })
+    assert chat.pending == 0 && chat.draft == "keep this" && chat.attachment == "local preview"
+    assert chat.request("") == "[]" && chat.label == "File" && chat.retry_attachment.is_empty()
+}
+
+test "completed responses stay attached to their originating request" {
+    let chat = Chat { pending: 3 }
+    chat.messages.push(ChatMessage { role: "user", content: "test" })
+    chat.messages.push(ChatMessage { role: "assistant", content: "" })
+    chat.receive(Delivery { ticket: 2, provider: 1, delta: "stale" })
+    chat.receive(Delivery { ticket: 3, provider: 1, delta: "answer" })
+    chat.receive(Delivery { ticket: 3, provider: 1, issue: "Interrupted", final: true })
+    assert chat.pending == 0 && chat.messages[1].content == "answer"
+    assert !chat.messages[0].include && !chat.messages[1].include
+}

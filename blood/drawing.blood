@@ -1,0 +1,146 @@
+namespace maple
+
+@repr(C)
+struct BitmapHeader {
+    size: u32 = 40, width: i32, height: i32, planes: u16 = 1, depth: u16 = 32,
+    compression: u32 = 0, data_size: u32 = 0, xppm: i32 = 0, yppm: i32 = 0,
+    colors: u32 = 0, important: u32 = 0
+}
+
+@repr(C)
+struct Handle { value: u64 = 0 }
+
+extern service Gdi {
+    fn location(module: u64, @ptr mut path: [u16], size: u32) -> u32 = "GetModuleFileNameW";
+    fn dc(window: u64) -> u64 = "GetDC";
+    fn release(window: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn memory_dc(dc: u64) -> u64 = "CreateCompatibleDC";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn save_state(dc: u64) -> i32 = "SaveDC";
+    fn restore_state(dc: u64, state: i32) -> i32 = "RestoreDC";
+    fn clip(dc: u64, left: i32, top: i32, right: i32, bottom: i32) -> i32 = "IntersectClipRect";
+    fn bitmap(dc: u64, width: i32, height: i32) -> u64 = "CreateCompatibleBitmap";
+    fn select(dc: u64, obj: u64) -> u64 = "SelectObject";
+    fn delete(obj: u64) -> i32 = "DeleteObject";
+    fn brush(rgb: u32) -> u64 = "CreateSolidBrush";
+    fn round_rect(dc: u64, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32 = "RoundRect";
+    fn fill(dc: u64, rect: Rect, brush: u64) -> i32 = "FillRect";
+    fn font(height: i32, width: i32, angle: i32, orientation: i32, weight: i32,
+        italic: u32, underline: u32, strike: u32, charset: u32, precision: u32,
+        clip: u32, quality: u32, family: u32, @ptr face: [u16]) -> u64 = "CreateFontW";
+    fn load_font(@ptr path: [u16], flags: u32, unused: u64) -> i32 = "AddFontResourceExW";
+    fn unload_font(@ptr path: [u16], flags: u32, unused: u64) -> i32 = "RemoveFontResourceExW";
+    fn mode(dc: u64, mode: i32) -> i32 = "SetBkMode";
+    fn color(dc: u64, color: u32) -> u32 = "SetTextColor";
+    fn background(dc: u64, color: u32) -> u32 = "SetBkColor";
+    fn brush_color(dc: u64, color: u32) -> u32 = "SetDCBrushColor";
+    fn stock(id: i32) -> u64 = "GetStockObject";
+    fn pixel(dc: u64, x: i32, y: i32) -> u32 = "GetPixel";
+    fn text(dc: u64, @ptr s: [u16], len: i32, mut rect: Rect, flags: u32) -> i32 = "DrawTextW";
+    fn dib(dc: u64, info: BitmapHeader, usage: u32, mut ptr: Handle, file: u64, offset: u32) -> u64 = "CreateDIBSection";
+    fn copy(destination: u64, @ptr src: [u8], length: u64) -> u64 = "memcpy";
+    fn blend(dc: u64, x: i32, y: i32, w: i32, h: i32,
+        src: u64, sx: i32, sy: i32, sw: i32, sh: i32, mode: u32) -> i32 = "GdiAlphaBlend";
+    fn bits(dc: u64, bitmap: u64, start: u32, rows: u32, @ptr mut buf: [u8],
+        mut header: BitmapHeader, format: u32) -> i32 = "GetDIBits";
+    fn pen(style: i32, width: i32, color: u32) -> u64 = "CreatePen";
+    fn point(dc: u64, x: i32, y: i32, prev: u64) -> i32 = "MoveToEx";
+    fn line(dc: u64, x: i32, y: i32) -> i32 = "LineTo";
+}
+
+fn app_dir() -> str needs { Gdi } {
+    let buf = Vec.filled<u16>(32768, 0)
+    let count = Gdi.location(0, mut buf, 32768)
+    if count == 0 || count >= 32768 { return "" }
+    let path = std.sys.utf16_slice_to_utf8(buf[..count.to_u64()]) ?? ""
+    std.path.parent(path.replace("\\", "/")) ?? ""
+}
+
+struct Canvas {
+    dc: u64 = 0, bitmap: u64 = 0, previous: u64 = 0,
+    width: i32 = 0, height: i32 = 0, dpi: u32 = 96
+}
+
+fn Canvas.close(mut c: Canvas) needs { Gdi } {
+    if c.dc != 0 {
+        let _ = Gdi.select(c.dc, c.previous)
+        let _ = Gdi.delete(c.bitmap)
+        let _ = Gdi.delete_dc(c.dc)
+        c.dc = 0
+        c.bitmap = 0
+    }
+}
+
+fn canvas(width: i32, height: i32, dpi: u32) -> Canvas needs { Gdi } {
+    if width <= 0 || height <= 0 || width > 32768 || height > 32768 { return Canvas {} }
+    let screen = Gdi.dc(0)
+    if screen == 0 { return Canvas {} }
+    defer { let _ = Gdi.release(0, screen) }
+    let dc = Gdi.memory_dc(screen)
+    if dc == 0 { return Canvas {} }
+    let bitmap = Gdi.bitmap(screen, width, height)
+    if bitmap == 0 {
+        let _ = Gdi.delete_dc(dc)
+        return Canvas {}
+    }
+    let previous = Gdi.select(dc, bitmap)
+    let _ = Gdi.mode(dc, 1)
+    Canvas { dc, bitmap, previous, width, height, dpi }
+}
+
+fn Canvas.fill(c: Canvas, area: Rect, color: u32) needs { Gdi } {
+    let brush = Gdi.brush(color)
+    let _ = Gdi.fill(c.dc, area, brush)
+    let _ = Gdi.delete(brush)
+}
+
+fn Canvas.label(c: Canvas, area: Rect, value: str, color: u32, size: i32, align: u32,
+                mono: bool = false, bold: bool = true) needs { Gdi } {
+    let face = if mono { "Maple Mono" } else { "Segoe UI" }
+    let weight: i32 = if bold { 700 } else { 400 }
+    let font = Gdi.font(-px(size, c.dpi), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face))
+    let old = Gdi.select(c.dc, font)
+    let _ = Gdi.color(c.dc, color)
+    let r = area
+    let _ = Gdi.text(c.dc, wide(value), -1, mut r, 0x8824 | align)
+    let _ = Gdi.select(c.dc, old)
+    let _ = Gdi.delete(font)
+}
+
+fn Canvas.paragraph(c: Canvas, area: Rect, value: str, color: u32, size: i32) needs { Gdi } {
+    let font = Gdi.font(-px(size, c.dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+    let old = Gdi.select(c.dc, font)
+    let _ = Gdi.color(c.dc, color)
+    let r = area
+    let _ = Gdi.text(c.dc, wide(value), -1, mut r, 0x0810)
+    let _ = Gdi.select(c.dc, old)
+    let _ = Gdi.delete(font)
+}
+
+// GetDIBits requires a deselected bitmap. A negative height preserves top-down rows.
+fn Canvas.save(c: Canvas, path: str) -> bool needs { Gdi, std.sys.Fs } {
+    if c.dc == 0 { return false }
+    let bytes = c.width.to_u64() * c.height.to_u64() * 4
+    if bytes > 128 * 1024 * 1024 { return false }
+    let data = Vec.filled<u8>(bytes, 0)
+    let header = BitmapHeader { width: c.width, height: -c.height }
+    let _ = Gdi.select(c.dc, c.previous)
+    let rows = Gdi.bits(c.dc, c.bitmap, 0, c.height.to_u32(), mut data, mut header, 0)
+    let _ = Gdi.select(c.dc, c.bitmap)
+    if rows != c.height { return false }
+    let b = std.bytes.Bytes.with_capacity(bytes + 54)
+    b.push_str("BM")
+    b.push_u32_le(bytes.to_u32() + 54)
+    b.push_u32_le(0)
+    b.push_u32_le(54)
+    b.push_u32_le(40)
+    b.push_u32_le(c.width.to_u32())
+    b.push_u32_le(std.u32.MAX - c.height.to_u32() + 1)
+    b.push_u16_le(1)
+    b.push_u16_le(32)
+    b.push_u32_le(0)
+    b.push_u32_le(bytes.to_u32())
+    for _ in 0..4 { b.push_u32_le(0) }
+    b.push_bytes(data)
+    (try std.sys.Fs.write_atomic(path, b.view_of())) is .Ok
+}

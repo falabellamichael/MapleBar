@@ -1,0 +1,100 @@
+namespace maple
+
+const DISCORD_MARK: str = "<｜DSML｜"
+const DSML_CLOSE: str = "</｜DSML｜"
+
+fn has_tool_markup(text: str) -> bool { text.contains(TOOL_MARK) || text.contains(DISCORD_MARK) }
+
+// A post is never a raw connector call. Resolve names to a verified server
+// and channel, then ask for explicit approval using those pinned IDs.
+fn discord_post_args(raw: str) -> Proposal fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    let fields: Map<str, str> = []
+    while doc.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !one_of(["action", "content", "guild", "channel", "guild_id", "channel_id"], key) { return Proposal {} }
+        let id = key.ends_with("_id")
+        let name = if id { key[..key.len() - 3].clone() } else { key.clone() }
+        if fields.contains(name) { return Proposal {} }
+        let value = if id && field.value.kind()? == .Number { "${field.value.as_u64()?}" }
+            else { std.text.trim(field.value.as_str()?) }
+        if value.is_empty() || value.contains("\0") || id && !snow(value) { return Proposal {} }
+        fields.insert(move name, move value)
+    }
+    let op = fields.get("action") ?? ""
+    let channel = fields.get("channel") ?? ""
+    let guild = fields.get("guild") ?? ""
+    let content = fields.get("content") ?? ""
+    if !doc.at_end() || !one_of(["send", "send_message", "send_message_named"], op) ||
+        !safe_label(channel) || wide(channel).len() > 101 || !guild.is_empty() && !safe_label(guild) ||
+        content.is_empty() || wide(content).len() > 1901 { return Proposal {} }
+    let args = "{\"action\":\"send\",\"channel\":${std.json.encode(channel)},\"content\":${std.json.encode(content)}"
+    if !guild.is_empty() { args.push(",\"guild\":${std.json.encode(guild)}") }
+    args.push("}")
+    Proposal { name: "discord", local: true, args: move args }
+}
+
+struct DiscordEnvelope { rest: str }
+
+fn DiscordEnvelope.tag(mut block: DiscordEnvelope, closing: bool = false) -> str {
+    let start = if closing { DSML_CLOSE } else { DISCORD_MARK }
+    let raw = std.text.trim_start(block.rest)
+    if raw.len() <= start.len() || !raw.starts_with(start) || !std.text.is_ascii_space(raw.byte(start.len())) { return "" }
+    let .Ok(head) = try std.text.split_once(raw, ">") else { return "" }
+    if head.before.len() > 130 { return "" }
+    let tag = std.text.join(std.text.split_whitespace(head.before[start.len()..]), " ")
+    block.rest = head.after.clone()
+    move tag
+}
+
+fn discord_markup(raw: str, tools: Vec<ToolSpec>) -> (str, Proposal) {
+    let invalid = (raw.clone(), Proposal {})
+    if tool_index(tools, "discord") is .None || raw.contains(TOOL_MARK) { return move invalid }
+    let .Ok(at) = try std.text.find(raw, DISCORD_MARK) else { return move invalid }
+    let prefix = std.text.trim_end(raw[..at])
+    if raw.len() - at > 12000 || prefix.contains("~~~") || prefix.contains("```") { return move invalid }
+    let block = DiscordEnvelope { rest: raw[at..].clone() }
+    if block.rest.starts_with("$DISCORD_MARK calls>\\\n") || block.rest.starts_with("$DISCORD_MARK calls>\\\r\n") {
+        block.rest = block.rest.replace("\\\r\n", "\n").replace("\\\n", "\n").replace("\\$DSML_CLOSE", DSML_CLOSE)
+        for sign in ["*", "_", "~", "-"] { block.rest = block.rest.replace("\\$sign", sign) }
+    }
+    let wrapper = block.tag()
+    if wrapper != "calls" && wrapper != "function_calls" || block.tag() != "invoke name=\"discord\"" { return move invalid }
+    let fields: Vec<str> = []
+    while std.text.trim_start(block.rest).starts_with(DISCORD_MARK) {
+        let head = block.tag()
+        if !head.starts_with("parameter name=\"") || fields.len() >= 4 { return move invalid }
+        let .Ok(key) = try std.text.split_once(head[16..], "\"") else { return move invalid }
+        if !one_of(["", " string=\"true\"", " string=\"false\""], key.after) || !safe_identifier(key.before) { return move invalid }
+        let .Ok(end) = try std.text.find(block.rest, DSML_CLOSE) else { return move invalid }
+        let value = block.rest[..end].clone()
+        if value.contains("｜DSML｜") { return move invalid }
+        fields.push("${std.json.encode(key.before)}:${std.json.encode(value)}")
+        block.rest = block.rest[end..].clone()
+        if block.tag(true) != "parameter" { return move invalid }
+    }
+    if block.tag(true) != "invoke" || block.tag(true) != wrapper || !std.text.trim(block.rest).is_empty() { return move invalid }
+    let post = discord_post_args("{${std.text.join(fields, ",")}}") ?? Proposal {}
+    if !post.post() { return move invalid }
+    (move prefix, move post)
+}
+
+test "only a complete single Discord envelope becomes a pending reviewed post" {
+    let text = "Draft\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"discord\">\n<｜DSML｜ parameter name=\"action\">send_message_named</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"channel\" string=\"true\">general</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"content\">Hello 🍁</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    let tools = pc_tools()
+    for sample in [text.clone(), text.replace(" calls>", " function_calls>"), text.replace(">\n", ">\\\n").replace("Hello", "\\*Hello\\*")] {
+        let (visible, op) = split_tool(sample, tools)
+        assert visible == "Draft" && op.post() && op.destination.is_empty() && op.args.contains("general")
+        assert !ToolRun { automatic: true }.pause_reason(op).is_empty()
+    }
+    for bad in ["$text\n$text", "$text\nother", text.replace("discord", "pc_powershell"), text.replace("content", "channel"),
+        text.replace("send_message_named", "read"), text.replace("Hello", "<｜DSML｜ invoke>"), "~~~$text",
+        text.replace("</｜DSML｜ calls>", "</｜DSML｜ function_calls>"), text.replace("general", " ")] {
+        assert split_tool(bad, tools).1.name.is_empty()
+    }
+    assert split_tool(text, web_tools()).1.name.is_empty()
+    assert tool_visible("Draft\n<｜DS") == "Draft\n" && !tool_visible(text).contains("general")
+    let alias = "{\"name\":\"discord\",\"arguments\":{\"action\":\"send_message\",\"channel_id\":123456789012345678,\"content\":\"Draft\"}}"
+    assert proposal(alias, tools)?.args.contains("\"channel\":\"123456789012345678\"")
+    assert proposal(alias.replace("\"content\"", "\"channel\":\"other\",\"content\""), tools)?.name.is_empty()
+}

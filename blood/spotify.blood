@@ -1,0 +1,180 @@
+namespace maple
+
+const SPOTIFY_SERVER: str = "D:/mcp/opencode-spotify/server.mjs"
+const SPOTIFY_INVALID: str = "Check the Spotify action and its arguments."
+const SPOTIFY_FAILED: str = "The Spotify connector could not confirm this request. Check the player before trying again."
+
+struct SpotifyPlan {
+    method: str = "", op: str = "", device: str = "", level: i32 = -1,
+    fields: Vec<str> = [], search: str = "", kind: str = "track", issue: str = ""
+}
+
+fn SpotifyPlan.params(plan: SpotifyPlan, uri: str = "") -> str {
+    let fields = plan.fields.clone()
+    if !plan.op.is_empty() { fields.push("\"action\":${std.json.encode(plan.op)}") }
+    if !uri.is_empty() { fields.push("\"uri\":${std.json.encode(uri)}") }
+    "{${std.text.join(fields, ",")}}"
+}
+
+fn spotify_uri(value: str, expected: str = "") -> bool {
+    if !spotify_link(value) || value.len() > 2048 { return false }
+    let id = if value.starts_with("spotify:") { value[8..].clone() } else { value[25..].clone() }
+    let sep = if value.starts_with("spotify:") { ":" } else { "/" }
+    let .Ok(pair) = try std.text.split_once(id, sep) else { return false }
+    let kind = pair.before.clone()
+    let types: Vec<str> = ["track", "album", "playlist", "artist", "episode", "show"]
+    if !expected.is_empty() && kind != expected || !types.contains(kind) { return false }
+    let rest = pair.after.clone()
+    if rest.is_empty() || rest.starts_with("?") { return false }
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c == 63 { return true }
+        if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122) { return false }
+    }
+    true
+}
+
+// Reuse the slash form's types and bounds for model-proposed arguments.
+// Only the fields belonging to the specific action can reach the MCP call.
+fn spotify_plan(tool: str, raw: str) -> SpotifyPlan fails { std.json.Bad } {
+    let invalid = SpotifyPlan { issue: SPOTIFY_INVALID }
+    let plan = SpotifyPlan {}
+    match tool {
+        "spotify_now_playing" => plan.method = "now_playing",
+        "spotify_devices" => plan.method = "devices",
+        "spotify_queue_list" => plan.method = "queue_list",
+        "spotify_search" => plan.method = "search",
+        "spotify_playback" => plan.method = "playback",
+        _ => return invalid
+    }
+    let args = std.json.Cursor.new(raw)
+    if !unique_fields(args, 0)? || args.kind()? != .Object { return invalid }
+    let playback = plan.method == "playback"
+    if playback {
+        plan.op = args.field("action")?.as_str()?
+        let known = false
+        for entry in player_actions() { if plan.op == entry.key { known = true; break } }
+        if !known { return invalid }
+    }
+    let named = plan.op == "play" || plan.op == "queue_add"
+    let uri = if named { text_field(args, "uri") } else { "" }
+    let rules = media_rules(tool, plan.op)
+    let list = args
+    while list.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if playback && key == "action" { continue }
+        if named && key == "uri" && !uri.is_empty() { continue }
+        let found = false
+        for rule in rules { if rule.name == key { found = true; break } }
+        if !found { return invalid }
+    }
+    for rule in rules {
+        let key = rule.name
+        let .Some(item) = args.opt_field(key)? else {
+            if rule.required && !(key == "query" && named && (!uri.is_empty() || plan.op == "play")) { return invalid }
+            continue
+        }
+        if item.kind()? != .Str && rule.kind == "string" { return invalid }
+        let value = if item.kind()? == .Str { item.as_str()? } else { std.text.from_utf8_slice(item.raw()?) ?? "" }
+        if std.text.trim(value).is_empty() || value.contains("\0") { return invalid }
+        let encoded = rule.coerce(value)
+        if encoded.is_empty() { return invalid }
+        if key == "query" && named {
+            if !uri.is_empty() { return invalid }
+            if spotify_link(value) { uri = value.clone() } else { plan.search = std.text.trim(value) }
+            continue
+        }
+        if key == "type" && named { plan.kind = value.clone(); continue }
+        if key == "device" { plan.device = std.text.trim(value) }
+        if key == "level" { plan.level = (std.num.parse_i64(encoded) ?? -1).to_i32() }
+        plan.fields.push("\"$key\":$encoded")
+    }
+    if named && !uri.is_empty() {
+        if !spotify_uri(uri) { return invalid }
+        plan.fields.push("\"uri\":${std.json.encode(uri)}")
+    } else if named && plan.search.is_empty() {
+        if plan.op != "play" { return invalid }
+        plan.op = "resume"
+    }
+    move plan
+}
+
+struct PlayerTarget { local: bool, ambiguous: bool }
+
+fn spotify_target(text: str, device: str) -> PlayerTarget fails { std.json.Bad } {
+    let list = std.json.Cursor.new(text).field("devices")?
+    let matches: u64 = 0
+    let local = false
+    while list.next_elem()? is .Some(player) {
+        if !flag(player, "is_active") { continue }
+        matches += 1
+        let id = text_field(player, "device_id")
+        let key = std.text.ascii_lower_str(device)
+        local = text_field(player, "device_type") == "computer" && flag(player, "is_local") &&
+            (key.is_empty() || key == "pc" || key == "desktop" || !id.is_empty() && device == id)
+    }
+    PlayerTarget { local: matches == 1 && local, ambiguous: matches > 1 }
+}
+
+priv fn flag(doc: std.json.Cursor, key: str) -> bool {
+    let .Ok(item) = try doc.field(key) else { return false }
+    item.as_bool() ?? false
+}
+
+fn spotify_verified(plan: SpotifyPlan, data: str) -> (str, str) {
+    if plan.method != "playback" { return (data.clone(), "") }
+    if std.text.trim(data).is_empty() || std.text.trim(data) == "{}" { return ("", SPOTIFY_FAILED) }
+    let checked: Vec<str> = ["play", "pause", "resume", "previous", "next", "volume", "transfer"]
+    if !checked.contains(plan.op) { return (data.clone(), "") }
+    let doc = std.json.Cursor.new(data)
+    if !flag(doc, "verified") && !flag(doc, "verified_after_write") { return ("", SPOTIFY_FAILED) }
+    if plan.op == "volume" {
+        let actual = doc.field("actual_volume") ?? std.json.Cursor.new("null")
+        let level = actual.as_i64() ?? (std.num.parse_i64(actual.as_str() ?? "") ?? -1)
+        if level < 0 || level > 100 { return ("", SPOTIFY_FAILED) }
+        if level != plan.level.to_i64() {
+            return ("", "Requested ${plan.level}%. Spotify reported $level%. No retry was sent.")
+        }
+    }
+    (data.clone(), "")
+}
+
+fn spotify_summary(name: str, raw: str) -> str fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(raw)
+    if name == "spotify_devices" {
+        let lines: Vec<str> = []
+        while doc.next_elem()? is .Some(device) {
+            let line = "${text_field(device, "name")} · ${text_field(device, "device_type")}"
+            if flag(device, "is_active") { line.push(" · active") }
+            if device.opt_u64("volume")? is .Some(level) { line.push(" · Connect $level%") }
+            lines.push(move line)
+        }
+        if lines.is_empty() { return "No Spotify Connect players found." }
+        return std.text.join(lines, "\n")
+    }
+    if name == "spotify_now_playing" {
+        let item = doc.field("currently_playing")?
+        if item.kind()? != .Object { return "No current Spotify item." }
+        let status = if flag(item, "is_playing") { "Playing" } else { "Paused" }
+        let label = text_field(item, "description")
+        return "$status · ${if label.is_empty() { text_field(item, "uri") } else { label.clone() }}"
+    }
+    if name == "spotify_playback" {
+        if flag(doc, "verified_after_write") {
+            let level = doc.field("actual_volume")?.as_u64()?
+            if text_field(doc, "mixer") == "Windows" {
+                let muted = if flag(doc, "muted") { "Mixer is muted. " } else { "" }
+                return "Spotify · Windows mixer $level%. ${muted}Spotify’s own slider is separate."
+            }
+            return "Spotify volume verified at $level%."
+        }
+        if flag(doc, "verified") {
+            if flag(doc, "active_device_confirmed") { return "Spotify confirmed the active player." }
+            let state = if doc.field("is_playing")?.as_bool()? { "Playing" } else { "Paused" }
+            let desc = text_field(doc, "description")
+            let label = if desc.is_empty() { text_field(doc, "uri") } else { desc.clone() }
+            return "$state · $label\nSpotify on ${text_field(doc, "device")}"
+        }
+    }
+    raw.clone()
+}

@@ -1,0 +1,116 @@
+namespace maple
+
+fn Editor.set_duration(mut edit: Editor, minutes: i64) needs { Win } {
+    let start = wall_time(read_field(edit.fields[3]), read_field(edit.fields[5]))
+    let end = start + minutes * 60000000
+    edit.changed = true
+    if start <= 0 || civil(end / DAY_US).year > 9998 {
+        edit.error = "Choose a valid start date and time first."
+        return
+    }
+    let _ = Win.set_text(edit.fields[4], wide(std.time.format_date(civil(end / DAY_US))))
+    let _ = Win.set_text(edit.fields[6], wide(event_time(end, true)))
+    edit.error = ""
+}
+
+fn Editor.show_dates(mut edit: Editor, index: u64) needs { Win, Shell } {
+    let t = LocalTime {}
+    Win.clock(mut t)
+    edit.picker = Planner { picking: true }
+    edit.picker.data.init(.Events, t)
+    let stamp = wall_time(read_field(edit.fields[index]), "00:00")
+    edit.picker.choose_day(if stamp > 0 { stamp / DAY_US } else { edit.picker.data.today })
+    edit.picker.focus = (edit.picker.data.selected - edit.picker.data.month + edit.picker.data.month % 7).to_i32()
+    edit.date_field = index
+    for field in edit.fields { let _ = Win.show(field, 0) }
+    let _ = Shell.focus(edit.window)
+    edit.changed = true
+}
+
+fn Editor.hide_dates(mut edit: Editor, day: i64) needs { Win, Shell } {
+    let index = edit.date_field
+    if day > 0 {
+        if civil(day).year < 1602 || civil(day).year > 9998 { return }
+        let value = std.time.format_date(civil(day))
+        if index == 3 {
+            if read_field(edit.fields[3]) == read_field(edit.fields[4]) { let _ = Win.set_text(edit.fields[4], wide(value)) }
+            edit.prior_date = value.clone()
+        }
+        let _ = Win.set_text(edit.fields[index], wide(value))
+        edit.error = ""
+    }
+    edit.date_field = 0
+    edit.picker = Planner {}
+    for i in 0..edit.fields.len() {
+        if i < 5 || !edit.all_day { let _ = Win.show(edit.fields[i], 4) }
+    }
+    let _ = Shell.focus(edit.fields[index])
+    edit.changed = true
+}
+
+fn Editor.paint_dates(mut edit: Editor, p: Palette) needs { Gdi } {
+    let c = edit.surface
+    let d = c.dpi
+    let start = edit.date_field == 3
+    c.chat_icon(Rect { l: 17, r: 46, t: 10, b: 47 }, 0xe787, p.accent, 19)
+    c.label(scaled(53, 10, 362, 47, d), if start { "Choose start date" } else { "Choose end date" }, p.text, 18, 0)
+    c.fill(scaled(19, 54, 370, 55, d), p.stroke)
+    edit.picker.buttons.clear()
+    let _ = paint_month(mut edit.picker, c, p, 388, 68, 52)
+    c.label(scaled(18, 496, 370, 538, d), "Enter selects a day   ·   Esc cancels", p.soft, 12, 1)
+}
+
+fn Editor.pick_date(mut edit: Editor, action: Nav) needs { Win, Shell } {
+    if action == .Back { edit.hide_dates(0); return }
+    if action is .Day(i) {
+        let first = edit.picker.data.month - edit.picker.data.month % 7
+        edit.hide_dates(first + i.to_i64())
+        return
+    }
+    if action is .Shift(amount) {
+        let original = edit.picker.data.selected
+        edit.picker.navigate(action)
+        edit.picker.data.selected = original
+        edit.picker.focus = if amount == 0 {
+            (edit.picker.data.today - edit.picker.data.month + edit.picker.data.month % 7).to_i32()
+        } else { (edit.picker.data.month % 7).to_i32() }
+        edit.changed = true
+    }
+}
+
+fn Editor.date_input(mut edit: Editor, m: Message) needs { Win, Shell } {
+    let count = edit.picker.buttons.len().to_i32()
+    if m.id == 0x100 {
+        let i = edit.picker.focus
+        if m.w == 27 { edit.hide_dates(0) }
+        else if m.w == 13 || m.w == 32 {
+            if i >= 0 && i < count {
+                let action = edit.picker.buttons[i.to_u64()].action
+                edit.pick_date(action)
+            }
+        } else if m.w == 33 || m.w == 34 || m.w == 36 {
+            edit.pick_date(.Shift(if m.w == 36 { 0 } else if m.w == 33 { -1 } else { 1 }))
+        } else if m.w == 9 || m.w >= 37 && m.w <= 40 {
+            let back = m.w == 37 || m.w == 38 || m.w == 9 && Shell.key_state(16) < 0
+            let j = cycle(i, count, back)
+            if i >= 0 && i < 42 && (m.w == 38 || m.w == 40) {
+                j = std.num.clamp(i + (if back { -7 } else { 7 }), 0, 41)
+            }
+            edit.picker.focus = j
+            edit.changed = true
+        }
+    } else if m.id == 0x202 || m.id == 0x200 {
+        let i = edit.picker.hit((m.l & 65535).to_i16().to_i32(), ((m.l >> 16) & 65535).to_i16().to_i32())
+        if i != edit.picker.focus { edit.picker.focus = i; edit.changed = true }
+        if m.id == 0x202 && i >= 0 {
+            let action = edit.picker.buttons[i.to_u64()].action
+            edit.pick_date(action)
+        }
+    } else if m.id == 0x20a {
+        let delta = ((m.w >> 16) & 65535).to_i16().to_i32()
+        if edit.picker.wheel_action(delta, -1) is .Some(nav) { edit.pick_date(nav) }
+    } else {
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+    }
+}

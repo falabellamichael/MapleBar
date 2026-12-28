@@ -1,0 +1,105 @@
+namespace maple
+
+fn Desktop.probe_click(app: Desktop, x: i32, y: i32) -> bool needs { Win } {
+    let d = app.panel.surface.dpi
+    Win.post(app.panel.window, 0x202, 0, (px(y, d).to_u64() << 16) | px(x, d).to_u64()) != 0
+}
+
+// Actual HWND events exercise the same readout, catalog binding, review and
+// completed tool links used in chat. The isolated worker returns sample data.
+fn Desktop.probe_hardware(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.chats.active != API || !app.options.yolo { return false }
+    if app.chats.busy() || app.chats.hardware.ticket != 0 || app.chats.hardware.requested { return true }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    let w = app.panel.width
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    let page = app.chats.sheet.kind
+    if step == 75 {
+        if page != .Closed { return false }
+        let _ = Win.set_text(app.chats.input, wide("Keep this draft"))
+        app.chats.command = "/hardware"
+        return true
+    }
+    if step == 76 {
+        if page != .Hardware || app.chats.hardware.rows.len() != 7 || app.chats.hardware.rows[1].current != "2614 MHz" { return false }
+        return app.probe_click(58, 304)
+    }
+    if step == 77 {
+        if app.chats.hardware.details != 1 || app.chats.hardware.rows.len() < 11 { return false }
+        return Win.post(app.panel.window, 0x100, 27, 0) != 0
+    }
+    if step == 78 {
+        if app.chats.hardware.details != 0 || page != .Hardware { return false }
+        return app.probe_click(w / 2, 305)
+    }
+    if step == 79 {
+        if app.chats.hardware.details != 2 || app.chats.hardware.rows.is_empty() { return false }
+        return app.probe_click(w - 62, 119)
+    }
+    if step == 80 {
+        if app.chats.hardware.page != 2 || app.chats.hardware.rows.len() != 3 ||
+            !app.chats.hardware.rows[0].title.contains("3200 MT/s") { return false }
+        return app.probe_click(w / 2, 119)
+    }
+    if step == 81 {
+        if app.chats.hardware.page != 1 || app.chats.hardware.rows.len() != 4 { return false }
+        return app.probe_click(w - 51, 360)
+    }
+    if step == 82 {
+        if page != .ToolForm || app.chats.form.boxes.len() != 1 || !app.chats.form.confirm { return false }
+        let box = app.chats.form.boxes[0]
+        if read_field(box) != "2248" { return false }
+        let _ = Win.set_text(box, wide("2264"))
+        return Win.post(box, 0x100, 13, 0) != 0
+    }
+    if step == 83 {
+        if page != .Approval || !app.chats.sheet.text.contains("set_vram") ||
+            !app.chats.sheet.text.contains("2264") { return false }
+        return app.probe_click(50, h - 39)
+    }
+    if step == 84 {
+        if page != .Closed || !app.chats.threads[4].proposal.name.is_empty() ||
+            read_field(app.chats.input) != "Keep this draft" { return false }
+        app.chats.command = "/gpu check power -2"
+        return true
+    }
+    if step == 85 {
+        if page != .ToolForm || app.chats.form.boxes.len() != 1 || app.chats.form.confirm { return false }
+        return Win.post(app.chats.form.boxes[0], 0x100, 13, 0) != 0
+    }
+    if step == 86 {
+        let n = app.chats.threads[4].messages.len()
+        if n < 2 || !app.chats.threads[4].messages[n - 1].content.contains("check_power -2") ||
+            app.chats.threads[4].request("").contains("check_power") { return false }
+        if app.chats.tool_details.is_empty() { app.probe_calendar = 86; return true }
+        let hit = app.chats.tool_details[app.chats.tool_details.len() - 1].rect
+        return app.probe_click(hit.l + 30, (hit.t + hit.b) / 2)
+    }
+    if step == 87 {
+        if page != .Info || !app.chats.sheet.text.contains("check_power -2") || app.chats.sheet.note != "Local result" { return false }
+        return app.probe_click(w - 50, 84)
+    }
+    if step == 88 {
+        if page != .Closed { return false }
+        return app.probe_click(w - 122, 27)
+    }
+    if step == 89 {
+        if page != .History { return false }
+        return app.probe_click(w - 50, 84)
+    }
+    if step == 90 {
+        if page != .Closed || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.chats.command = "/gpu benchmark"
+        return true
+    }
+    if step == 91 {
+        if page != .ToolForm || !app.chats.form.confirm || !app.chats.form.rules.is_empty() { return false }
+        return app.probe_click(w - 52, h - 39)
+    }
+    if step == 92 {
+        if page != .Approval || !app.chats.sheet.text.contains("benchmark") { return false }
+        return app.probe_click(50, h - 39)
+    }
+    false
+}

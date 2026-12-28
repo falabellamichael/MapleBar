@@ -1,0 +1,61 @@
+MAPLE BAR    /    BLOOD PREVIEW
+Windows x64  ·  Development build  ·  Unsigned
+
+1. Extract the entire ZIP to its own folder. Keep Art and the fonts beside the program.
+2. Open MapleBarPreview.exe. No installer or administrator access is needed.
+3. Try the leaf menu for themes, the clock for the calendar and the upper sidebar button for Maple AI.
+4. Click Exit preview × at the right end of the preview strip when finished.
+
+Try the command palette
+Leave a draft in Maple AI. Press Ctrl+K or Ctrl+/ in the composer. Type /mail rec, press Tab, then Enter. Enter 0 to see the range check. Change it to 5 and press Enter to review the request. Approve once to see a simulated message. Escape returns you to your draft.
+
+Use Tools to browse sample actions. Try /calendar new for a five-field form. Use Tab between fields, Ctrl+Enter to submit, and Escape to cancel. Type / in chat for inline suggestions or // to send a literal slash. Some command groups have no connected actions in this preview.
+
+Try goals and diagnostics
+With a draft in Maple AI, click Tools. Replace /tools with /goal and press Enter. Enter a goal and choose Start draft. Your original text stays in place. Click the flag to reopen the goal, or open Settings and choose Diagnostics to see sample tools and theme checks. The preview cannot run repairs.
+
+Try connection setup
+Enter /connections and choose API. The sample URL and masked key are read-only. Test sample selects a simulated model without contacting a service. Open /connections again to try Forget connection and its confirmation.
+
+Try weather and PowerShell
+Type /weather Toronto, ON and review the sample reading. Type /ps Get-Date and choose Review action. Read the script and choose Decline. The preview never runs PowerShell or looks up a city.
+
+Try the new chat and hardware panel
+Open Settings and select Hardware. Explore Radeon, VRAM + fan and System RAM. Metrics shows sample readings. Compare shows saved sample scores. Escape takes you back. Check and Edit open forms. This preview skips live tuning, workloads and external launches. After a simulated tool completes, click Details on its card. The history icon beside New chat opens earlier messages.
+
+Try the Windows mixer and Spotify
+Type /audio volume 31 and enter Spotify as the app. Submit and review the sample result. Type /spotify to browse the 18 player commands. This preview uses a simulated player. No volume, queue or playback changes reach your devices.
+
+Try a Discord review
+Enter Discord send #sample synthetic draft in Maple AI. Review the simulated destination and choose Decline. The preview never starts the Discord listener or sends a post.
+
+Try a tool
+Type /tool pc_status {} in Maple AI. Decline, or approve once to see a sample result. Attach it, then click View above the composer to see what you included. Use /help for the commands. Each provider has its own draft. All chat replies in the preview are simulated.
+
+Try two actions in one request
+Open Settings and choose Turn on YOLO. Type "Compare PC status and running apps" without the quotes. Maple uses two simulated tools and reports one sample app. Type /usage to see the timing breakdown. One-batch replies have no measured generation rate. Click YOLO in the header to return to review mode. Send "Check my PC status" to see the approval prompt again.
+
+On a fresh conversation, try Check this PC or Review my notes. Plan my day and Check my inbox appear when the panel has enough room. Your unsent draft stays in the composer.
+
+Inspect a reply or tool
+Press Ctrl+U from the composer or choose History and then Usage. Switch between By model, Requests and Tools. Open a request to check first text, delivery and time. Open a tool to review its status and result. Escape goes back. The dashboard copy buttons leave your clipboard unchanged in this preview.
+
+Try the editor
+Enter /open in Maple AI. The preview opens a sample Blood file. In the command field below it, enter /replace Maple => Blood and press Enter. Press Ctrl+Z to undo. Try /find Maple, Share, then Discard. Use /editor in chat to return. Save in this preview only shows a notice.
+
+For a simulated writing request, select Maple 🍁, enter /rewrite and review the source before clicking Send. Apply to editor replaces the selection. Use Ctrl+Z to undo. The editor keeps a separate document for each chat.
+
+Search and review
+Use /history with a phrase to search messages. Use /results pc_status to review a completed sample tool result. A click opens a preview without sharing it.
+
+Try the calendar
+Open the clock or the calendar on the sidebar. Choose a day in Month to see the agenda. Switch to Week and click an open time to start a draft. Try 30 minutes, then click the calendar icon beside Starts. Choose a day or press Escape to return to the draft. Save shows a preview notice. Escape from the editor cancels the event.
+
+Scroll above the agenda to change weeks or months and over the agenda to change pages. Open an event to read its details. Press Escape to go back.
+
+What stays local
+The meters read this PC. Personal entries, chat replies, File and Paste previews and tool results are samples. This build does not pair with accounts, send messages, change calendars, save notes, reserve screen space, change Windows themes or install anything. Changes disappear on exit.
+
+This preview runs alongside the installed Maple Bar. It only supports the preview mode. It is still under development. For removal, close the preview and delete its extracted folder. The bundled Maple Mono license is in MapleMono-LICENSE.txt.
+
+The command palette, keycaps and badges use native Maple Bar code inspired by SerumUI, an MIT-licensed project by Rishabh Tripathi and contributors. https://github.com/rishabhx29/serumui

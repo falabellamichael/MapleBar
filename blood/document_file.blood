@@ -1,0 +1,151 @@
+namespace maple
+
+fn file_encoding(data: [u8]) -> TextEncoding {
+    if data.len() >= 4 {
+        if std.bytes.load_u32_le(data, 0) == 0xfeff { return .Utf32Le }
+        if std.bytes.load_u32_be(data, 0) == 0xfeff { return .Utf32Be }
+    }
+    if data.len() >= 3 && std.bytes.load_u24_be(data, 0) == 0xefbbbf { return .Utf8Bom }
+    if data.len() >= 2 {
+        if std.bytes.load_u16_le(data, 0) == 0xfeff { return .Utf16Le }
+        if std.bytes.load_u16_be(data, 0) == 0xfeff { return .Utf16Be }
+    }
+    .Utf8
+}
+
+fn decode_document(data: [u8], kind: TextEncoding) -> Option<str> {
+    if kind == .Utf8 || kind == .Utf8Bom {
+        let skip = if kind == .Utf8Bom { 3u64 } else { 0u64 }
+        if skip > data.len() { return .None }
+        let .Ok(text) = try std.text.from_utf8_slice(data[skip..]) else { return .None }
+        return .Some(move text)
+    }
+    if kind == .Utf16Le || kind == .Utf16Be {
+        if data.len() < 2 || data.len() % 2 != 0 { return .None }
+        let units: Vec<u16> = []
+        for i in 1..(data.len() / 2) {
+            units.push(if kind == .Utf16Le { std.bytes.load_u16_le(data, 2 * i) } else { std.bytes.load_u16_be(data, 2 * i) })
+        }
+        let .Ok(text) = try std.sys.utf16_slice_to_utf8(units) else { return .None }
+        return .Some(move text)
+    }
+    if data.len() < 4 || data.len() % 4 != 0 { return .None }
+    let out = std.bytes.Bytes.new()
+    for i in 1..(data.len() / 4) {
+        let n = if kind == .Utf32Le { std.bytes.load_u32_le(data, 4 * i) } else { std.bytes.load_u32_be(data, 4 * i) }
+        if n >= 0xd800 && n <= 0xdfff || n > 0x10ffff { return .None }
+        let _ = out.push_scalar(n)
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(out.view_of()) else { return .None }
+    .Some(move text)
+}
+
+fn encode_document(text: str, kind: TextEncoding) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    if kind == .Utf8 || kind == .Utf8Bom {
+        if kind == .Utf8Bom { b.push_u24_be(0xefbbbf) }
+        b.push_str(text)
+    } else if kind == .Utf16Le || kind == .Utf16Be {
+        let units = wide(text)
+        if kind == .Utf16Le { b.push_u16_le(0xfeff) } else { b.push_u16_be(0xfeff) }
+        for u in units[..units.len() - 1] {
+            if kind == .Utf16Le { b.push_u16_le(u) } else { b.push_u16_be(u) }
+        }
+    } else {
+        if kind == .Utf32Le { b.push_u32_le(0xfeff) } else { b.push_u32_be(0xfeff) }
+        let at: u64 = 0
+        while at < text.len() {
+            let n = std.text.scalar_at(text, at)
+            if kind == .Utf32Le { b.push_u32_le(n) } else { b.push_u32_be(n) }
+            at += std.text.scalar_len(text.byte(at))
+        }
+    }
+    b.into_vec()
+}
+
+fn document_path_ok(path: str) -> bool {
+    let name = std.path.file_name(path.replace("\\", "/")) ?? ""
+    allowed_text(name) && !name.ends_with(".") && !name.ends_with(" ")
+}
+
+fn open_document(path: str) -> (Document, str) needs { std.sys.Fs } {
+    if !document_path_ok(path) { return (Document {}, "Choose a file without keys or credentials.") }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, DOC_LIMIT) else {
+        return (Document {}, "Choose a readable text file up to 1 MiB.")
+    }
+    let kind = file_encoding(data.view_of())
+    let .Some(raw) = decode_document(data.view_of(), kind) else {
+        return (Document {}, "Choose UTF-8 or a Unicode file with a byte order mark.")
+    }
+    if raw.contains("\0") { return (Document {}, "Choose a text file.") }
+    let eol = if raw.contains("\r\n") { "\r\n" } else if raw.contains("\n") { "\n" }
+        else if raw.contains("\r") { "\r" } else { "\r\n" }
+    let normalized = crlf(raw)
+    if normalized.replace("\r\n", eol) != raw { return (Document {}, "Mixed line endings. Normalize them before editing.") }
+    if wide(normalized).len() > DOC_LIMIT + 1 { return (Document {}, DOC_TOO_LARGE) }
+    let doc = Document { frame: EditFrame { text: normalized.clone() }, saved: move normalized, path: path.clone(),
+        encoding: kind, eol: move eol, original: data.into_vec() }
+    (move doc, "")
+}
+
+fn Document.save(mut doc: Document, path: str) -> str needs { std.sys.Fs } {
+    if !document_path_ok(path) { return "Choose a file without keys or credentials." }
+    let output = encode_document(doc.frame.text.replace("\r\n", doc.eol), doc.encoding)
+    if output.len() > DOC_LIMIT { return "Reduce the document to 1 MiB before saving." }
+    if doc.path == path {
+        let changed = "File changed on disk. Save your edits under a new name."
+        let .Ok(before) = try std.sys.Fs.read_regular_bounded(path, DOC_LIMIT) else { return changed.clone() }
+        if before.view_of() != doc.original { return changed.clone() }
+        if (try std.sys.Fs.write_atomic(path, output)) is .Err { return "Could not replace the original file." }
+    } else {
+        let .Ok(file) = try std.sys.Fs.open(path, .CreateNew) else { return "Choose an unused name in a writable folder." }
+        let wrote = (try std.sys.Fs.write_all(file, output)) is .Ok
+        let closed = (try std.sys.Fs.close(move file)) is .Ok
+        if !wrote || !closed { return "Save incomplete. Check the new file before retrying." }
+    }
+    doc.original = move output
+    doc.path = path.clone()
+    doc.saved = doc.frame.text.clone()
+    ""
+}
+
+test "editor round trips Unicode files and line endings without accepting mixed or private files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sample")?
+        let path = "/sample/test.blood"
+        for kind in [TextEncoding.Utf8, .Utf8Bom, .Utf16Le, .Utf16Be, .Utf32Le, .Utf32Be] {
+            for eol in ["\n", "\r", "\r\n"] {
+                let bytes = encode_document("A🍁${eol}日本語", kind)
+                std.sys.Fs.write_atomic(path, bytes)?
+                let (doc, issue) = open_document(path)
+                assert issue.is_empty() && !doc.dirty() && doc.frame.text == "A🍁\r\n日本語"
+                assert doc.encoding == kind && doc.eol == eol && doc.save(path).is_empty()
+                assert doc.original == bytes
+                assert doc.change(0, 1, "B").is_empty() && doc.save(path).is_empty()
+                let (again, error) = open_document(path)
+                assert error.is_empty() && again.encoding == kind && again.eol == eol && again.frame.text == doc.frame.text
+            }
+        }
+        std.sys.Fs.write_atomic(path, "one\r\ntwo\n")?
+        let (_, issue) = open_document(path)
+        assert issue.contains("Mixed")
+        assert !document_path_ok("C:/path/.env.private") && !document_path_ok("secret.dpapi")
+        assert decode_document([255u8,254,0], .Utf16Le) is .None
+    }
+}
+
+test "editor preserves dirty text when the source was replaced, removed or already exists" {
+    provide { std.sys.MemFs } {
+        let doc = Document {}
+        assert doc.change(0, 0, "original").is_empty() && doc.save("/demo.txt").is_empty()
+        assert doc.change(0, 8, "unsaved").is_empty()
+        std.sys.Fs.write_atomic("/demo.txt", "external")?
+        assert !doc.save("/demo.txt").is_empty() && doc.dirty()
+        assert std.sys.Fs.read_text("/demo.txt")? == "external"
+        std.sys.Fs.remove("/demo.txt")?
+        assert !doc.save("/demo.txt").is_empty() && doc.dirty()
+        assert doc.save("/copy.txt").is_empty() && !doc.dirty()
+        let other = Document {}
+        assert !other.save("/copy.txt").is_empty() && std.sys.Fs.read_text("/copy.txt")? == "unsaved"
+    }
+}

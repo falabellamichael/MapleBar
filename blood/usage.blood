@@ -1,0 +1,162 @@
+namespace maple
+
+// Count requests once, including interrupted ones. No response body, tool
+// arguments or result is copied into the usage page or its lookup tables.
+struct UsageTotals {
+    requests: u64 = 0, failed: u64 = 0, measured: u64 = 0, reported: u64 = 0, estimated: u64 = 0,
+    input: u64 = 0, output: u64 = 0, total: u64 = 0, estimated_in: bool = false, estimated_out: bool = false,
+    elapsed: u64 = 0, rates: RateSample = RateSample {}, actions: u64 = 0, tool_ms: u64 = 0
+}
+
+struct ModelUsage { model: str, totals: UsageTotals = UsageTotals {} }
+struct UsageReport {
+    all: UsageTotals = UsageTotals {}, models: Vec<ModelUsage> = [],
+    replies: Vec<u64> = [], legs: Vec<u64> = [], tools: Vec<u64> = [], peak: f64 = 0.0
+}
+
+fn ChatMessage.metered(m: ChatMessage) -> bool {
+    let t = m.timing
+    t.chars > 0 || t.input >= 0 || t.output >= 0 || t.total >= 0 || t.server_tokens >= 0
+}
+
+fn ChatMessage.tokens(m: ChatMessage) -> u64 {
+    if m.timing.total >= 0 { m.timing.total.to_u64() } else { m.in_count() + m.timing.out_count() }
+}
+
+fn ChatMessage.estimated_total(m: ChatMessage) -> bool {
+    m.timing.total < 0 && (m.timing.input < 0 || m.timing.output < 0 || m.timing.estimated)
+}
+
+fn UsageTotals.add(mut totals: UsageTotals, m: ChatMessage) {
+    if !m.trace.name.is_empty() {
+        totals.actions += 1
+        totals.tool_ms += m.elapsed_ms
+        return
+    }
+    if m.local || m.role != "assistant" { return }
+    totals.requests += 1
+    if !m.error.is_empty() { totals.failed += 1 }
+    totals.elapsed += m.elapsed_ms
+    if !m.metered() { return }
+    if m.estimated_total() { totals.estimated += 1 } else { totals.reported += 1 }
+    totals.input += m.in_count()
+    totals.output += m.timing.out_count()
+    totals.total += m.tokens()
+    totals.estimated_in = totals.estimated_in || m.timing.input < 0
+    totals.estimated_out = totals.estimated_out || m.timing.output < 0 || m.timing.estimated
+    let rate = m.timing.sample()
+    if rate.ms > 0.0 && rate.tokens > 0.0 {
+        totals.rates.add(rate)
+        totals.measured += 1
+    }
+}
+
+fn UsageTotals.unknown(t: UsageTotals) -> u64 { t.requests - t.estimated - t.reported }
+fn UsageTotals.speed(t: UsageTotals) -> f64 {
+    if t.rates.ms > 0.0 { 1000.0 * t.rates.tokens / t.rates.ms } else { 0.0 }
+}
+fn UsageTotals.count_text(t: UsageTotals) -> str {
+    if t.requests > 0 && t.unknown() == t.requests { return "—" }
+    token_count(t.total, t.estimated > 0)
+}
+
+fn usage_time(ms: u64) -> str {
+    if ms < 1000 { "$ms ms" } else { "${tenths(ms.to_f64() / 1000.0, false)} s" }
+}
+
+fn UsageTotals.summary(t: UsageTotals) -> str {
+    let counts = "${token_count(t.input, t.estimated_in)} in   ·   ${token_count(t.output, t.estimated_out)} out"
+    "Requests   ${t.requests}   ·   Failed or stopped   ${t.failed}\nProvider time   ${t.elapsed} ms   ·   $counts\nOutput speed   ${t.rates.display()}   ·   Timed replies   ${t.measured}\nTool calls   ${t.actions}   ·   Tool time   ${t.tool_ms} ms"
+}
+
+// A native reply can make several provider calls. Save only numerical readings
+// and the stage and model names. Never retain the payload or discovery query.
+struct ProviderLeg {
+    model: str, stage: str, started: u64, elapsed_ms: u64, timing: ReplyTiming,
+    prompt_chars: u64 = 0, context_count: u64 = 0, offered_count: u64 = 0
+}
+
+fn payload_stats(body: str) -> (u64, u64) {
+    let .Ok(messages) = try std.json.Cursor.new(body).field("messages") else { return (0, 0) }
+    let .Ok(bytes) = try messages.raw() else { return (0, 0) }
+    prompt_stats(std.text.from_utf8_slice(bytes) ?? "[]")
+}
+
+fn ChatMessage.reading(m: ChatMessage, leg: u64) -> ChatMessage {
+    if leg >= m.attempts.len() { return ChatMessage { role: "assistant", content: "", at: m.at.clone(), model: m.model.clone(),
+        requested: m.requested.clone(), error: m.error.clone(), timing: m.timing.clone(), started: m.started, elapsed_ms: m.elapsed_ms,
+        prompt_chars: m.prompt_chars, context_count: m.context_count, offered_count: m.offered_count } }
+    let step = m.attempts[leg]
+    ChatMessage { role: "assistant", content: "", at: m.at.clone(), stage: step.stage.clone(), requested: m.requested.clone(),
+        model: step.model.clone(), error: if leg + 1 == m.attempts.len() { m.error.clone() } else { "" },
+        started: step.started, elapsed_ms: step.elapsed_ms, prompt_chars: step.prompt_chars,
+        context_count: step.context_count, offered_count: step.offered_count, timing: step.timing.clone() }
+}
+
+fn Chat.report(thread: Chat) -> UsageReport {
+    let report = UsageReport {}
+    let indices: Map<str, u64> = []
+    for i in 0..thread.messages.len() {
+        let m = thread.messages[i]
+        if !m.trace.name.is_empty() { report.all.add(m); report.tools.push(i); continue }
+        if m.local || m.role != "assistant" { continue }
+        for n in 0..std.num.max(m.attempts.len(), 1u64) {
+            let request = m.reading(n)
+            report.all.add(request)
+            report.replies.push(i)
+            report.legs.push(n)
+            let index = indices.get(request.model) ?? report.models.len()
+            if index == report.models.len() {
+                indices.insert(request.model.clone(), index)
+                report.models.push(ModelUsage { model: request.model.clone() })
+            }
+            report.models[index].totals.add(request)
+        }
+    }
+    for entry in report.models { report.peak = std.num.max(report.peak, entry.totals.speed()) }
+    move report
+}
+
+fn UsageTotals.json(t: UsageTotals) -> str {
+    let speed = if t.measured == 0 { "null" } else { std.json.encode(t.speed()) }
+    let body = "\"requests\":${t.requests},\"failed_or_stopped\":${t.failed},\"elapsed_ms\":${t.elapsed},\"timed_replies\":${t.measured}"
+    body.push(",\"input\":${t.input},\"output\":${t.output},\"total\":${t.total},\"estimated_input\":${t.estimated_in},\"estimated_output\":${t.estimated_out}")
+    body.push(",\"reported\":${t.reported},\"estimated\":${t.estimated},\"unknown\":${t.unknown()},\"tokens_per_second\":$speed")
+    "{${body},\"estimated_speed\":${t.rates.estimated},\"tool_calls\":${t.actions},\"tool_ms\":${t.tool_ms}}"
+}
+
+fn UsageReport.json(report: UsageReport) -> str {
+    let models: Vec<str> = []
+    for entry in report.models {
+        models.push("{\"model\":${std.json.encode(entry.model)},\"totals\":${entry.totals.json()}}")
+    }
+    "\"totals\":${report.all.json()},\"models\":[${std.text.join(models, ",")}]"
+}
+
+test "usage by selected model weights generation time and separates tools and missing totals" {
+    let c = Chat {}
+    c.messages = [
+        ChatMessage { role: "user", content: "Question" },
+        ChatMessage { role: "assistant", model: "A", content: "", elapsed_ms: 1100,
+            timing: ReplyTiming { input: 12, output: 80, generation_ms: 1000.0 } },
+        ChatMessage { role: "tool", local: true, content: "local", elapsed_ms: 18,
+            trace: ToolRecord { name: "pc_status", data: "hidden" } },
+        ChatMessage { role: "assistant", model: "B", content: "abcd", elapsed_ms: 360, prompt_chars: 20,
+            timing: ReplyTiming { chars: 4 } },
+        ChatMessage { role: "assistant", model: "A", content: "", elapsed_ms: 3200,
+            timing: ReplyTiming { input: 8, output: 40, generation_ms: 3000.0 } },
+        ChatMessage { role: "assistant", model: "B", content: "", error: "Stopped", elapsed_ms: 28, prompt_chars: 300 },
+        ChatMessage { role: "local", local: true, content: "Local" },
+        ChatMessage { role: "assistant", model: "B", content: "", timing: ReplyTiming { total: 58 } }
+    ]
+    let r = c.report()
+    assert r.replies == [1u64, 3, 4, 5, 7] && r.tools == [2u64] && r.models.len() == 2
+    assert r.all.measured == 2 && r.all.failed == 1 && r.all.requests == 5 && r.all.actions == 1
+    assert r.all.rates.display() == "30.0 t/s" && r.all.tool_ms == 18 && r.all.elapsed == 4688
+    assert r.all.estimated == 1 && r.all.reported == 3 && r.all.unknown() == 1 && r.all.total == 204
+    assert r.models[0].totals.total == 140 && r.models[0].totals.speed() == 30.0
+    assert r.models[1].totals.input == 5 && r.models[1].totals.measured == 0 && r.peak == 30.0
+    let body = std.json.Cursor.new(c.transcript(0, true))
+    assert body.field("totals")?.field("total")?.as_i64()? == 204
+    assert body.field("models")?.kind()? == .Array
+}

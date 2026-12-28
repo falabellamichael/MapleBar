@@ -1,0 +1,242 @@
+namespace maple
+
+fn Desktop.review_tool(mut app: Desktop) {
+    if app.chats.sheet.kind != .Closed { return }
+    let id = app.chats.active.to_u64()
+    let action = app.chats.threads[id].proposal
+    if action.name.is_empty() { return }
+    if action.post() && action.destination.is_empty() {
+        app.chats.threads[id].run = ToolRun { step: .Resolve }
+        app.chats.notice = "Checking Discord destination…"
+        app.dirty = true
+        return
+    }
+    let source = if action.name.starts_with("spotify_") { "Spotify via OpenCode" }
+        else if action.post() { "Discord · ${action.destination}" }
+        else if action.name == "discord" { "Discord via REACH Studio" }
+        else if action.name == "weather_now" { "Open-Meteo · public city lookup" }
+        else if action.name == "web_fetch" || action.name == "web_search" { "Public web" }
+        else if action.local { "On this PC" } else { "Vivaldi AI Panel bridge" }
+    if action.name == "pc_gpu" {
+        let op = text_field(std.json.Cursor.new(action.args), "action")
+        if op == "set_reset" { source = "Restore ALL Radeon clocks, VRAM, voltage, power and fan settings to factory defaults." }
+        else if op.starts_with("set_") { source = "Apply Radeon tuning. This can interrupt the display. A driver check cannot predict stability." }
+        else if op == "benchmark" { source = "Run a short GPU-only Vulkan test with a 90 °C hotspot cutoff." }
+    }
+    let label = action.name.clone()
+    let reason = app.chats.threads[id].pause
+    let text = if reason.is_empty() { "" } else { "$reason\n\n" }
+    if action.name == "pc_powershell" { text = ps_review(action.args) }
+    else { text.push("$source\n\nProposed arguments\n\n${action.args}") }
+    app.chats.sheet = Sheet { kind: .Approval, label: move label, text: move text,
+        note: "Check the destination and every value. Approval runs this action once. Results open here for review." }
+    app.chats.picker = false
+    app.dirty = true
+}
+
+fn Desktop.tool_result(mut app: Desktop, d: Delivery) {
+    if d.tool == "_hardware" {
+        if app.chats.sheet.kind == .Hardware && app.chats.hardware.ticket == d.ticket {
+            app.chats.hardware.ticket = 0
+            app.chats.hardware.report = d.hardware.clone()
+            app.chats.hardware.populate(0)
+            app.dirty = true
+        }
+        return
+    }
+    if d.tool == "discord_resolve" { app.resolved_post(d); return }
+    let i = d.provider.to_u64()
+    let value = d.delta.clone()
+    if d.tool == "discord" && value.ends_with(" · Connected") { value.push("\nMaple AI · ${app.chats.discord.status}") }
+    app.chats.threads[i].finish_action(d.ticket, value, d.issue)
+}
+
+fn Desktop.show_result(mut app: Desktop) {
+    let i = app.chats.active.to_u64()
+    if app.chats.threads[i].result_name.is_empty() { return }
+    let name = app.chats.threads[i].result_name.clone()
+    let value = app.chats.threads[i].result.clone()
+    let issue = app.chats.threads[i].tool_issue.clone()
+    app.chats.threads[i].result = ""
+    app.chats.threads[i].tool_issue = ""
+    app.chats.threads[i].result_name = ""
+    if !issue.is_empty() { app.chats.info(name, issue) }
+    else {
+        app.chats.review(name, value, false)
+        let n = app.chats.threads[i].messages.len()
+        if n > 0 && app.chats.threads[i].messages[n - 1].trace.name == name &&
+            app.chats.threads[i].messages[n - 1].trace.data == app.chats.sheet.text {
+            app.chats.sheet.result_index = (n - 1).to_i32()
+        }
+    }
+    app.dirty = true
+}
+
+priv fn set_value(h: u64, text: str, limit: u64) needs { Win } {
+    let visible = preview_limit(text, limit)
+    let _ = Win.set_text(h, wide(visible.replace("\r\n", "\n").replace("\n", "\r\n")))
+}
+
+priv fn local_datetime(raw: str) -> i64 {
+    let text = raw.replace("T", " ")
+    if text.len() != 16 && text.len() != 19 { return 0 }
+    if text.len() == 19 && !text.ends_with(":00") { return 0 }
+    if text.byte(10) != 32 { return 0 }
+    for i in 0..text.len() { if text.byte(i) > 127 { return 0 } }
+    wall_time(text[..10], text[11..16])
+}
+
+fn Desktop.prepare_entry(mut app: Desktop, event: bool, args: std.json.Cursor) needs { Win, Shell, Gdi } {
+    if app.editor.opened { app.chats.notice = "Finish the current editor first."; return }
+    if event { app.compose_event(false) } else { app.compose(false, -1) }
+    if !app.editor.opened { app.chats.notice = "Could not open the editor."; return }
+    set_value(app.editor.fields[0], text_field(args, "title"), 200)
+    if !event {
+        set_value(app.editor.fields[1], text_field(args, "body"), 32000)
+        app.chats.notice = "Review the note in the editor."
+        return
+    }
+    set_value(app.editor.fields[1], text_field(args, "description"), 3500)
+    set_value(app.editor.fields[2], text_field(args, "location"), 500)
+    let start = local_datetime(text_field(args, "start"))
+    let end = local_datetime(text_field(args, "end"))
+    if start > 0 && end == 0 && text_field(args, "end").is_empty() { end = start + 3600000000 }
+    if start > 0 {
+        app.editor.prior_date = std.time.format_date(civil(start / DAY_US))
+        set_value(app.editor.fields[3], app.editor.prior_date, 10)
+        set_value(app.editor.fields[5], event_time(start, true), 5)
+    } else { set_value(app.editor.fields[3], "", 10) }
+    if end > 0 {
+        set_value(app.editor.fields[4], std.time.format_date(civil(end / DAY_US)), 10)
+        set_value(app.editor.fields[6], event_time(end, true), 5)
+    } else { set_value(app.editor.fields[4], "", 10) }
+    app.chats.notice = "Review the event in the editor."
+}
+
+fn Desktop.execute_tool(mut app: Desktop, jobs: std.sync.Channel<Job>, reads: std.sync.Channel<ReadRequest>)
+    needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    let id = app.chats.active.to_u64()
+    let action = app.chats.threads[id].proposal.clone()
+    app.chats.threads[id].proposal = Proposal {}
+    app.dirty = true
+    if action.name.is_empty() || app.chats.threads[id].working != 0 || app.chats.threads[id].pending != 0 { return }
+    // Recheck the reviewed action against the most recent catalog. A tool can
+    // disappear or change schema while the review is visible.
+    let raw = "{\"name\":${std.json.encode(action.name)},\"arguments\":${action.args}}"
+    if !action.local && !app.chats.threads[id].bridge_issue.is_empty() {
+        app.chats.threads[id].run = ToolRun {}
+        app.chats.notice = "Bridge tools unavailable. Use /refresh."
+        return
+    }
+    let checked = proposal(raw, app.chats.threads[id].tools) ?? Proposal {}
+    if checked.name != action.name || checked.local != action.local || checked.schema != action.schema {
+        app.chats.threads[id].run = ToolRun {}
+        app.chats.notice = "Tool changed. Refresh the catalog."
+        return
+    }
+    let ticket = std.sync.next_unique_id()
+    app.chats.threads[id].begin_action(action, ticket, sent_at())
+    app.chats.notice = ""
+    if action.local && (action.name == "weather_now" || action.name == "pc_powershell" || action.name == "pc_gpu" || action.name == "pc_ram" || action.name == "pc_audio" || action.name.starts_with("spotify_") ||
+        action.name == "discord" || action.name == "web_search" || action.name == "web_fetch") {
+        let problem = app.enqueue_helper(jobs, action, ticket, false)
+        if !problem.is_empty() { app.chats.threads[id].finish_action(ticket, "", problem) }
+        return
+    }
+    if action.local {
+        let outcome = app.local_tool(action, ticket, reads)
+        match outcome {
+            .Later => {},
+            .Value(value) => app.chats.threads[id].finish_action(ticket, value, ""),
+            .Failure(problem) => app.chats.threads[id].finish_action(ticket, "", problem)
+        }
+        return
+    }
+    let http = Request { root: BRIDGE, path: "/api/mcp", local: true, timeout: 120000,
+        body: rpc_payload(action.name, action.args), token: if app.isolated { "" } else { bridge_key() } }
+    let job = Job { ticket, provider: id.to_i32(), isolated: app.isolated, model: "", messages: "",
+        program_files: "", http: move http, tool: action.name.clone() }
+    if jobs.try_send(move job) is .Err {
+        app.chats.threads[id].finish_action(ticket, "", "The tool queue is busy. No action ran.")
+    }
+}
+
+enum ToolOutcome { Later, Value(str), Failure(str) }
+
+fn Desktop.local_tool(mut app: Desktop, action: Proposal, ticket: u64, reads: std.sync.Channel<ReadRequest>)
+    -> ToolOutcome needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    let args = std.json.Cursor.new(action.args)
+    let name = action.name
+    if name == "pc_event" || name == "pc_note" {
+        if app.editor.opened { return .Failure("Finish the current editor first.") }
+        app.prepare_entry(name == "pc_event", args)
+        if !app.editor.opened { return .Failure("Could not open the editor.") }
+        return .Value(if name == "pc_event" { "Event editor opened. Save there to finish." } else { "Note editor opened. Save there to finish." })
+    }
+    if app.isolated {
+        return match name {
+            "pc_status" => .Value("Synthetic PC readings"),
+            "pc_clipboard" => .Value("Synthetic clipboard 🍁"),
+            "pc_file" => .Value("Example.blood\nTest document"),
+            "pc_folder" => .Value("Maple.blood\nREADME.md"),
+            "pc_notes" => .Value("Sketchbook\nA note for the desktop check."),
+            "pc_apps" | "pc_window" => .Value("Example app  ·  PID 123  ·  normal"),
+            _ => .Failure("Preview only. No external action ran.")
+        }
+    }
+    let h = app.panel.window
+    if name == "pc_status" {
+        if app.sample_count == 0 || app.machine.latest.total == 0.0 || Shell.tick() > app.sample_time + 12000 {
+            return .Failure("Wait for a current sample from the system meters.")
+        }
+        return .Value(machine_text(app.machine))
+    }
+    if name == "pc_launch" {
+        let message = start_app(h, text_field(args, "app"))
+        if !message.starts_with("Windows received") { return .Failure(move message) }
+        return .Value(move message)
+    }
+    if name == "pc_apps" || name == "pc_window" { return app.window_tool(name == "pc_apps", args, ticket) }
+    if name == "pc_file" {
+        let path = choose_text(h)
+        if path.is_empty() { return .Value("") }
+        let (value, issue) = file_preview(path)
+        if !issue.is_empty() { return .Failure(move issue) }
+        return .Value(move value)
+    }
+    if name == "pc_folder" {
+        let path = pick_folder(h)
+        if path.is_empty() { return .Value("") }
+        let value = folder_entries(path)
+        if value == "Could not read the selected folder." { return .Failure(move value) }
+        return .Value(move value)
+    }
+    if name == "pc_save" {
+        let path = choose_save(h, text_field(args, "name"))
+        if path.is_empty() { return .Value("") }
+        let message = new_document(path, text_field(args, "text"))
+        if !message.starts_with("Saved ") { return .Failure(move message) }
+        return .Value(move message)
+    }
+    if name == "pc_notes" {
+        let job = ReadRequest { ticket, page: .Notes, profile: app.profile.clone(), provider: app.chats.active }
+        if reads.try_send(move job) is .Ok { return .Later }
+        return .Failure("Notebook busy. Try again.")
+    }
+    if name == "pc_clipboard" { return .Value(clipboard_text(h)) }
+    if name == "pc_copy" {
+        if copy_text(h, text_field(args, "text")) { return .Value("Copied to clipboard.") }
+        return .Failure("Clipboard unavailable.")
+    }
+    .Failure("This action is unavailable.")
+}
+
+test "proposed actions remain local until approval and invalid dates are never guessed" {
+    let c = Chat { pending: 4, offered: pc_tools() }
+    c.messages.push(ChatMessage { role: "assistant", content: "" })
+    c.receive(Delivery { ticket: 4, provider: 0, delta: "~~~maple_tool\n{\"name\":\"pc_copy\",\"arguments\":{\"text\":\"private\"}}\n~~~", final: true })
+    assert c.proposal.name == "pc_copy" && c.working == 0
+    assert !c.request("").contains("private") && !c.transcript(0, true).contains("private")
+    assert local_datetime("2024-02-29T09:00:00") == wall_time("2024-02-29", "09:00")
+    assert local_datetime("2024-02-30T09:00") == 0 && local_datetime("2024-02-29T09:00Z") == 0
+}

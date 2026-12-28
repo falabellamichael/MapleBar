@@ -1,0 +1,105 @@
+namespace maple
+
+fn theme_key(theme: i32) -> str {
+    let keys = ["MapleSunset", "MapleDusk", "SakuraLight", "SakuraDark", "TokyoNight", "PepsiLight",
+        "CocaColaDark", "IcedCappLight", "EspressoDark", "LemonadeLight", "PoisonDartFrog"]
+    keys[theme.to_u64()].clone()
+}
+
+fn daily_matches(js: str, doc: std.json.Cursor, theme: i32) -> bool {
+    if !js.contains("var me=\"maple-daily-v1:\",P=\"maple-daily-search\"") { return true }
+    let css_start = "var pe=\u{60}"
+    let css_end = "\u{60};var fe=\""
+    let svg_end = "\";var me=\"maple-daily-v1:\""
+    let dark_start = "m.toggleAttribute(\"dark\","
+    let dark_end = ");let o=f.classList.contains(\"zeroInput19H1\")"
+    let .Ok(i) = try std.text.find(js, css_start) else { return true }
+    let a = i + css_start.len()
+    let .Ok(b) = try std.text.find_from(js, css_end, a) else { return true }
+    let c = b + css_end.len()
+    let .Ok(d) = try std.text.find_from(js, svg_end, c) else { return true }
+    let .Ok(e) = try std.text.find_from(js, dark_start, d) else { return true }
+    let f = e + dark_start.len()
+    let .Ok(g) = try std.text.find_from(js, dark_end, f) else { return true }
+    js[a..b] == text_field(doc, "css") && js[c..d] == text_field(doc, "svg") &&
+        js[f..g] == (if night(theme) { "!0" } else { "!1" })
+}
+
+priv fn palette_matches(doc: std.json.Cursor, theme: i32) -> bool needs { Meters } fails { std.json.Bad } {
+    if text_field(doc, "key") != theme_key(theme) { return false }
+    for name in ["windows-11-taskbar-styler", "windows-11-file-explorer-styler",
+        "windows-11-notification-center-styler", "windows-11-start-menu-styler",
+        "dynamic-island-for-windows", "mac-island-dock"] {
+        let root = "${MODS}\\$name"
+        if registry_number(HKLM, root, "Disabled") != 0 { continue }
+        if name != "mac-island-dock" {
+            let path = "$root\\Settings"
+            let table = doc.field(name)?
+            while table.next_field()? is .Some(pair) {
+                if registry_text(HKLM, path, pair.key_str()?) != pair.value.as_str()? { return false }
+            }
+            if name == "windows-11-start-menu-styler" &&
+                !daily_matches(registry_text(HKLM, path, "webContentCustomJs"), doc, theme) { return false }
+        }
+        if name == "dynamic-island-for-windows" || name == "mac-island-dock" {
+            let path = "${MODS}Writable\\$name\\LocalStorage"
+            let table = doc.field(if name == "mac-island-dock" { "macWritable" } else { "dynamicWritable" })?
+            while table.next_field()? is .Some(pair) {
+                if registry_number(HKLM, path, pair.key_str()?) != pair.value.as_i64()? { return false }
+            }
+        }
+    }
+    true
+}
+
+// The existing installed helper owns machine-wide writes. Maple only publishes
+// a known palette identifier in the current user's selector, then requests it.
+fn sync_windhawk(req: ThemeRequest, mut submitted: str, revision: std.sync.Atomic<u64>)
+    needs { Meters, Appearance, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if req.system.is_empty() || !windhawk_enabled(req.program_files) { return }
+    let theme = req.theme
+    let key = theme_key(theme)
+    let json = std.sys.Fs.read_text(std.path.join(req.dir, "Art/$theme.json")) ?? ""
+    let doc = std.json.Cursor.new(json)
+    if text_field(doc, "key") != key || req.revision != revision.load(.Acquire) { return }
+    if registry_text(HKCU, MAPLE_OPTIONS, "TaskbarTheme") != key {
+        let encoded = wide(key)
+        if Appearance.set(HKCU, wide(MAPLE_OPTIONS), wide("TaskbarTheme"), 1, encoded,
+            encoded.len().to_u32() * 2) != 0 { return }
+    }
+    if (submitted.is_empty() || submitted == key) && (palette_matches(doc, theme) ?? false) { return }
+    let task = std.path.join(req.system, "System32/schtasks.exe")
+    let cmd = std.sys.argv_command([task, "/Run", "/TN", "\\MapleBar-TaskbarTheme"])
+    cmd.timeout_ns = 8000000000
+    if req.revision != revision.load(.Acquire) { return }
+    submitted = key.clone()
+    let .Ok(output) = try std.sys.Process.run_status(cmd) else { return }
+    if output.status != (std.sys.Exit.Code { code: 0 }) { return }
+    for _ in 0..40 {
+        std.sys.Clock.sleep(std.time.millis(150))
+        if req.revision != revision.load(.Acquire) { return }
+        if palette_matches(doc, theme) ?? false { submitted = ""; return }
+    }
+}
+
+fn appearance_loop(requests: std.sync.Channel<ThemeRequest>, revision: std.sync.Atomic<u64>, reports: std.sync.Channel<ThemeReport>)
+    needs { Meters, Appearance, Vault, Devices, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let submitted = ""
+    let cache = RefreshCache {}
+    while (try requests.recv()) is .Ok(req) {
+        if req.revision != revision.load(.Acquire) { continue }
+        if req.operation == .Sync || req.operation == .Repair {
+            sync_rusty(req)
+            if req.revision != revision.load(.Acquire) { continue }
+            sync_windhawk(req, mut submitted, revision)
+            if req.revision != revision.load(.Acquire) { continue }
+            sync_windows(req.theme, req.refresh)
+        }
+        if req.revision != revision.load(.Acquire) { continue }
+        let report = inspect_theme(req, mut cache)
+        if req.operation == .Kit && report.live == .Different && !req.local.is_empty() && req.revision == revision.load(.Acquire) {
+            report.kit = extract_kit(req.dir, std.path.join(req.local, "MapleBar/DockRepair/Tools"))
+        }
+        if req.revision == revision.load(.Acquire) { let _ = reports.send(move report) }
+    }
+}

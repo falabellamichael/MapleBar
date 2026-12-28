@@ -1,0 +1,144 @@
+namespace maple
+
+// Keep each event the same color across the month, week and agenda.
+// The original themes store plot colors as Win32 COLORREF values.
+fn calendar_ink(p: Palette, index: u64) -> u32 {
+    p.plots[index % 6]
+}
+
+fn calendar_blend(a: u32, b: u32, pct_b: i32) -> u32 {
+    let weight = std.num.clamp(pct_b, 0, 100).to_u32()
+    let out: u32 = 0
+    for shift in [0u32, 8, 16] {
+        let left = (a >> shift) & 255
+        let right = (b >> shift) & 255
+        out |= ((left * (100 - weight) + right * weight + 50) / 100) << shift
+    }
+    out
+}
+
+fn Agenda.anchor_day(a: Agenda) -> i64 {
+    if a.selected > 0 { a.selected }
+    else if a.month == month_start(a.today) { a.today }
+    else { a.month }
+}
+
+fn Planner.choose_day(mut v: Planner, day: i64) {
+    let year = civil(day).year
+    if year < 1602 || year > 9998 { return }
+    v.data.selected = day
+    v.data.month = month_start(day)
+    v.data.offset = 0
+    v.data.detail = -1
+}
+
+// Time passes while the calendar is pinned. Update the live timeline but
+// never replace the contents of a detail page underneath the reader.
+fn Planner.follow_clock(mut v: Planner, t: LocalTime, isolated: bool) {
+    let old = civil(v.data.today)
+    if old.year == t.year.to_i32() && old.month.to_u16() == t.month && old.day.to_u16() == t.day {
+        v.data.now = v.data.today * DAY_US + (t.hour.to_i64() * 3600 + t.minute.to_i64() * 60 + t.second.to_i64()) * 1000000
+        return
+    }
+    if v.data.detail >= 0 { return }
+    let follow = v.data.month == month_start(v.data.today) && v.data.selected == 0
+    v.data.now = local_stamp(t)
+    v.data.today = v.data.now / DAY_US
+    if follow {
+        v.data.month = month_start(v.data.today)
+        v.data.offset = 0
+        v.refresh(isolated)
+    }
+}
+
+fn calendar_step(available: i32) -> i32 {
+    let compact = std.num.clamp((available - 184) / 6, 22, 26)
+    std.num.clamp((available - 225) / 7, compact, 76)
+}
+
+priv fn calendar_footer(mut v: Planner, c: Canvas, p: Palette, w: i32, y: i32) needs { Gdi } {
+    let d = c.dpi
+    let x = std.num.min(199i32, 18 + (w - 36) * 45 / 100)
+    let split = 18 + (x - 18) * 53 / 100
+    c.fill(scaled(19, y, w - 19, y + 1, d), p.stroke)
+    c.rounded(18, y + 10, x, y + 48, 12, p.well)
+    for i in 0..2 {
+        let week = i == 1
+        let active = v.week == week
+        let r = Rect { l: if week { split } else { 21 }, r: if week { x - 3 } else { split }, t: y + 13, b: y + 45 }
+        let hot = v.focus == v.buttons.len().to_i32()
+        v.buttons.push(Target { r: r.pixels(d), action: .View(week) })
+        if active || hot { c.rounded(r.l, r.t, r.r, r.b, 10, if active { p.accent } else { p.tint }) }
+        c.label(r.pixels(d), if week { "Week" } else { "Month" }, if active { p.panel } else { p.text }, 13, 1)
+    }
+    for i in 0..3 {
+        let start = if i == 0 { std.num.max(x + 4, w - 206) } else if i == 1 { w - 97 } else { w - 57 }
+        let end = if i == 0 { w - 98 } else if i == 1 { w - 58 } else { w - 18 }
+        let r = Rect { l: start, r: end, t: y + 10, b: y + 48 }
+        let hot = v.focus == v.buttons.len().to_i32()
+        let action = if i == 0 { Nav.Browser } else if i == 1 { Nav.Notifications } else { Nav.Time }
+        v.buttons.push(Target { r: r.pixels(d), action })
+        if hot { c.rounded(r.l, r.t, r.r, r.b, 9, p.tint) }
+        if i == 0 {
+            c.label(r.pixels(d), "Vivaldi   ↗", p.accent, 13, 1)
+        } else { c.chat_icon(r, if i == 1 { 0xea8f } else { 0xe823 }, if hot { p.accent } else { p.soft }, 16) }
+    }
+    v.height = y + 60
+}
+
+fn paint_calendar(mut v: Planner, c: Canvas, o: Options, y: i32) needs { Gdi } {
+    let p = palette(o.theme())
+    let w = logical(c.width, c.dpi)
+    let h = logical(c.height, c.dpi)
+    let lower = h - 60
+    let available = lower - y
+    let start = y
+    v.schedule = WeekMap {}
+    if v.data.detail < 0 || v.data.detail.to_u64() >= v.data.items.len() {
+        v.data.detail = -1
+        let step = calendar_step(available)
+        if v.week {
+            let height = std.num.min(available - 100, 94 + 6 * step)
+            start = paint_week(mut v, c, p, w, y, height, o.clock24)
+        } else if available >= 316 { start = paint_month(mut v, c, p, w, y, step) }
+        else {
+            paint_month_header(mut v, c, p, w, y, civil(v.data.month))
+            start = y + 55
+        }
+    }
+    v.agenda_top = start
+    paint_daybook(mut v, c, p, w, start, lower, o.clock24)
+    calendar_footer(mut v, c, p, w, lower)
+}
+
+test "calendar color mixing and month budget stay stable across sizes" {
+    assert calendar_blend(0x000000, 0xffffff, 50) == 0x808080
+    assert calendar_blend(0x2030ff, 0x341277, 0) == 0x2030ff
+    assert calendar_blend(0x2030ff, 0x341277, 100) == 0x341277
+    for index in 316..1401 {
+        let room = index.to_i32()
+        assert calendar_step(room) >= calendar_step(room - 1)
+        assert room - (94 + 6 * calendar_step(room)) >= (if room < 350 { 90 } else { 100 })
+    }
+}
+
+test "week mode retains the chosen date and rolls across year and leap boundaries" {
+    let v = Planner {}
+    v.data.init(.Events, LocalTime { year: 2024, month: 2, day: 29, hour: 10 })
+    v.navigate(.View(true))
+    assert v.week && v.data.selected == v.data.today
+    v.navigate(.Shift(1))
+    assert short_date(v.data.selected) == "Thu 7 Mar" && v.data.month == v.data.today + 1
+    v.navigate(.Day(0))
+    assert short_date(v.data.selected) == "Mon 4 Mar"
+    v.navigate(.Shift(0))
+    assert v.data.selected == v.data.today
+    v.navigate(.View(false))
+    assert v.data.selected == v.data.today && !v.week
+    v.data.init(.Events, LocalTime { year: 2025, month: 12, day: 31, hour: 23 })
+    v.follow_clock(LocalTime { year: 2026, month: 1, day: 1, hour: 0 }, false)
+    assert v.data.today == v.data.month && v.waiting
+    v.navigate(.View(true))
+    v.navigate(.Shift(-1))
+    assert civil(v.data.selected).year == 2025
+}

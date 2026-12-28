@@ -1,0 +1,279 @@
+namespace maple
+
+@derive(Copy, Eq)
+enum SheetKind { Closed, Info, Preview, NewChat, Approval, Mode, Goal, Document, Writing, History, Commands, ToolForm, Connections, Connect, Hardware, Diagnostics, Usage }
+struct Sheet {
+    inspection: Inspection = Inspection {}, usage: UsagePage = UsagePage {}, result_index: i32 = -1,
+    kind: SheetKind = .Closed, label: str = "", text: str = "", note: str = "",
+    goal_count: u64 = 0, refresh: bool = true, attached: bool = false, history: ChatHistory = ChatHistory {}
+}
+
+fn Chats.review(mut chats: Chats, label: str, value: str, attached: bool) {
+    if value.is_empty() { chats.notice = "No text to review."; return }
+    let visible = preview_limit(value, 9000)
+    let note = if visible.len() < value.len() { "Clipped to 9,000 characters. " } else { "" }
+    note.push("Review for private information. Only Send shares attached text with ${provider_name(chats.active)}.")
+    chats.sheet = Sheet { kind: .Preview, label: label.clone(), text: move visible, note: move note, attached }
+}
+
+fn Chats.info(mut chats: Chats, label: str, body: str) {
+    chats.sheet = Sheet { kind: .Info, label: label.clone(), text: body.clone(), note: "Local to this conversation" }
+}
+
+fn Desktop.close_sheet(mut app: Desktop) needs { Win } {
+    if app.chats.sheet.kind == .Document {
+        if !app.read_document() { return }
+        app.chats.work.close()
+    }
+    if app.chats.sheet.kind == .Writing {
+        app.chats.work.close()
+        app.chats.writing = WritingView {}
+    }
+    if app.chats.sheet.kind == .Commands || app.chats.sheet.kind == .Goal { app.chats.work.close() }
+    if app.chats.sheet.kind == .Connections || app.chats.sheet.kind == .Connect { app.chats.links.clear() }
+    if app.chats.sheet.kind == .Hardware { app.chats.hardware = HardwareView {} }
+    if app.chats.sheet.kind == .ToolForm {
+        app.chats.form.close_boxes()
+        app.chats.form = ArgumentForm {}
+    }
+    app.chats.launcher = SlashPalette {}
+    app.chats.sheet = Sheet {}
+    if app.chats.preview != 0 {
+        let _ = Win.set_text(app.chats.preview, wide(""))
+        let _ = Win.show(app.chats.preview, 0)
+    }
+    app.panel.active = true
+    app.dirty = true
+}
+
+fn Desktop.sheet_action(mut app: Desktop, confirm: bool) needs { Win } {
+    let id = app.chats.active.to_u64()
+    if app.chats.sheet.kind == .Mode {
+        if confirm {
+            app.chats.disable_auto = app.options.yolo
+            app.chats.mode_change = true
+        }
+    } else if app.chats.sheet.kind == .Approval {
+        if confirm { app.chats.approved = true }
+        else {
+            app.chats.threads[id].proposal = Proposal {}
+            app.chats.notice = "Action declined."
+        }
+    } else if app.chats.sheet.kind == .NewChat && confirm && app.chats.threads[id].pending == 0 {
+        if !app.confirm_edits(false) { return }
+        app.chats.documents[id] = Document {}
+        app.chats.threads[id].reset()
+        let _ = Win.set_text(app.chats.input, wide(""))
+        app.chats.notice = ""
+    } else if app.chats.sheet.kind == .Preview {
+        if confirm {
+            app.chats.threads[id].label = app.chats.sheet.label.clone()
+            app.chats.threads[id].attachment = app.chats.sheet.text.clone()
+            app.chats.notice = ""
+        } else if app.chats.sheet.attached { app.chats.threads[id].detach() }
+        else if app.chats.sheet.result_index >= 0 {
+            let index = app.chats.sheet.result_index.to_u64()
+            if !app.chats.threads[id].discard_result(index) { app.chats.notice = "Unable to discard this preview." }
+        }
+    }
+    app.close_sheet()
+}
+
+fn machine_text(m: Machine) -> str {
+    let s = m.latest
+    let cpu = "CPU  ·  ${m.cpu}\n${percent(s.cpu)} load\n\nMemory  ·  ${percent(s.ram)}\n${size_text(s.used)} of ${size_text(s.total)}"
+    let gpu = "GPU  ·  ${m.gpu}\n${percent(s.gpu)} load\n${size_text(s.video)} of ${size_text(m.capacity.to_f64())} video memory"
+    let traffic = "Disk  ·  ${percent(s.disk)}\n\nNetwork  ·  ${m.adapter}\nDown ${speed(s.down, true)}\nUp ${speed(s.up, true)}"
+    "$cpu\n\n$gpu\n\n$traffic"
+}
+
+const CHAT_HELP: str = "Conversation\n/new   Start a fresh chat after confirmation\n/provider Codex   Switch provider\n/model   Choose a model\n/refresh   Refresh the model list\n/status   View this conversation\n/usage   Usage by model, requests and tools   Ctrl + U\n/settings   Review or enable YOLO\n/diagnostics   Inspect model lists, tools and desktop sync\n/connections   Manage providers and refit Maple\n/editor   Open the local editor\n/open   Open a local document\n/share   Review a selection or document\n/rewrite   Review an editing request\n/history phrase   Search chat messages\n/results phrase   Review local tool results\n/copy   Copy conversation\n/export   Copy JSON\n\nGoals\n/goal   Open the goal editor\n/goal followed by text sets a goal.\n/goal start   Prepare a continuation\n/goal pause   Pause the goal\n/goal resume   Resume the goal\n/goal done   Mark it complete\n/goal clear   Forget the goal\n\nLocal tools\n/tools   See all available actions\n/tool pc_status {}   Request a tool action\n/pc window list   List open windows\n/pc notes   Read recent notes\n/pc folder   Choose a folder to list\n/attach   View attachment or choose a file\n/detach   Remove the attachment\n/paste   Review clipboard text\n/pc status   Review current PC readings\n/hardware   Radeon, VRAM and RAM\n/gpu last   Review saved scores\n/gpu compare   Compare runs by voltage\n/audio   Speakers and per-app mixer\n/spotify   Player, search, devices and queue\n/discord   Bot, channels and reviewed posts\n/web   Public search and page reader\n/weather Toronto, ON   Current temperature\n/ps Get-Date   Review a Windows PowerShell script\n\nReview is the default. With YOLO on, new actions can run automatically. Direct commands keep their results local. Use the YOLO button above to turn it off.\n\nUse // to send a literal slash. Shift + Enter adds a new line."
+
+fn Desktop.command(mut app: Desktop, raw: str, typed: bool, browse: bool = false) needs { Win, std.sys.Fs } {
+    let id = app.chats.active.to_u64()
+    if app.chats.busy() { return }
+    let (local, rest) = slash_head(raw)
+    let cmd = if raw.starts_with("/") { "/$local" } else { local.clone() }
+    let arg = if editor_command(local) { rest.clone() } else { std.text.trim(rest) }
+    if app.chats.sheet.kind == .Document {
+        if !writing_prompt(local).is_empty() { app.writing_page(local, arg) }
+        else { app.edit_document(local, arg) }
+        return
+    }
+    if app.chats.sheet.kind != .Closed { return }
+    if !app.chats.threads[id].proposal.name.is_empty() && cmd != "/settings" { app.review_tool(); return }
+    let name = provider_name(app.chats.active)
+    app.chats.notice = ""
+    app.chats.picker = false
+    app.dirty = true
+    app.chats.launcher = SlashPalette {}
+    let (entry, data) = command_catalog(app.chats.threads[id].tools).resolve(raw)
+    if entry.section == "Group" && (cmd != "/pc" || arg.is_empty()) || cmd == "/" {
+        app.open_commands(raw)
+        return
+    }
+    if entry.section == "Shortcut" {
+        app.chats.notice = "This action is unavailable. Open Tools for connected actions."
+        return
+    }
+    if !entry.tool.is_empty() && (browse || cmd != "/pc" || entry.tool == "pc_powershell") {
+        let .Some(index) = tool_index(app.chats.threads[id].tools, entry.tool) else { return }
+        let form = tool_form(entry, app.chats.threads[id].tools[index], data)
+        if !form.error.is_empty() { app.chats.notice = form.error.clone(); return }
+        form.inline = typed
+        form.revision = app.chats.threads[id].tool_revision
+        app.chats.form = move form
+        app.chats.sheet = Sheet { kind: .ToolForm }
+        app.panel.active = true
+        return
+    }
+    if cmd == "/goal" || cmd == "/continue" { app.goal_command(cmd, arg, typed); return }
+    if typed {
+        app.chats.threads[id].draft = ""
+        let _ = Win.set_text(app.chats.input, wide(""))
+    }
+    if cmd.starts_with("/") && editor_command(local) { app.edit_document(local, arg); return }
+    if cmd.starts_with("/") && !writing_prompt(local).is_empty() { app.writing_page(local, arg); return }
+    if cmd == "/history" || cmd == "/results" {
+        app.chats.sheet = Sheet { kind: .History, history: app.chats.threads[id].search(cmd == "/results", arg) }
+        app.panel.active = true
+        return
+    }
+    if cmd == "/settings" { app.mode_page(); return }
+    if cmd == "/diagnostics" { app.diagnostic_page(); return }
+    if cmd == "/hardware" { app.hardware_tab(0, true); return }
+    if cmd == "/connections" { app.connection_page(); return }
+    if cmd == "/pc" && std.text.ascii_lower_str(arg) != "status" {
+        let (verb, data) = command_parts(arg)
+        if verb.is_empty() { app.command("/tools", false); return }
+        let payload = if verb == "launch" && !data.starts_with("{") { "{\"app\":${std.json.encode(data)}}" }
+            else if verb == "window" && data == "list" { "{\"action\":\"list\"}" } else { data.clone() }
+        app.command("/tool pc_$verb $payload", false)
+        if typed && !app.chats.notice.is_empty() {
+            app.chats.threads[id].draft = raw.clone()
+            let _ = Win.set_text(app.chats.input, wide(raw))
+        }
+        return
+    }
+    if cmd == "/tool" {
+        let (tool, data) = command_parts(arg)
+        let args = if data.is_empty() { "{}" } else { data.clone() }
+        let raw = "{\"name\":${std.json.encode(tool)},\"arguments\":$args}"
+        let plan = proposal(raw, app.chats.threads[id].tools) ?? Proposal {}
+        if plan.name.is_empty() { app.chats.notice = "Check the tool and arguments in /tools." }
+        else {
+            app.chats.threads[id].begin_turn(.Direct, app.options.yolo)
+            app.chats.threads[id].proposal = move plan
+            app.new_proposal()
+        }
+    } else if cmd == "/new" {
+        app.chats.sheet = Sheet { kind: .NewChat, label: "New chat",
+            text: "Clear this $name conversation, its draft, attachment, editor and goal?\n\nYour other chats and saved files will stay intact.",
+            note: "This clears the current conversation on this PC." }
+    } else if cmd == "/help" { app.chats.info("Maple AI commands", CHAT_HELP) }
+    else if cmd == "/chat" { app.panel.active = true }
+    else if cmd == "/model" { app.chats.picker = true; app.chats.first = 0 }
+    else if cmd == "/refresh" { app.chats.reload = true }
+    else if cmd == "/provider" {
+        for i in 0..5 {
+            if std.text.ascii_lower_str(provider_name(i.to_i32())) == std.text.ascii_lower_str(arg) {
+                app.switch_chat(i.to_i32())
+                return
+            }
+        }
+        app.chats.notice = "Choose REACH, Codex, Devin, Cohere or API."
+    } else if cmd == "/usage" {
+        app.open_usage()
+    } else if cmd == "/status" {
+        let c = app.chats.threads[id]
+        let attachment = if c.attachment.is_empty() { "No attachment" } else { "Attached  ·  ${c.label}" }
+        let goal = if c.goal.is_empty() { "No goal set. Use /goal followed by text." } else { "${c.goal_state} goal\n${c.goal}" }
+        let text = "$name  ·  ${c.model}\n\n${c.usage()}\n\n$attachment\n\n$goal"
+        app.chats.info("Conversation", text)
+
+    } else if cmd == "/copy" || cmd == "/export" {
+        let text = app.chats.threads[id].transcript(app.chats.active, cmd == "/export")
+        if text.is_empty() { app.chats.notice = "Empty chat." }
+        else if app.isolated { app.chats.info("Export preview", text) }
+        else if copy_text(app.panel.window, text) { app.chats.notice = "Conversation copied." }
+        else { app.chats.notice = "Clipboard unavailable." }
+    } else if cmd == "/detach" { app.chats.threads[id].detach() }
+    else if cmd == "/attach" && !app.chats.threads[id].attachment.is_empty() {
+        let label = app.chats.threads[id].label.clone()
+        let text = app.chats.threads[id].attachment.clone()
+        app.chats.review(label, text, true)
+    } else if cmd == "/attach" || cmd == "/file" {
+        if app.isolated { app.chats.review("File", "Example.blood\nTest document", false); return }
+        let path = choose_text(app.panel.window)
+        if path.is_empty() { return }
+        let (text, issue) = file_preview(path)
+        if issue.is_empty() { app.chats.review("File", text, false) }
+        else { app.chats.notice = move issue }
+    } else if cmd == "/paste" {
+        let text = if app.isolated { "Synthetic clipboard 🍁" } else { clipboard_text(app.panel.window) }
+        app.chats.review("Clipboard", text, false)
+    } else if cmd == "/pc" && std.text.ascii_lower_str(arg) == "status" {
+        let value = if app.isolated { "Synthetic PC readings" } else { machine_text(app.machine) }
+        app.chats.review("PC status", value, false)
+    } else { app.chats.notice = "Unknown command. Use /help or // to send literally." }
+    if typed && !app.chats.notice.is_empty() && cmd != "/copy" && cmd != "/export" {
+        app.chats.threads[id].draft = raw.clone()
+        let _ = Win.set_text(app.chats.input, wide(raw))
+    }
+}
+
+fn Desktop.show_sheet(mut app: Desktop, height: i32, dpi: u32) needs { Win, Gdi } {
+    let c = app.chats.input
+    if c != 0 { let _ = Win.show(c, 0) }
+    let bounds = Rect { l: 23, t: if app.chats.sheet.kind == .Mode { 216 } else { 173 }, r: app.panel.width - 23, b: height - 79 }
+    if app.chats.preview == 0 {
+        app.chats.preview = edit_field(app.panel.window, app.chats.font, dpi, bounds, 100000, true)
+        if app.chats.preview == 0 { app.close_sheet(); app.chats.notice = "Preview unavailable."; return }
+        let _ = Win.send(app.chats.preview, 0x00cf, 1, 0)
+    }
+    let h = app.chats.preview
+    if app.chats.sheet.refresh {
+        let text = app.chats.sheet.text.replace("\r\n", "\n").replace("\n", "\r\n")
+        if Win.set_text(h, wide(text)) == 0 || app.chats.sheet.kind == .Approval && read_field(h) != text {
+            app.close_sheet()
+            app.chats.notice = "Could not display the complete review. No action ran."
+            return
+        }
+        app.chats.sheet.refresh = false
+        if !app.hidden { app.panel.active = true }
+    }
+    field_colors(h, palette(app.options.theme()))
+    let _ = Win.position(h, 0, px(bounds.l, dpi), px(bounds.t, dpi), px(bounds.width(), dpi),
+        px(bounds.height(), dpi), 0x0054)
+}
+
+fn draw_sheet(c: Canvas, p: Palette, s: Sheet) needs { Gdi } {
+    let dpi = c.dpi
+    let w = logical(c.width, dpi)
+    let h = logical(c.height, dpi)
+    c.label(scaled(20, 65, w - 90, 99, dpi), s.label, p.text, 16, 0)
+    c.label(scaled(w - 85, 65, w - 20, 99, dpi), "Back", p.accent, 13, 2)
+    if s.kind == .Mode {
+        c.label(scaled(21, 104, w - 20, 127, dpi), s.note, p.soft, 12, 0)
+        c.rounded(19, 128, w - 137, 161, 7, p.tint)
+        c.rounded(w - 131, 128, w - 19, 161, 7, p.well)
+        c.label(scaled(29, 128, w - 143, 161, dpi), "Connections & desktop   ›", p.accent, 13, 0)
+        c.label(scaled(w - 131, 128, w - 19, 161, dpi), "Hardware   ›", p.accent, 13, 1)
+        c.rounded(19, 169, w - 19, 204, 7, p.well)
+        c.label(scaled(29, 169, w - 29, 204, dpi), "Diagnostics   ›", p.accent, 13, 0)
+        c.label(scaled(139, 169, w - 29, 204, dpi), "Tools & theme sync", p.soft, 12, 2)
+    } else if s.inspection.index >= 0 { draw_inspection(c, p, s, w, h) }
+    else { c.paragraph(scaled(20, 102, w - 20, 164, dpi), s.note, p.soft, 12) }
+    c.fill(scaled(19, if s.kind == .Mode { 212 } else { 169 }, w - 19, h - 75, dpi), p.well)
+    if s.kind != .Info {
+        let left = if s.kind == .Approval { "Decline" } else if s.kind == .NewChat || s.kind == .Mode { "Cancel" }
+            else if s.attached { "Detach" } else { "Discard" }
+        let right = if s.kind == .Mode { if s.attached { "Turn off YOLO" } else { "Turn on YOLO" } }
+            else if s.kind == .Approval { "Approve once" } else if s.kind == .NewChat { "Clear and start" }
+            else if s.attached { "Keep attached" } else { "Attach to message" }
+        c.label(scaled(19, h - 58, w - 200, h - 19, dpi), left, p.text, 13, 1)
+        let box = scaled(w - 190, h - 58, w - 19, h - 19, dpi)
+        c.fill(box, p.accent)
+        c.label(box, right, p.panel, 13, 1)
+    }
+}

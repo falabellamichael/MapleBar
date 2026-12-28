@@ -1,0 +1,112 @@
+namespace maple
+
+fn Chat.choices(c: Chat, follow: bool) -> Vec<ToolSpec> {
+    if c.run.writing || follow && c.run.single { return [] }
+    if !follow && !c.run.focus.is_empty() {
+        if tool_index(c.run.tools, c.run.focus) is .Some(i) { return [c.run.tools[i].clone()] }
+        return []
+    }
+    c.run.tools.clone()
+}
+
+fn Desktop.new_proposal(mut app: Desktop) {
+    let id = app.chats.active.to_u64()
+    app.chats.threads[id].route_proposal()
+    if app.chats.threads[id].run.step != .Execute { app.review_tool() }
+    app.dirty = true
+}
+
+fn Desktop.stop_run(mut app: Desktop, i: u64, cancel: std.sync.Atomic<u64>) {
+    let pending = app.chats.threads[i].pending
+    let tool = app.chats.threads[i].working
+    if pending != 0 || tool != 0 {
+        let ticket = if pending != 0 { pending } else { tool }
+        cancel.store(ticket, .Release)
+        app.chats.threads[i].stopping = true
+        if tool != 0 && app.window_action.ticket == tool {
+            app.window_action = WindowAction {}
+            app.chats.threads[i].finish_action(tool, "", "")
+        }
+    } else if app.chats.threads[i].run.step != .Idle {
+        app.chats.threads[i].run = ToolRun {}
+        app.chats.threads[i].proposal = Proposal {}
+        app.chats.notice = "Task stopped."
+    }
+    app.dirty = true
+}
+
+fn Desktop.change_mode(mut app: Desktop, enabled: bool, cancel: std.sync.Atomic<u64>) needs { std.sys.Fs } {
+    if enabled && app.chats.busy() { app.chats.notice = "Finish the current task first."; return }
+    if !enabled && app.options.yolo {
+        for i in 0..app.chats.threads.len() {
+            if app.chats.threads[i].busy() { app.stop_run(i, cancel) }
+        }
+    }
+    app.options.yolo = enabled
+    if !app.isolated && !save_options(mut app.options) {
+        app.options.yolo = false
+        app.chats.notice = "Save failed. Automatic mode is off for this session."
+    } else { app.chats.notice = if enabled { "YOLO enabled for new requests." } else { "Review on." } }
+    app.dirty = true
+}
+
+fn Desktop.advance_task(mut app: Desktop, jobs: std.sync.Channel<Job>, reads: std.sync.Channel<ReadRequest>,
+    cancel: std.sync.Atomic<u64>) needs { Win, Shell, Gdi, Vault, Meters, std.sys.Fs, std.sys.Env } {
+    if !app.running { return }
+    if app.chats.mode_change || app.chats.disable_auto {
+        let enable = !app.chats.disable_auto
+        app.chats.mode_change = false
+        app.chats.disable_auto = false
+        app.change_mode(enable, cancel)
+    }
+    if app.chats.sheet.kind == .Hardware && app.chats.hardware.requested { app.queue_hardware(jobs) }
+    if app.chats.links.request != .Idle { app.advance_connection(jobs) }
+    if app.chats.writing.send { app.submit_writing(jobs) }
+    if app.chats.quick >= 0 {
+        let row = app.chats.quick
+        app.chats.quick = -1
+        app.start_shortcut(row)
+    }
+    if app.chats.send || app.chats.stop { app.send_chat(jobs, cancel) }
+    let i = app.chats.active.to_u64()
+    let step = app.chats.threads[i].run.step
+    if step == .Resolve { app.resolve_post(jobs) }
+    else if app.chats.approved {
+        app.chats.approved = false
+        if !app.chats.threads[i].busy() { app.execute_tool(jobs, reads) }
+    } else if step == .Execute || step == .Continue {
+        if !app.options.yolo || !app.chats.threads[i].run.automatic || app.chats.threads[i].stopping {
+            app.stop_run(i, cancel)
+        } else if step == .Execute {
+            app.execute_tool(jobs, reads)
+        } else {
+            let _ = app.ask_model(jobs, true)
+            app.dirty = true
+        }
+    }
+    if app.panel.page == 0 && app.chats.sheet.kind == .Closed { app.show_result() }
+}
+
+fn Desktop.mode_page(mut app: Desktop) {
+    let on = app.options.yolo
+    let state = if on { "YOLO is on" } else { "Review is on" }
+    let text = "YOLO applies to new requests in all chats. Maple can run tools without asking, including tools that change files, send mail or delete events. AI-requested tool results can share private information with the selected provider.\r\n\r\nMaple pauses for review before repeating an action or after 12 actions. Stop ends the current request. Click YOLO in the header to switch back to review."
+    if app.isolated { text.push("\r\n\r\nThis preview uses sample results. External actions and real provider requests are disabled.") }
+    app.chats.sheet = Sheet { kind: .Mode, label: "Maple AI settings", text: move text, note: move state, attached: on }
+    app.dirty = true
+}
+
+test "automatic follow up uses only the original model and catalog, with direct results kept local" {
+    let c = Chat { model: "first", tools: pc_tools(), attachment: "pending", draft: "draft" }
+    c.begin_turn(.Direct, true)
+    c.model = "changed"
+    c.tools.clear()
+    assert c.run.model == "first" && c.choices(true).len() == pc_tools().len()
+    c.proposal = Proposal { name: "pc_status" }
+    c.route_proposal()
+    c.begin_action(Proposal { name: "pc_status" }, 7, "")
+    c.finish_action(7, "private output", "")
+    assert !c.busy() && c.request("") == "[]" && !c.transcript(0, false).contains("private output")
+    assert c.transcript(0, false).contains("pc_status")
+    assert c.draft == "draft" && c.attachment == "pending"
+}

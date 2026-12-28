@@ -1,0 +1,97 @@
+namespace maple
+
+// Drive both the chart and the editor via HWND messages on the test desktop.
+// Keep the pending chat draft throughout this round trip.
+priv fn press_calendar(h: u64, r: Rect) -> bool needs { Win } {
+    Win.post(h, 0x202, 0, (((r.t + r.b) / 2).to_u64() << 16) | ((r.l + r.r) / 2).to_u64()) != 0
+}
+
+fn Desktop.probe_planner(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated { return false }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    let panel = app.panel.window
+    let view = app.panel.view
+    let data = view.data
+    let d = app.panel.surface.dpi
+    let edit = app.editor
+    if step == 120 {
+        return app.panel.page == 0 && Win.post(app.side.window, 0x202, 0, (px(45, d).to_u64() << 16) | 3) != 0
+    }
+    if step == 121 || step == 134 {
+        if app.panel.page != 1 || view.week != (step == 134) { return false }
+        for b in view.buttons {
+            if b.action == .View(step == 121) { return press_calendar(panel, b.r) }
+        }
+        return false
+    }
+    if step == 122 {
+        if !view.week || data.selected != data.today { return false }
+        return Win.post(panel, 0x100, 34, 0) != 0
+    }
+    if step == 123 {
+        if data.selected != data.today + 7 { return false }
+        return Win.post(panel, 0x100, 84, 0) != 0
+    }
+    if step == 124 {
+        let r = view.schedule.box
+        if data.selected != data.today || r.height() < 64 || view.schedule.from != 8 { return false }
+        return app.probe_click(r.l + 4, r.t + 1)
+    }
+    if step == 125 {
+        if !edit.opened || !edit.calendar || edit.fields.len() != 7 ||
+            read_field(edit.fields[3]) != std.time.format_date(civil(view.schedule.monday)) ||
+            read_field(edit.fields[5]) != "08:00" || read_field(edit.fields[6]) != "09:00" { return false }
+        let _ = Win.set_text(edit.fields[0], wide("Draft for review"))
+        return press_calendar(edit.window, duration_box(1).pixels(edit.surface.dpi))
+    }
+    if step == 126 {
+        if read_field(edit.fields[6]) != "08:30" { return false }
+        return press_calendar(edit.window, date_button(3).pixels(edit.surface.dpi))
+    }
+    if step == 127 {
+        if edit.date_field != 3 || edit.picker.buttons.len() != 46 { return false }
+        return Win.post(edit.window, 0x100, 34, 0) != 0
+    }
+    if step == 128 {
+        if edit.picker.data.month != day_number(std.time.add_months(civil(month_start(view.schedule.monday)), 1)) { return false }
+        return press_calendar(edit.window, edit.picker.buttons[14].r)
+    }
+    if step == 129 {
+        let next = day_number(std.time.add_months(civil(month_start(view.schedule.monday)), 1))
+        let expected = std.time.format_date(civil(next - next % 7 + 14))
+        if edit.date_field != 0 || read_field(edit.fields[3]) != expected || read_field(edit.fields[4]) != expected ||
+            read_field(edit.fields[0]) != "Draft for review" { return false }
+        return Win.post(edit.fields[4], 0x100, 115, 0) != 0
+    }
+    if step == 130 {
+        if edit.date_field != 4 { return false }
+        return Win.post(edit.window, 0x100, 27, 0) != 0
+    }
+    if step == 131 {
+        if edit.date_field != 0 || !edit.opened || read_field(edit.fields[3]) != read_field(edit.fields[4]) { return false }
+        return Win.post(edit.fields[4], 0x100, 27, 0) != 0
+    }
+    if step == 132 {
+        if edit.opened || !view.week { return false }
+        for b in view.buttons {
+            if b.action is .Item(i) && data.items[i.to_u64()].title == "Design review" {
+                return press_calendar(panel, b.r)
+            }
+        }
+        return false
+    }
+    if step == 133 {
+        if data.detail < 0 || data.items[data.detail.to_u64()].title != "Design review" { return false }
+        return Win.post(panel, 0x100, 27, 0) != 0
+    }
+    if step == 135 {
+        if view.week || data.selected != data.today || data.detail != -1 { return false }
+        return Win.post(panel, 0x20a, 0xff880000, (px(110, d).to_u64() << 16) | 80) != 0
+    }
+    if step == 136 {
+        if data.month != day_number(std.time.add_months(civil(month_start(data.today)), 1)) { return false }
+        return Win.post(app.side.window, 0x202, 0, (px(16, d).to_u64() << 16) | 3) != 0
+    }
+    app.panel.page == 0 && read_field(app.chats.input) == CONTINUE_GOAL
+}

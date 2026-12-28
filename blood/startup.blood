@@ -1,0 +1,101 @@
+namespace maple
+
+fn request_exit() -> u8 needs { Win } {
+    let event = Win.open_event(2, 0, wide(STOP_NAME))
+    if event == 0 { return 1 }
+    defer { let _ = Win.close(event) }
+    if Win.signal(event) != 0 { 0 } else { 2 }
+}
+
+@derive(Copy, Eq)
+enum RunMode { Desktop, Preview, Probe }
+
+fn desktop(dir: str, mode: RunMode) -> u8
+    needs { Win, Shell, Gdi, Meters, Sources, Vault, Http, Appearance, Mixer, Devices, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let isolated = mode != .Desktop
+    let com = !isolated && Win.initialize_com(0, 2) >= 0
+    defer { if com { Win.close_com() } }
+    let mutex: u64 = 0
+    let stop: u64 = 0
+    defer {
+        if stop != 0 { let _ = Win.close(stop) }
+        if mutex != 0 { let _ = Win.close(mutex) }
+    }
+    let state = ""
+    let options = Options {}
+    if !isolated {
+        let name = wide(INSTANCE)
+        mutex = Win.mutex(0, 0, name)
+        let existing = Win.error()
+        if mutex == 0 { return 2 }
+        if existing == 183 { return 0 }
+        stop = Win.event(0, 1, 0, wide(STOP_NAME))
+        if stop == 0 { return 3 }
+        let root = std.os.env("LOCALAPPDATA") ?? ""
+        if root.is_empty() { return 4 }
+        state = std.path.join(root, "MapleBar")
+        std.sys.Fs.make_dir_all(state)?
+        options = load_options(std.path.join(state, "preferences.json"))
+    }
+    let atom = register_windows()
+    if atom == 0 { return 5 }
+    let callback = Win.message(wide("MapleBar.AppBarCallback"))
+    let created = Win.message(wide("TaskbarCreated"))
+    if callback == 0 || created == 0 { return 6 }
+    if mode != .Probe { return run_once(dir, atom, callback, created, state, move options, stop, mode)? }
+    let baseline: u32 = 0
+    let user: u32 = 0
+    for i in 0..3 {
+        let code = run_once(dir, atom, callback, created, "", Options {}, 0, mode)?
+        if code != 0 { return code }
+        let count = Win.resources(Win.this_process(), 0)
+        let windows = Win.resources(Win.this_process(), 1)
+        if i == 0 { baseline = count; user = windows }
+        else if count > baseline || windows > user { return 15 }
+    }
+    0
+}
+
+priv fn run_once(dir: str, atom: u64, callback: u32, created: u32, state: str, move options: Options,
+    stop: u64, mode: RunMode) -> u8
+    needs { Win, Shell, Gdi, Meters, Sources, Vault, Http, Appearance, Mixer, Devices, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let isolated = mode != .Desktop
+    let initial = Win.resources(Win.this_process(), 0)
+    let top = tool_window(atom, if isolated { "Maple Bar · Blood preview" } else { "Maple Bar" }, 0)
+    let side = tool_window(atom, "Maple Sidebar", top)
+    let popup = tool_window(atom, "Maple Bar Menu", top)
+    let panel = tool_window(atom, "Maple AI", top)
+    let editor = tool_window(atom, "New note", top)
+    if top == 0 || side == 0 || popup == 0 || panel == 0 || editor == 0 {
+        for h in [editor, panel, popup, side, top] { if h != 0 { let _ = Win.destroy(h) } }
+        return 7
+    }
+    let before = display().work
+    let a = load_art(dir, options.theme())
+    let layout = strip_layout(1920, 96, options)
+    let allow_claim = !isolated && std.text.trim(std.os.env("RUSTYFILES_SET_WORKAREA") ?? "") == "0"
+    let profile = if isolated { "" } else { std.path.join(std.os.env("LOCALAPPDATA") ?? "", "Vivaldi/User Data/Default") }
+    let page: i32 = if options.sidebar && options.pinned { 0 } else { -1 }
+    let chats = chat_state(options)
+    let app = Desktop {
+        chats: move chats,
+        profile: move profile, panel: Panel { window: panel, page }, editor: Editor { window: editor },
+        dir: dir.clone(), state: state.clone(), options: move options, isolated, hidden: mode == .Probe,
+        top: Dock { window: top, edge: .Top, callback }, side: Dock { window: side, edge: .Left, callback },
+        popup, taskbar: created, stop, claim: WorkClaim { enabled: allow_claim }, art: move a, layout: move layout
+    }
+    if app.art.dc == 0 { app.close(); return 8 }
+    if !isolated { app.hotkey = Win.hotkey(top, JUMP, 0x4009, 0x4a) != 0 }
+    app.schedule_theme(false)
+    let outcome = app.sampling()
+    app.close()
+    if mode == .Probe {
+        let final = Win.resources(Win.this_process(), 0)
+        let work_same = display().work == before
+        std.sys.Stdio.write_out("Hidden desktop result $outcome, step ${app.probe_step}, phase ${app.probe_calendar}, readings ${app.sample_count}, GDI $initial -> $final, work area unchanged $work_same\n")?
+        if !work_same { return 16 }
+    }
+    outcome
+}

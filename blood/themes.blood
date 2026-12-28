@@ -1,0 +1,80 @@
+namespace maple
+
+// Preserve BarTheme ordinals and the original brushes in Win32 COLORREF order.
+struct Palette {
+    name: str, text: u32, soft: u32, accent: u32, stroke: u32,
+    panel: u32, tint: u32, well: u32, plots: [u32; 6]
+}
+
+fn palette(theme: i32) -> Palette {
+    match theme {
+        0 => Palette {
+            name: "Maple Sunset", text: 0x2A2238, soft: 0x3B4675, accent: 0x1139A7,
+            stroke: 0x9CB9E5, panel: 0xEEF8FF, tint: 0xD0E6FF, well: 0xE1F1FF,
+            plots: [0x1946BB, 0x5A2DAF, 0x716E12, 0x975176, 0x7C541F, 0x0B48A6]
+        },
+        1 => Palette {
+            name: "Maple Dusk", text: 0xDEF1FF, soft: 0xADBDE2, accent: 0x6DB2FF,
+            stroke: 0x625073, panel: 0x2B202B, tint: 0x3D3049, well: 0x322638,
+            plots: [0x63AFFF, 0x9A92FF, 0xDBDE76, 0xFFAED5, 0xFFCB98, 0x78ABF5]
+        },
+        2 => Palette {
+            name: "Sakura Light", text: 0x291D22, soft: 0x605560, accent: 0x501CA5,
+            stroke: 0xDFD6E2, panel: 0xFFFFFF, tint: 0xEEE4FC, well: 0xF9F6FC,
+            plots: [0x612EB4, 0x60347F, 0x644446, 0x58376A, 0x624A33, 0x4C189A]
+        },
+        3 => Palette {
+            name: "Sakura Dark", text: 0xFFFFFF, soft: 0xC9C9C9, accent: 0xFFFFFF,
+            stroke: 0x535353, panel: 0x070707, tint: 0x303030, well: 0x191919,
+            plots: [0xFFFFFF, 0xE3E3E3, 0xC9C9C9, 0xEEEEEE, 0xFFFFFF, 0xDADADA]
+        },
+        4 => Palette {
+            name: "Tokyo Night", text: 0xFFF3F3, soft: 0xECBAB6, accent: 0xFFABB9,
+            stroke: 0x814949, panel: 0x2C1110, tint: 0x613334, well: 0x421D1C,
+            plots: [0xFFE558, 0xBC80FF, 0xFFA1C0, 0xFF9E82, 0xD9F363, 0xDBABFF]
+        },
+        5 => Palette {
+            name: "Pepsi Light", text: 0x471D07, soft: 0x7A5538, accent: 0xAB4906,
+            stroke: 0xE8C59E, panel: 0xFFFBF6, tint: 0xFFECD9, well: 0xFFF5EA,
+            plots: [0xB75807, 0x4018C8, 0x766700, 0xA33F57, 0x873E14, 0x512AA4]
+        },
+        6 => Palette {
+            name: "Coca-Cola Dark", text: 0xEBF3FF, soft: 0xB9B6E3, accent: 0x716AFF,
+            stroke: 0x3C3175, panel: 0x120D18, tint: 0x2B2051, well: 0x1B132B,
+            plots: [0x6564FF, 0x82ABFF, 0xAEDEFF, 0xFFA9E1, 0xB191FF, 0x69CFFF]
+        },
+        7 => Palette {
+            name: "Iced Capp Light", text: 0x27323B, soft: 0x495C6B, accent: 0x355C7A,
+            stroke: 0xB1CCDE, panel: 0xFFFFFF, tint: 0xD3E7F3, well: 0xF4F9FC,
+            plots: [0x376286, 0x5C438B, 0x636913, 0x824E68, 0x766036, 0x2A5B80]
+        },
+        8 => Palette {
+            name: "Espresso Dark", text: 0xDAF0FF, soft: 0x96BADE, accent: 0x6BB5F7,
+            stroke: 0x3B5070, panel: 0x11151D, tint: 0x263149, well: 0x1A2130,
+            plots: [0x6CB5FF, 0x798DF4, 0xBDD597, 0xFFC5DF, 0xE8CAA7, 0x8EDDFF]
+        },
+        9 => Palette {
+            name: "Lemonade Light", text: 0x141518, soft: 0x123F71, accent: 0x005689,
+            stroke: 0x46C8E2, panel: 0xE8FCFE, tint: 0x8AF0FE, well: 0xC3F9FE,
+            plots: [0x005689, 0x4431B2, 0x587104, 0x995923, 0x346516, 0x103E94]
+        },
+        _ => Palette {
+            name: "Poison Dart Frog", text: 0xFAF7E0, soft: 0xC8BA80, accent: 0xFFF000,
+            stroke: 0x675220, panel: 0x100A04, tint: 0x39290C, well: 0x291C0A,
+            plots: [0xFFF000, 0x815DFF, 0x14FF39, 0x00E6FF, 0xF8BD38, 0xEADE80]
+        }
+    }
+}
+
+fn theme_number(dusk: bool, sakura: bool, tokyo: bool, family: str) -> i32 {
+    if tokyo { return 4 }
+    let dark: i32 = if dusk { 1 } else { 0 }
+    if family == "Nature" { return 9 + dark }
+    if family == "Soda" { return 5 + dark }
+    if family == "Coffee" { return 7 + dark }
+    if sakura { 2 + dark } else { dark }
+}
+
+fn night(theme: i32) -> bool {
+    match theme { 1 | 3 | 4 | 6 | 8 | 10 => true, _ => false }
+}

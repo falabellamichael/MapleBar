@@ -1,0 +1,158 @@
+namespace maple
+
+fn Desktop.open_commands(mut app: Desktop, query: str) needs { Win } {
+    let id = app.chats.active.to_u64()
+    if app.chats.sheet.kind != .Closed || app.chats.busy() { return }
+    if !app.chats.threads[id].proposal.name.is_empty() { app.review_tool(); return }
+    app.draft()
+    app.chats.picker = false
+    app.chats.launcher = slash_palette(app.chats.threads[id].tools, query)
+    app.chats.sheet = Sheet { kind: .Commands }
+    app.panel.active = true
+    app.dirty = true
+}
+
+fn Desktop.show_commands(mut app: Desktop, height: i32, dpi: u32) needs { Win } {
+    let box = command_layout(app.panel.width, height, true)
+    if app.chats.work.command == 0 {
+        app.chats.work.command = edit_field(app.panel.window, app.chats.font, dpi, box.query, 11000, false)
+        let h = app.chats.work.command
+        if h == 0 { app.close_sheet(); app.chats.notice = "Command box unavailable."; return }
+        let _ = Win.set_text(h, wide(app.chats.launcher.query))
+        let _ = Win.send(h, 0xb1, 0, 0xffffffff)
+    }
+    position_input(app.chats.work.command, box.query, palette(app.options.theme()), dpi)
+}
+
+fn Desktop.update_query(mut app: Desktop, h: u64) needs { Win } {
+    let modal = app.chats.sheet.kind == .Commands
+    let query = std.text.trim_start(read_field(h))
+    if !modal && (!query.starts_with("/") || query.starts_with("//") || query.contains("\n") ||
+                  query.len() > 256 || app.chats.busy() || app.chats.sheet.kind != .Closed) {
+        if app.chats.launcher.opened { app.chats.launcher = SlashPalette {}; app.dirty = true }
+        return
+    }
+    if app.chats.launcher.opened {
+        if app.chats.launcher.query == query { return }
+        app.chats.launcher.filter(query)
+    } else {
+        let id = app.chats.active.to_u64()
+        app.chats.launcher = slash_palette(app.chats.threads[id].tools, query)
+    }
+    app.chats.picker = false
+    app.dirty = true
+}
+
+fn Desktop.accept_command(mut app: Desktop, fill: bool) needs { Win, std.sys.Fs } {
+    let menu = app.chats.launcher
+    if menu.selected < 0 || menu.selected.to_u64() >= menu.rows.len() { return }
+    let row = menu.catalog.items[menu.rows[menu.selected.to_u64()]]
+    let modal = app.chats.sheet.kind == .Commands
+    let path = "/${row.path}"
+    if fill || row.section == "Group" {
+        let h = if modal { app.chats.work.command } else { app.chats.input }
+        let _ = Win.set_text(h, wide("$path "))
+        let _ = Win.send(h, 0xb1, path.len() + 1, path.len() + 1)
+        app.update_query(h)
+        app.panel.active = true
+        return
+    }
+    let (entry, _) = menu.catalog.resolve(menu.query)
+    let raw = if entry.path == row.path && menu.query.starts_with("/") { menu.query.clone() } else { path.clone() }
+    if modal { app.close_sheet() }
+    app.command(raw, !modal, true)
+}
+
+fn Desktop.command_keys(mut app: Desktop, m: Message) -> bool needs { Win, Shell, std.sys.Fs } {
+    let modal = app.chats.sheet.kind == .Commands
+    if m.window == 0 || (if modal { m.window != app.chats.work.command }
+        else { app.chats.sheet.kind != .Closed || m.window != app.chats.input }) { return false }
+    if m.id == 0x20a && app.chats.launcher.opened {
+        let delta = ((m.w >> 16) & 65535).to_i16().to_i32()
+        let height = logical(app.panel.surface.height, app.panel.surface.dpi)
+        return app.command_mouse(m.id, 0, 0, delta, height)
+    }
+    if m.id == 0x100 {
+        if (m.w == 75 || m.w == 191) && Shell.key_state(17) < 0 {
+            if modal { app.close_sheet() } else { app.open_commands("/") }
+            return true
+        }
+        if app.chats.launcher.opened {
+            if m.w == 27 {
+                if modal { app.close_sheet() } else { app.chats.launcher = SlashPalette {}; app.dirty = true }
+                return true
+            }
+            let height = logical(app.panel.surface.height, app.panel.surface.dpi)
+            let rows = std.num.max(1i32, command_layout(app.panel.width, height, modal).rows)
+            let delta = match m.w { 38 => -1i32, 40 => 1i32, 33 => -rows, 34 => rows, _ => 0i32 }
+            if delta != 0 { app.chats.launcher.navigate(delta, rows); app.dirty = true; return true }
+            if m.w == 9 { app.accept_command(true); return true }
+            if m.w == 13 && (app.hidden || Shell.key_state(16) >= 0) {
+                if app.chats.launcher.navigated { app.accept_command(false); return true }
+                let raw = app.chats.launcher.query.clone()
+                let (exact, rest) = app.chats.launcher.catalog.resolve(raw)
+                if !modal && (raw == "/" || exact.section == "Group" && rest.is_empty()) { return false }
+                if modal {
+                    if !exact.path.is_empty() && exact.section != "Group" {
+                        let cmd = if raw.starts_with("/") { raw.clone() } else { "/$raw" }
+                        app.close_sheet()
+                        app.command(cmd, false, true)
+                    } else if !app.chats.launcher.rows.is_empty() {
+                        let row = app.chats.launcher.catalog.items[app.chats.launcher.rows[0]]
+                        app.accept_command(row.tool.is_empty() && row.section != "Group")
+                    }
+                    return true
+                }
+                // A partial inline match only completes the text. Sending an exact
+                // command uses the same route as clicking Send in the composer.
+                if exact.path.is_empty() && !app.chats.launcher.rows.is_empty() {
+                    app.accept_command(true)
+                    return true
+                }
+            }
+        }
+    }
+    if modal {
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+        if query_changed(m) { app.update_query(m.window) }
+        return true
+    }
+    false
+}
+
+fn query_changed(m: Message) -> bool {
+    m.id == 0x102 || m.id == 0x302 || m.id == 0x300 || m.id == 0x304 ||
+        m.id == 0x100 && (m.w == 46 || m.w == 8 || m.w == 86 || m.w == 88 || m.w == 90)
+}
+
+fn Desktop.command_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, wheel: i32, height: i32) -> bool needs { Win, std.sys.Fs } {
+    if !app.chats.launcher.opened { return false }
+    let modal = app.chats.sheet.kind == .Commands
+    if !modal && app.chats.sheet.kind != .Closed { return false }
+    let box = command_layout(app.panel.width, height, modal)
+    let total = app.chats.launcher.rows.len().to_i32()
+    if msg == 0x20a {
+        let n = std.num.max(1i32, box.rows)
+        let top = std.num.clamp(app.chats.launcher.first - wheel / 40, 0, std.num.max(0i32, total - n))
+        app.chats.launcher.first = top
+        app.chats.launcher.selected = std.num.clamp(app.chats.launcher.selected, top, top + n - 1)
+        app.chats.launcher.navigated = true
+        app.dirty = true
+        return true
+    }
+    if modal && msg == 0x202 && y >= box.t && y < box.t + 44 && x >= box.r - 76 && x < box.r {
+        app.close_sheet()
+        return true
+    }
+    let hit = box.hit(x, y)
+    if hit >= 0 && hit + app.chats.launcher.first < total && (msg == 0x200 || msg == 0x202) {
+        let next = hit + app.chats.launcher.first
+        if next != app.chats.launcher.selected { app.dirty = true; app.chats.launcher.selected = next }
+        if msg == 0x202 { app.accept_command(false) }
+        return true
+    }
+    if modal || y >= box.t && y < box.b { return true }
+    if msg == 0x202 { app.chats.launcher = SlashPalette {}; app.dirty = true }
+    false
+}

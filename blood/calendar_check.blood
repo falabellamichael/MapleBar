@@ -1,0 +1,87 @@
+namespace maple
+
+// Shared by the isolated preview and screenshot tests. Never injected
+// into a real browser calendar or passed to the event submission worker.
+fn sample_calendar(mut a: Agenda) {
+    let base = a.today * DAY_US
+    let week = (a.today - a.today % 7) * DAY_US
+    let half = CAL_HOUR / 2
+    a.items.push(Entry { title: "Studio week", start: week, end: week + 3 * DAY_US, all_day: true,
+        place: "Maple Studio", body: "Open studio, project reviews and workshops." })
+    a.items.push(Entry { title: "Coffee with Sam", start: base + 18 * half, end: base + 19 * half, place: "Oak Street Café" })
+    a.items.push(Entry { title: "Design review", start: base + 21 * half, end: base + 24 * half,
+        place: "Studio 3  ·  North wing", body: "Review the winter collection and choose a cover.\n\nBring the new paper samples and the short list of photographs.\n\nNext steps\nShare the final layout with the print shop." })
+    a.items.push(Entry { title: "Lunch", start: base + 25 * half, end: base + 27 * half, place: "The Atrium" })
+    a.items.push(Entry { title: "Focus time", start: base + 29 * half, end: base + 33 * half, place: "Home office" })
+    a.items.push(Entry { title: "Swim", start: base + 35 * half, end: base + 37 * half, place: "West pool" })
+    for i in 0..7 {
+        let day = week + i.to_i64() * DAY_US
+        if day == base { continue }
+        let names = ["Planning", "Review", "Team", "Yoga", "Demo", "Brunch", "Hike"]
+        let when = [20i64, 26, 24, 17, 29, 22, 18]
+        let start = day + when[i] * half
+        a.items.push(Entry { title: names[i].clone(), start, end: start + 3 * half })
+    }
+    for offset in [-12i64, -8, 7, 10] {
+        let day = base + offset * DAY_US
+        let title = match offset { -12 => "Run", -8 => "Dinner", 7 => "Flight", _ => "Market" }
+        a.items.push(Entry { title, start: day + 20 * half, end: day + 23 * half })
+    }
+    a.items.push(Entry { title: "Winter break", start: base + 11 * DAY_US, end: base + 15 * DAY_US, all_day: true })
+    a.items.sort_by_key() { e => e.start }
+}
+
+priv fn calendar_targets(v: Planner, c: Canvas) -> bool {
+    for i in 0..v.buttons.len() {
+        let box = v.buttons[i].r
+        if box.l < px(16, c.dpi) || box.r > c.width - px(16, c.dpi) || box.t < 0 || box.b > c.height ||
+            box.width() <= 0 || box.height() <= 0 || v.hit((box.l + box.r) / 2, (box.t + box.b) / 2) != i.to_i32() { return false }
+        for j in 0..i {
+            let other = v.buttons[j].r
+            if box.l < other.r && box.r > other.l && box.b > other.t && box.t < other.b { return false }
+        }
+    }
+    true
+}
+
+fn check_planner(a: Atlas, o: Options, out: str, width: i32, height: i32, dpi: u32, label: str) -> u8
+    needs { Gdi, std.sys.Fs } {
+    let panel = Panel { window: 0, page: 1, width, surface: canvas(px(width, dpi), px(height, dpi), dpi) }
+    defer panel.surface.close()
+    let popup = label == "popup"
+    panel.view.data.init(.Events, LocalTime { year: 2026, month: 12, day: 16, hour: 11, minute: 15 })
+    sample_calendar(mut panel.view.data)
+    panel.view.choose_day(panel.view.data.today)
+    for mode in ["month", "week", "detail", "empty", "long"] {
+        if mode == "week" { panel.view.navigate(.View(true)) }
+        if mode == "detail" || mode == "long" {
+            for k in 0..panel.view.data.items.len() {
+                if panel.view.data.items[k].title == "Design review" {
+                    if mode == "long" {
+                        for _ in 0..40 { panel.view.data.items[k].body.push("\nWorkshop  ·  Review materials and notes.\n") }
+                    }
+                    panel.view.navigate(.Item(k.to_i32()))
+                    break
+                }
+            }
+        }
+        if mode == "empty" {
+            panel.view.navigate(.View(false))
+            panel.view.choose_day(panel.view.data.today - 13)
+        }
+        if popup {
+            panel.surface.fill(Rect { r: panel.surface.width, b: panel.surface.height }, palette(o.theme()).panel)
+            paint_planner(mut panel.view, panel.surface, o, 9, false)
+        } else { paint_panel(mut panel, a, o) }
+        if !calendar_targets(panel.view, panel.surface) { return 141 }
+        if mode == "month" && (panel.view.buttons.len() < 50 || panel.view.buttons[41].action != .Day(41)) { return 142 }
+        if mode == "week" && (panel.view.schedule.box.width() == 0 || panel.view.buttons[6].action != .Day(6)) { return 143 }
+        if mode == "long" {
+            if panel.view.detail_limit <= 0 { return 144 }
+            panel.view.navigate(.DetailScroll(panel.view.detail_limit))
+            if popup { paint_planner(mut panel.view, panel.surface, o, 9, false) } else { paint_panel(mut panel, a, o) }
+            if panel.view.detail_scroll <= 0 || !calendar_targets(panel.view, panel.surface) { return 145 }
+        } else if !label.is_empty() && !panel.surface.save(std.path.join(out, "calendar-$mode-$label.bmp")) { return 146 }
+    }
+    0
+}

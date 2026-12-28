@@ -1,0 +1,218 @@
+namespace maple
+
+struct RadeonSetting {
+    key: str, title: str, prefix: str, unit: str = "", choices: str = "", memory: bool = false
+}
+
+fn radeon_settings() -> Vec<RadeonSetting> {
+    [
+        RadeonSetting { key: "min", title: "Minimum core", prefix: "Minimum setting", unit: "MHz" },
+        RadeonSetting { key: "max", title: "Maximum core", prefix: "Maximum setting", unit: "MHz" },
+        RadeonSetting { key: "voltage", title: "Core voltage", prefix: "Voltage setting", unit: "mV" },
+        RadeonSetting { key: "power", title: "Power limit", prefix: "Power limit", unit: "%" },
+        RadeonSetting { key: "preset", title: "Radeon preset", prefix: "Preset", choices: "quiet balanced" },
+        RadeonSetting { key: "auto", title: "Automatic tuning", prefix: "Auto tuning", choices: "undervolt gpu vram" },
+        RadeonSetting { key: "reset", title: "Reset all Radeon tuning", prefix: "Factory tuning", choices: "factory" },
+        RadeonSetting { key: "vram", title: "Maximum VRAM clock", prefix: "Maximum VRAM", unit: "MHz", memory: true },
+        RadeonSetting { key: "timing", title: "VRAM timing", prefix: "VRAM timing", choices: "default fast", memory: true },
+        RadeonSetting { key: "zero", title: "Zero RPM", prefix: "Zero RPM", choices: "on off", memory: true },
+        RadeonSetting { key: "fan", title: "Fan curve", prefix: "Fan curve", memory: true }
+    ]
+}
+
+fn hardware_tools() -> Vec<ToolSpec> {
+    [
+        ToolSpec { name: "pc_gpu", fields: ["action", "mhz", "value"], local: true,
+            summary: "Radeon status, last_benchmark and compare_benchmarks read only. benchmark starts a short Vulkan FP32 and VRAM test only on explicit request. For check_ or set_ use min/max/vram with mhz, or voltage (mV), power (%), preset (quiet/balanced), auto (undervolt/gpu/vram), timing (default/fast), zero (on/off), fan (comma-separated C:% points) with value. check_ never applies. reset alone restores ALL factory settings." },
+        ToolSpec { name: "pc_ram", fields: ["action"], local: true,
+            summary: "System RAM status reads modules and transfer rates. open launches Ryzen Master for manual settings." }
+    ]
+}
+
+fn Commands.add_hardware(mut list: Commands, name: str) {
+    if name == "pc_ram" {
+        list.add("ram status", "Tool", "Show installed modules and transfer rates", name, "status")
+        list.add("ram open", "Tool", "Open AMD Ryzen Master", name, "open")
+        return
+    }
+    list.add("gpu status", "Tool", "Read clocks, limits and temperature", name, "status")
+    list.add("gpu last", "Tool", "Read the last saved GPU benchmark", name, "last_benchmark")
+    list.add("gpu compare", "Tool", "Compare previous GPU runs by voltage", name, "compare_benchmarks")
+    list.add("gpu benchmark", "Tool", "Run a short Vulkan FP32 and VRAM test", name, "benchmark")
+    for row in radeon_settings() {
+        let hint = std.text.trim("${row.title} ${row.unit}${row.choices}")
+        for verb in ["check", "set"] {
+            let path = if row.key == "reset" && verb == "set" { "gpu reset" } else { "gpu $verb ${row.key}" }
+            list.add(path, "Tool", hint, name, "${verb}_${row.key}")
+        }
+    }
+}
+
+fn hardware_rules(op: str) -> Vec<FieldRule> {
+    for row in radeon_settings() {
+        if row.key == "reset" || op != "check_${row.key}" && op != "set_${row.key}" { continue }
+        let rule = FieldRule { name: if row.unit == "MHz" { "mhz" } else { "value" }, required: true, max_size: 160 }
+        if !row.unit.is_empty() {
+            rule.kind = "integer"
+            rule.description = "Driver limit in ${row.unit}"
+            rule.positive = row.key != "power"
+        } else if row.key == "fan" { rule.description = "C:% pairs, comma separated" }
+        else { for word in std.text.split_whitespace(row.choices) { rule.choices.push(std.json.encode(word)) } }
+        return [move rule]
+    }
+    []
+}
+
+fn valid_curve(value: str) -> bool {
+    let temp: i64 = -1
+    let speed: i64 = -1
+    for item in std.text.split(value, ",") {
+        let .Ok(pt) = try std.text.split_once(item, ":") else { return false }
+        let c = std.num.parse_i64(pt.before) ?? -1
+        let pct = std.num.parse_i64(pt.after) ?? -1
+        if c <= temp || c > 200 || pct < 0 || pct > 100 || pct < speed { return false }
+        temp = c
+        speed = pct
+    }
+    temp >= 0
+}
+
+fn hardware_proposal(name: str, op: str, value: str = "") -> Proposal {
+    let args = "{\"action\":${std.json.encode(op)}"
+    if !value.is_empty() {
+        let key = if op.ends_with("_min") || op.ends_with("_max") || op.ends_with("_vram") { "mhz" } else { "value" }
+        args.push(",\"$key\":${std.json.encode(value)}")
+    }
+    args.push("}")
+    Proposal { name: name.clone(), local: true, args: move args }
+}
+
+// Canonicalize before automatic routing, review and duplicate detection. Never
+// let an extra component or a partial reset turn into a whole-card reset.
+fn hardware_plan(name: str, args: str) -> Proposal fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(args)
+    let op = "status"
+    let value = ""
+    let field = ""
+    while cursor.next_field()? is .Some(item) {
+        let key = item.key_str()?
+        if key == "action" { op = item.value.as_str()?; continue }
+        if name != "pc_gpu" || !field.is_empty() || key != "value" && key != "mhz" { return Proposal {} }
+        field = key.clone()
+        value = if item.value.kind()? == .Str { std.text.ascii_lower_str(std.text.trim(item.value.as_str()?)) }
+            else { "${item.value.as_i64()?}" }
+        if value.is_empty() || value.len() > 160 { return Proposal {} }
+    }
+    if !cursor.at_end() { return Proposal {} }
+    if op.is_empty() { op = "status" }
+    if op == "status" || name == "pc_ram" && op == "open" ||
+        name == "pc_gpu" && (op == "benchmark" || op == "last_benchmark" || op == "compare_benchmarks") {
+        if field.is_empty() { return hardware_proposal(name, op) }
+        return Proposal {}
+    }
+    if name != "pc_gpu" { return Proposal {} }
+    if op == "reset" { op = "set_reset" }
+    for row in radeon_settings() {
+        if op != "check_${row.key}" && op != "set_${row.key}" { continue }
+        if field == "mhz" && row.unit != "MHz" { return Proposal {} }
+        if row.key == "reset" && field.is_empty() { value = "factory" }
+        if row.key == "fan" {
+            if !valid_curve(value) { return Proposal {} }
+        } else if !row.choices.is_empty() {
+            if !std.text.split_whitespace(row.choices).contains(value) { return Proposal {} }
+        } else {
+            if value.starts_with("+") { value = value[1..].clone() }
+            let parsed: Option<i64> = try std.num.parse_i64(value)
+            let .Some(number) = parsed else { return Proposal {} }
+            if number < -100 || number > 99999 || number <= 0 && row.key != "power" { return Proposal {} }
+            value = "$number"
+        }
+        return hardware_proposal(name, op, value)
+    }
+    Proposal {}
+}
+
+priv fn one_of(list: Vec<str>, sample: str) -> bool { list.contains(sample) }
+
+fn hardware_command(raw: str) -> Proposal {
+    let text = clean_request(raw)
+    if text.is_empty() || text.len() > 300 { return Proposal {} }
+    let read = remove_prefix(remove_prefix(text, ["show ", "read ", "what's ", "what is "]), ["my ", "the "])
+    let query = remove_prefix(remove_prefix(read, ["check "]), ["my ", "the "])
+    let ram = remove_prefix(query, ["system "])
+    for target in ["ram", "memory"] {
+        if ram == target || ram.starts_with("$target ") && one_of(["status", "speed", "settings", "configuration", "modules"], ram[target.len() + 1..].clone()) {
+            return hardware_proposal("pc_ram", "status")
+        }
+    }
+    if one_of(["open ryzen master", "launch ryzen master", "open amd ryzen master", "launch amd ryzen master"], text) {
+        return hardware_proposal("pc_ram", "open")
+    }
+    for board in ["gpu", "radeon"] {
+        if read == "$board benchmark history" || read == "$board benchmark comparison" ||
+            remove_prefix(remove_prefix(text, ["compare "]), ["my ", "the "]) == "$board benchmarks" ||
+            one_of(["compare $board benchmark", "compare my $board benchmark", "compare the $board benchmark"], text) {
+            return hardware_proposal("pc_gpu", "compare_benchmarks")
+        }
+        if read == "last $board benchmark" || read == "latest $board benchmark" {
+            return hardware_proposal("pc_gpu", "last_benchmark")
+        }
+        if query.starts_with("$board ") && one_of(["status", "clock", "clocks", "clock speed", "frequency", "limits", "clock limits", "temperature"], query[board.len() + 1..].clone()) {
+            return hardware_proposal("pc_gpu", "status")
+        }
+    }
+    let history = remove_prefix(remove_prefix(read, ["last ", "latest "]), ["gpu ", "radeon "])
+    if one_of(["benchmark score", "benchmark scores", "benchmark result", "benchmark results", "benchmark metrics", "benchmark details"], history) {
+        return hardware_proposal("pc_gpu", "last_benchmark")
+    }
+    for target in ["vram", "gpu tuning", "radeon tuning"] {
+        if query == target || query.starts_with("$target ") && one_of(["status", "clock", "timing", "timings", "settings"], query[target.len() + 1..].clone()) {
+            return hardware_proposal("pc_gpu", "status")
+        }
+    }
+    let run = remove_prefix(remove_prefix(remove_prefix(text, ["run ", "start ", "do "]), ["a ", "the "]), ["quick ", "short ", "light "])
+    if one_of(["gpu benchmark", "radeon benchmark", "vram benchmark"], run) ||
+        begins(text, ["run", "start", "do"]) && one_of(["pc benchmark", "computer benchmark", "pc benchmark now", "computer benchmark now"], run) ||
+        text.starts_with("benchmark ") && one_of(["gpu", "pc", "computer"], remove_prefix(text[10..].clone(), ["my ", "the "])) {
+        return hardware_proposal("pc_gpu", "benchmark")
+    }
+    let (verb, tail) = command_parts(text)
+    if text == "check gpu reset" { return hardware_proposal("pc_gpu", "check_reset", "factory") }
+    if verb == "reset" || verb == "restore" {
+        let target = remove_prefix(remove_prefix(remove_prefix(tail, ["my ", "the "]), ["all "]), ["amd "])
+        let rest = remove_prefix(target, ["radeon gpu ", "gpu ", "radeon "])
+        if rest == target { return Proposal {} }
+        if rest.ends_with(" now") { rest = rest[..rest.len() - 4].clone() }
+        let end = remove_prefix(rest, ["tuning ", "settings "])
+        if rest == "tuning" || rest == "settings" || one_of(["to defaults", "to default", "to factory defaults", "to factory default"], end) {
+            return hardware_proposal("pc_gpu", "set_reset", "factory")
+        }
+        return Proposal {}
+    }
+    if !one_of(["check", "set", "change"], verb) || !any_term(tail, "gpu radeon vram") { return Proposal {} }
+    let op = if verb == "check" { "check" } else { "set" }
+    let body = remove_prefix(remove_prefix(tail, ["my ", "the "]), ["gpu ", "radeon "])
+    let (first, rest) = command_parts(body)
+    if one_of(["min", "max", "minimum", "maximum"], first) {
+        let clock = remove_prefix(remove_prefix(rest, ["gpu "]), ["core "])
+        let next = remove_prefix(clock, ["clock speed ", "frequency ", "clock "])
+        if clock == next { return Proposal {} }
+        body = "${first[..3].clone()} $next"
+    }
+    for label in ["vram timings", "vram timing", "vram clock", "vram frequency", "vram", "core voltage", "voltage",
+        "power limit", "zero rpm", "fan curve", "preset", "auto tuning", "min", "max"] {
+        if !body.starts_with("$label ") { continue }
+        let key = match label {
+            "vram timing" | "vram timings" => "timing", "vram" | "vram clock" | "vram frequency" => "vram",
+            "core voltage" | "voltage" => "voltage", "power limit" => "power", "zero rpm" => "zero",
+            "fan curve" => "fan", "auto tuning" => "auto", _ => label.clone()
+        }
+        let value = remove_prefix(body[label.len() + 1..].clone(), ["to "])
+        let unit = match key { "vram" | "min" | "max" => "mhz", "voltage" => "mv", "power" => "%", _ => "" }
+        if !value.ends_with(unit) || value.len() <= unit.len() { return Proposal {} }
+        value = std.text.trim(value[..value.len() - unit.len()])
+        let action = hardware_proposal("pc_gpu", "${op}_$key", value)
+        return hardware_plan("pc_gpu", action.args) ?? Proposal {}
+    }
+    Proposal {}
+}

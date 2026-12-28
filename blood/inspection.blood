@@ -1,0 +1,188 @@
+namespace maple
+
+// Keep only indices on an open inspection page. The active provider cannot
+// change while a sheet is open. No tool body enters the metadata serializer.
+struct Inspection {
+    index: i32 = -1, leg: u64 = 0, part: i32 = 0, tool: bool = false,
+    arguments: bool = false, result: bool = false, confirming: bool = false, feedback: str = ""
+}
+
+fn ChatMessage.tool_json(m: ChatMessage) -> str {
+    let t = m.trace
+    let body = "\"name\":${std.json.encode(t.name)},\"status\":${std.json.encode(t.status)},\"automatic\":${t.automatic}"
+    body.push(",\"requester\":${std.json.encode(t.requester)},\"runner\":${std.json.encode(t.runner)},\"shared\":${t.shared}")
+    body.push(",\"characters\":${t.chars},\"truncated\":${t.clipped},\"discarded\":${t.discarded}")
+    "{\"role\":\"tool\",\"at\":${std.json.encode(m.at)},\"elapsed_ms\":${m.elapsed_ms},\"tool\":{$body}}"
+}
+
+fn ChatMessage.measurement(m: ChatMessage) -> str {
+    let t = m.timing
+    let rate = t.sample()
+    let speed = if rate.ms > 0.0 { std.json.encode(1000.0 * rate.tokens / rate.ms) } else { "null" }
+    let first = if m.started != 0 && t.windows > 0 && t.first_ns >= m.started {
+        "${(t.first_ns - m.started) / 1000000}"
+    } else { "null" }
+    let total = if m.metered() { "${m.tokens()}" } else { "null" }
+    let fields = "\"input\":${m.in_count()},\"output\":${t.out_count()},\"elapsed_ms\":${m.elapsed_ms},\"total\":$total"
+    fields.push(",\"estimated_input\":${t.input < 0},\"estimated_output\":${t.output < 0 || t.estimated},\"estimated_total\":${m.metered() && m.estimated_total()}")
+    fields.push(",\"first_text_ms\":$first,\"tokens_per_second\":$speed,\"estimated_speed\":${rate.estimated}")
+    fields.push(",\"server_timing\":${rate.server},\"delivery\":${std.json.encode(t.delivery())},\"text_chunks\":${t.chunks},\"text_groups\":${t.windows}")
+    fields.push(",\"characters\":${t.chars},\"context_messages\":${m.context_count},\"offered_tools\":${m.offered_count}")
+    fields.push(",\"requested\":${std.json.encode(m.requested)},\"stage\":${std.json.encode(m.stage)},\"failed_or_stopped\":${!m.error.is_empty()}")
+    move fields
+}
+
+fn ChatMessage.metadata(m: ChatMessage, provider: i32) -> str {
+    if !m.trace.name.is_empty() { return m.tool_json() }
+    let head = "\"role\":\"assistant\",\"provider\":${std.json.encode(provider_name(provider))},\"at\":${std.json.encode(m.at)},\"model\":${std.json.encode(m.model)}"
+    "{$head,${m.measurement()}}"
+}
+
+fn ChatMessage.reply_info(m: ChatMessage, provider: i32) -> str {
+    let t = m.timing
+    let selected = if m.requested.is_empty() { m.model.clone() } else { m.requested.clone() }
+    let outcome = if m.error.is_empty() { "Completed" } else { "Failed or stopped" }
+    let text = "${provider_name(provider)}   ·   $outcome\n\nSelected    $selected"
+    if m.model != selected { text.push("\nReported    ${m.model}") }
+    if !m.stage.is_empty() { text.push("\nStage    ${m.stage}") }
+    let total = if m.metered() { token_count(m.tokens(), m.estimated_total()) } else { "Unknown" }
+    text.push("\nTurn started    ${m.at}\n\n${m.timing_text()}\nTotal tokens    $total")
+    if t.generation_ms > 0.0 { text.push("\nServer generation    ${tenths(t.generation_ms, false)} ms") }
+    if t.windows > 0 { text.push("\nText delivery span    ${tenths(t.span(), false)} ms") }
+    text.push("\n\nText chunks    ${t.chunks}\nArrival groups    ${t.windows}\nCharacters    ${t.chars}")
+    text.push("\nContext messages    ${m.context_count}\nTools offered    ${m.offered_count}")
+    text.push("\n\n~ marks estimates. Speed uses server timing when present. Visible speed starts after the first text group and needs three groups over at least 250 ms.")
+    move text
+}
+
+fn ChatMessage.tool_info(m: ChatMessage) -> str {
+    let t = m.trace
+    let scope = if t.shared { "Shared for follow-up" } else { "Local only" }
+    let state = if t.discarded { "Discarded" } else if t.clipped { "First 9,000 characters" }
+        else if !t.data.is_empty() { "Retained" } else { "No preview" }
+    let text = "${m.action_line()}\n\nRequested by    ${t.requester}\nRunner    ${t.runner}\nStarted    ${m.at}"
+    text.push("\n\nResult    $scope\nCharacters    ${t.chars}\nPreview    $state")
+    if !m.error.is_empty() { text.push("\n\n${m.error}") }
+    move text
+}
+
+fn Chat.discard_result(mut c: Chat, index: u64) -> bool {
+    if c.busy() || index >= c.messages.len() || c.messages[index].role != "tool" ||
+        c.messages[index].trace.data.is_empty() || !c.result_name.is_empty() { return false }
+    c.messages[index].trace.data = ""
+    c.messages[index].trace.discarded = true
+    // Direct commands can also place a second, local-only copy below the card.
+    if c.messages[index].trace.local_copy && index + 1 < c.messages.len() &&
+        c.messages[index + 1].role == "local" && c.messages[index + 1].local {
+        c.messages[index + 1].content = "Result discarded."
+    }
+    true
+}
+
+fn Chats.inspect_row(mut chats: Chats, index: u64, leg: u64, part: i32) {
+    let id = chats.active.to_u64()
+    if chats.busy() || index >= chats.threads[id].messages.len() { return }
+    let m = chats.threads[id].messages[index]
+    let tool = m.role == "tool" && !m.trace.name.is_empty() && m.trace.status != "Running"
+    if !tool && (m.role != "assistant" || m.local) { return }
+    let arguments = tool && !m.trace.arguments.is_empty() && m.trace.arguments != "{}"
+    let result = tool && !m.trace.data.is_empty()
+    let page = if part == 1 && arguments || part == 2 && result { part } else { 0 }
+    let note = if tool { "Local action history" } else { "Timing and tokens for this provider request" }
+    let body = ""
+    if page == 1 {
+        note = "Private arguments  ·  Review before copying"
+        body = m.trace.arguments.clone()
+    } else if page == 2 {
+        note = if m.trace.shared { "Shared with ${provider_name(chats.active)}" } else { "Local result" }
+        if m.trace.clipped { note.push("  ·  First 9,000 characters") }
+        body = m.trace.data.clone()
+    } else if tool { body = m.tool_info() }
+    else { body = m.reading(leg).reply_info(chats.active) }
+    let title = if tool { m.trace.name.clone() } else { "Request details" }
+    chats.sheet.inspection = Inspection { index: index.to_i32(), leg, part: page, tool, arguments, result }
+    chats.sheet.kind = .Info
+    chats.sheet.label = move title
+    chats.sheet.text = move body
+    chats.sheet.note = move note
+    chats.sheet.refresh = true
+}
+
+fn Desktop.inspection_back(mut app: Desktop) needs { Win } {
+    if app.chats.sheet.inspection.confirming {
+        app.chats.sheet.inspection.confirming = false
+    } else if app.chats.sheet.usage.opened {
+        if app.chats.preview != 0 {
+            let _ = Win.set_text(app.chats.preview, wide(""))
+            let _ = Win.show(app.chats.preview, 0)
+        }
+        app.chats.sheet.inspection = Inspection {}
+        app.chats.sheet.kind = .Usage
+        app.chats.sheet.text = ""
+        app.chats.sheet.note = ""
+        app.panel.active = true
+    } else { app.close_sheet() }
+    app.dirty = true
+}
+
+fn inspect_tab(w: i32, i: i32) -> Rect {
+    Rect { l: 19 + (w - 38) * i / 3, r: 19 + (w - 38) * (i + 1) / 3, t: 130, b: 161 }
+}
+
+fn draw_inspection(c: Canvas, p: Palette, s: Sheet, w: i32, h: i32) needs { Gdi } {
+    let item = s.inspection
+    let d = c.dpi
+    let note = if item.confirming { "Discard local result? Sent copies and attachments stay." }
+        else if !item.feedback.is_empty() { item.feedback.clone() } else { s.note.clone() }
+    if item.tool {
+        c.label(scaled(20, 97, w - 20, 128, d), note, p.soft, 12, 0)
+        for i in 0..3 {
+            let r = inspect_tab(w, i.to_i32())
+            let active = item.part == i.to_i32()
+            let enabled = i == 0 || i == 1 && item.arguments || i == 2 && item.result
+            if active { c.rounded(r.l, r.t, r.r, r.b, 8, p.tint) }
+            c.label(r.pixels(d), ["Overview", "Arguments", "Result"][i],
+                if active { p.accent } else if enabled { p.text } else { p.soft }, 12, 1, false, enabled)
+        }
+    } else { c.paragraph(scaled(20, 102, w - 20, 164, d), note, p.soft, 12) }
+    if item.part == 2 {
+        c.label(scaled(19, h - 58, w - 190, h - 19, d), if item.confirming { "Keep" } else { "Discard" }, p.text, 13, 1)
+    }
+    let label = if item.confirming { "Confirm discard" } else { ["Copy metadata", "Copy arguments", "Copy result"][item.part.to_u64()].clone() }
+    c.rounded(w - 182, h - 58, w - 19, h - 19, 9, p.accent)
+    c.label(scaled(w - 182, h - 58, w - 19, h - 19, d), label, p.panel, 13, 1)
+}
+
+fn Desktop.inspect_mouse(mut app: Desktop, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    let item = app.chats.sheet.inspection
+    let index = item.index.to_u64()
+    let part = item.part
+    let leg = item.leg
+    let id = app.chats.active.to_u64()
+    if index >= app.chats.threads[id].messages.len() { app.close_sheet(); return }
+    app.dirty = true
+    if y >= 65 && y < 99 && x >= w - 85 && x < w - 20 { app.inspection_back(); return }
+    if item.tool {
+        for i in 0..3 {
+            if inspect_tab(w, i.to_i32()).contains(x, y) && (i == 0 || i == 1 && item.arguments || i == 2 && item.result) {
+                app.chats.inspect_row(index, leg, i.to_i32())
+                return
+            }
+        }
+    }
+    if y < h - 58 || y >= h - 19 || x < 19 || x >= w - 19 { return }
+    if x < w - 190 && part == 2 {
+        app.chats.sheet.inspection.confirming = !item.confirming
+        return
+    }
+    if x < w - 182 { return }
+    if item.confirming {
+        if app.chats.threads[id].discard_result(index) { app.chats.inspect_row(index, leg, 0) }
+        return
+    }
+    let m = app.chats.threads[id].messages[index]
+    let value = if part != 0 { app.chats.sheet.text.clone() } else if item.tool { m.tool_json() }
+        else { m.reading(leg).metadata(app.chats.active) }
+    app.chats.sheet.inspection.feedback = if app.isolated { "Preview only  ·  Clipboard unchanged" }
+        else if copy_text(app.panel.window, value) { "Copied to clipboard" } else { "Clipboard unavailable" }
+}

@@ -1,0 +1,239 @@
+namespace maple
+
+@derive(Copy, Eq)
+enum Menu { Closed, Maple, Themes, Quick, Meter(i32), Personal(Page) }
+@derive(Copy, Eq)
+enum Choice {
+    Open(Menu), Theme(i32), Dark, Sidebar, Right, Refit, RepairTheme, RepairDock, Artwork, Graphs, Bits, Date, Clock, Seconds,
+    Preferences, Quit, Program(i32), TaskManager, Explorer, Settings
+}
+struct Row { box: Rect, title: str, value: str, choice: Choice }
+struct MenuModel {
+    page: Menu = .Closed, rows: Vec<Row> = [], header: str = "", suffix: str = "",
+    anchor: Rect = Rect {}, height: i32 = 44, scroll: i32 = 0, focus: i32 = -1,
+    previews: Vec<Atlas> = [], paths: Vec<str> = []
+}
+struct Machine {
+    cpu: str = "Processor", gpu: str = "Graphics", capacity: u64 = 0,
+    adapter: str = "Offline", latest: Sample = Sample {}
+}
+
+fn MenuModel.clear(mut model: MenuModel) needs { Gdi } {
+    for i in 0..model.previews.len() { model.previews[i].close() }
+    model.previews.clear()
+    model.paths.clear()
+    model.rows.clear()
+    model.page = .Closed
+    model.height = 44
+    model.scroll = 0
+    model.focus = -1
+    model.suffix = ""
+}
+
+fn MenuModel.add(mut model: MenuModel, title: str, value: str, choice: Choice) {
+    let r = Rect { l: 12, t: model.height, r: 326, b: model.height + 29 }
+    model.rows.push(Row { box: r, title: title.clone(), value: value.clone(), choice })
+    model.height += 29
+}
+
+priv fn enabled(flag: bool) -> str { if flag { "On" } else { "Off" } }
+
+fn MenuModel.settings(mut model: MenuModel, o: Options, level: i32, status: ThemeReport) {
+    model.header = "Maple Bar"
+    model.suffix = match o.theme() {
+        0 => "Sunset", 1 => "Dusk", 2 | 3 => "Cherry Blossom", 4 => "Tokyo",
+        5 | 6 => "Soda fountain", 7 | 8 => "Coffeehouse", _ => "Nature Pack"
+    }
+    model.add("Theme", "${palette(o.theme()).name}  ›", .Open(.Themes))
+    if !o.tokyo { model.add("Dark mode", enabled(o.dusk), .Dark) }
+    model.add("Sidebar", enabled(o.sidebar), .Sidebar)
+    if o.sidebar { model.add("Sidebar on right", enabled(o.right), .Right) }
+    model.add("Refit Maple", "↻", .Refit)
+    if status.enabled() {
+        model.add("Repair theme sync", if status.drift() { "Check   ›" } else { "›" }, .RepairTheme)
+        if status.live == .Different { model.add("Repair RustyFiles themes", "›", .RepairDock) }
+    }
+    let label = if o.theme() >= 5 { "Scenic artwork" } else if o.tokyo { "City artwork" } else { "Mountain artwork" }
+    model.add(label, enabled(o.art), .Artwork)
+    model.add("Live graphs", enabled(o.graphs), .Graphs)
+    model.add("Network in bits per second", enabled(o.bits), .Bits)
+    model.height += 9
+    model.add("Show date", enabled(o.date), .Date)
+    model.add("24-hour clock", enabled(o.clock24), .Clock)
+    model.add("Show seconds", enabled(o.seconds), .Seconds)
+    model.height += 9
+    model.add("Performance", "CPU · RAM · GPU", .Open(.Meter(0)))
+    if level < 2 { model.add("Storage", "Disk", .Open(.Meter(3))) }
+    if level < 1 { model.add("Network", "Traffic", .Open(.Meter(4))) }
+    model.add("Open preferences folder", "↗", .Preferences)
+    model.add("Quit Maple Bar", "", .Quit)
+}
+
+fn MenuModel.gallery(mut model: MenuModel, dir: str) needs { Gdi, std.sys.Fs } {
+    model.header = "Themes"
+    model.rows.push(Row { box: Rect { l: 248, t: 9, r: 326, b: 39 }, title: "", value: "‹ Back", choice: .Open(.Maple) })
+    for id in 0..11 { model.previews.push(load_art(dir, id.to_i32())) }
+    let order = [4i32, 9, 10, 5, 6, 7, 8, 2, 3, 0, 1]
+    for i in 0..order.len() {
+        let theme = order[i]
+        let left: i32 = if i == 0 || i % 2 == 1 { 13 } else { 172 }
+        let top: i32 = if i == 0 { 44 } else { 152 + (i.to_i32() - 1) / 2 * 91 }
+        let box = Rect { l: left, t: top, r: if i == 0 { 325 } else { left + 153 }, b: top + (if i == 0 { 84 } else { 65 }) }
+        model.rows.push(Row { box, title: palette(theme).name, value: "", choice: .Theme(theme) })
+        model.height = box.b
+    }
+}
+
+priv fn shortcut(app: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    for key in ["APPDATA", "ProgramData"] {
+        let root = std.os.env(key) ?? ""
+        if root.is_empty() { continue }
+        let base = std.path.join(root, "Microsoft/Windows/Start Menu/Programs")
+        for name in ["$app.lnk", "$app/$app.lnk"] {
+            let path = std.path.join(base, name)
+            if std.sys.Fs.exists(path) ?? false { return path }
+        }
+    }
+    ""
+}
+
+fn MenuModel.quick(mut model: MenuModel) needs { std.sys.Fs, std.sys.Env } {
+    model.header = "Quick launch"
+    model.suffix = "Local"
+    for name in ["OpenCode", "Hermes", "Visual Studio Code", "Vivaldi"] {
+        let link = shortcut(name)
+        if link.is_empty() { continue }
+        model.add(name, "↗", .Program(model.paths.len().to_i32()))
+        model.paths.push(move link)
+    }
+    model.height += 9
+    model.add("File Explorer", "↗", .Explorer)
+    model.add("Task Manager", "↗", .TaskManager)
+    model.add("Windows Settings", "↗", .Settings)
+}
+
+fn MenuModel.meter(mut model: MenuModel, channel: i32) {
+    model.header = match channel {
+        0 => "Processor", 1 => "Memory", 2 => "Graphics", 3 => "Storage", _ => channel_name(channel)
+    }
+    model.suffix = "Last 60 s"
+    model.height = 232
+    for i in 0..6 {
+        let other = i.to_i32()
+        if other != channel { model.add(channel_name(other), "", .Open(.Meter(other))) }
+    }
+    model.height += 9
+    model.add("Task Manager", "↗", .TaskManager)
+}
+
+fn MenuModel.prepare(mut model: MenuModel, page: Menu, anchor: Rect, dir: str, o: Options, level: i32, status: ThemeReport = ThemeReport {})
+    needs { Gdi, std.sys.Fs, std.sys.Env } {
+    model.clear()
+    model.anchor = anchor
+    model.page = page
+    match page {
+        .Closed => {}, .Maple => model.settings(o, level, status), .Themes => model.gallery(dir),
+        .Quick => model.quick(), .Meter(channel) => model.meter(channel),
+        .Personal(kind) => { model.height = if kind == .Events { 744 } else { 399 } }
+    }
+    model.height += 12
+}
+
+fn MenuModel.frame(model: MenuModel, top: Rect, screen: Rect, dpi: u32, sidebar: bool) -> Rect {
+    let width = if model.page == .Personal(.Events) { std.num.min(px(448, dpi), top.width() - px(if sidebar { 40 } else { 16 }, dpi)) } else { px(338, dpi) }
+    let pad = px(8, dpi)
+    let start = top.l + pad + (if sidebar { px(24, dpi) } else { 0 })
+    let end = std.num.max(start, top.r - pad - width)
+    let x = std.num.clamp(top.l + (model.anchor.l + model.anchor.r) / 2 - width / 2, start, end)
+    let offset = if (x + width / 2 - top.l - top.width() / 2).abs() < px(290, dpi) + width / 2 { 72 } else { 30 }
+    let y = top.t + px(offset, dpi)
+    Rect { l: x, t: y, r: x + width, b: std.num.min(screen.b - pad, y + px(model.height, dpi)) }
+}
+
+fn MenuModel.area(model: MenuModel, i: u64, dpi: u32) -> Rect {
+    let box = model.rows[i].box
+    scaled(box.l, box.t - model.scroll, box.r, box.b - model.scroll, dpi)
+}
+
+fn MenuModel.hit(model: MenuModel, x: i32, y: i32, dpi: u32) -> i32 {
+    for i in 0..model.rows.len() { if model.area(i, dpi).contains(x, y) { return i.to_i32() } }
+    -1
+}
+
+fn metric_text(h: History, channel: i32, bits: bool) -> str {
+    let x = h.value(channel, 0)
+    if channel < 4 { percent(x) } else { speed(x, bits) }
+}
+
+priv fn draw_performance(c: Canvas, channel: i32, o: Options, h: History, machine: Machine, offset: i32)
+    needs { Gdi } {
+    let p = palette(o.theme())
+    let color = p.plots[channel.to_u64()]
+    let name = match channel {
+        0 => machine.cpu.clone(), 1 => "Physical memory", 2 => machine.gpu.clone(),
+        3 => "Physical disks", _ => machine.adapter.clone()
+    }
+    let s = machine.latest
+    let detail = match channel {
+        0 => "Peak  ${percent(h.peak(0))}",
+        1 => "${size_text(s.used)} used   ·   ${size_text(s.total)} total",
+        2 => "VRAM   ${size_text(s.video)}  /  ${size_text(machine.capacity.to_f64())}",
+        3 => "R  ${size_text(s.read)}/s    W  ${size_text(s.write)}/s",
+        _ => "Peak  ${speed(h.peak(channel), o.bits)}"
+    }
+    let dpi = c.dpi
+    c.label(scaled(17, 43 - offset, 321, 64 - offset, dpi), name, p.soft, 12, 0, false, false)
+    c.label(scaled(17, 64 - offset, 321, 100 - offset, dpi), metric_text(h, channel, o.bits), color, 23, 0)
+    let r = scaled(13, 104 - offset, 325, 181 - offset, dpi)
+    c.fill(r, p.well)
+    plot(c, h, channel, r, color, true)
+    c.label(scaled(17, 187 - offset, 321, 217 - offset, dpi), detail, p.soft, 12, 0, false, false)
+}
+
+fn paint_menu(c: Canvas, a: Atlas, o: Options, model: MenuModel, h: History, machine: Machine) needs { Gdi } {
+    let p = palette(o.theme())
+    let dpi = c.dpi
+    let y = -model.scroll
+    c.fill(Rect { r: c.width, b: c.height }, p.stroke)
+    c.fill(Rect { l: 1, t: 1, r: c.width - 1, b: c.height - 1 }, p.panel)
+    a.draw(c, 0, scaled(16, y + 13, 36, y + 33, dpi))
+    c.label(scaled(43, y + 7, 207, y + 39, dpi), model.header, p.text, 16, 0)
+    c.label(scaled(190, y + 7, 320, y + 39, dpi), model.suffix, p.accent, 12, 2)
+    if model.page is .Meter(id) { draw_performance(c, id, o, h, machine, model.scroll) }
+    if model.page == .Themes {
+        let captions = ["Nature Pack", "Soda fountain", "Coffeehouse", "Japanese Cherry Blossom", "Maple"]
+        for i in 0..5 {
+            let top = y + 130 + i.to_i32() * 91
+            c.label(scaled(16, top, 322, top + 21, dpi), captions[i], p.soft, 11, 0)
+        }
+    }
+    for i in 0..model.rows.len() {
+        let row = model.rows[i]
+        let r = model.area(i, dpi)
+        if r.t >= c.height || r.b < 0 { continue }
+        let focus = model.focus == i.to_i32()
+        if row.choice is .Theme(theme) {
+            let chosen = theme == o.theme()
+            let t = palette(theme)
+            c.fill(r, if chosen || focus { p.accent } else { p.stroke })
+            let inset = px(if chosen || focus { 2 } else { 1 }, dpi)
+            let inside = Rect { l: r.l + inset, t: r.t + inset, r: r.r - inset, b: r.b - inset }
+            c.fill(inside, t.panel)
+            let picture = inside
+            picture.b -= px(23, dpi)
+            model.previews[theme.to_u64()].draw(c, 17, picture)
+            let line = Rect { l: r.l + px(6, dpi), t: picture.b, r: r.r - px(6, dpi), b: inside.b }
+            c.label(line, row.title, t.text, 12, 0)
+            if chosen { c.label(line, "✓", t.accent, 14, 2) }
+            continue
+        }
+        if focus { c.fill(r, p.tint) }
+        let line = r
+        line.l += px(6, dpi)
+        line.r -= px(6, dpi)
+        c.label(line, row.title, p.text, 13, 0, false, false)
+        let value = row.value.clone()
+        if model.page is .Meter && row.choice is .Open(.Meter(id)) { value = metric_text(h, id, o.bits) }
+        c.label(line, value, if value == "Off" { p.soft } else { p.accent }, 12, 2)
+    }
+}

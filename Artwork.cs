@@ -106,6 +106,7 @@ internal sealed class Paint(BarTheme theme)
 internal sealed class Panorama(Paint palette) : FrameworkElement
 {
     public double LeftEnd, MidLeft, MidRight, RightStart;
+    internal bool ExportDirect { get; init; }
     public static readonly Geometry Leaf=Geometry.Parse("M50 1 L59 20 68 15 63 43 76 30 79 37 96 33 90 51 98 54 73 73 76 82 52 78 53 98 47 98 48 78 24 82 27 73 2 54 10 51 4 33 21 37 24 30 37 43 32 15 41 20 Z");
     static readonly Geometry Veins=Geometry.Parse("M50 15 L52 67 84 43 52 72 50 86 48 72 16 43 48 67Z");
     static readonly Geometry Bird=Geometry.Parse("M0 1 Q3 0 5 3 Q6 0 10 0");
@@ -126,6 +127,8 @@ internal sealed class Panorama(Paint palette) : FrameworkElement
     {
         double w=ActualWidth,h=ActualHeight;
         if(w<=0||h<=0)return;
+        // The atlas exporter already draws into a bitmap. Avoid rasterizing it twice.
+        if (ExportDirect) { DrawScene(dc,w,h); return; }
         // Redraw the static scene only when the layout, DPI or theme changes.
         // A graph tick can then composite the strip without rasterizing its ridges.
         var dpi=VisualTreeHelper.GetDpi(this);

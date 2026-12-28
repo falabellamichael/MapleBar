@@ -1,0 +1,168 @@
+namespace maple
+
+fn check_player(script: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !script.replace("\\", "/").ends_with("/TestSpotify.mjs") { return 83 }
+    let root = std.os.env("ProgramFiles") ?? ""
+    let system = std.os.env("SystemRoot") ?? ""
+    let h = Helper { node: std.path.join(root, "nodejs/node.exe"), environment: ["SystemRoot=$system"] }
+    let call = media_command("Play Example 🍁 on Spotify")
+    let play = spotify_plan(call.name, call.args) ?? SpotifyPlan {}
+    let (data, issue) = spotify_pipe(h, script, play) { false }
+    if !issue.is_empty() || !data.contains("Example 🍁") { return 84 }
+    let pause = spotify_plan("spotify_playback", "{\"action\":\"pause\"}") ?? SpotifyPlan {}
+    if (spotify_pipe(h, script, pause) { false }).1.is_empty() { return 85 }
+    let volume = spotify_plan("spotify_playback", "{\"action\":\"volume\",\"level\":99}") ?? SpotifyPlan {}
+    if !(spotify_pipe(h, script, volume) { false }).1.contains("reported 100%") { return 86 }
+    let queue = spotify_plan("spotify_playback", "{\"action\":\"queue_move\",\"queue_position\":3,\"destination_position\":0}") ?? SpotifyPlan {}
+    if !(spotify_pipe(h, script, queue) { false }).0.contains("moved") { return 87 }
+    let devices = spotify_plan("spotify_devices", "{}") ?? SpotifyPlan {}
+    let (list, problem) = spotify_pipe(h, script, devices) { false }
+    if !problem.is_empty() || !(spotify_summary("spotify_devices", list) ?? "").contains("Connect 35%") { return 88 }
+    if (spotify_pipe(h, script, devices) { true }).1.is_empty() { return 89 }
+    std.sys.Stdio.write_out("Spotify fixture passed. Framing, cancellation, devices, queue, single play, unverified pause and rounded level.\n")?
+    if std.sys.Fs.exists(SPOTIFY_SERVER) ?? false {
+        h.environment.push("MAPLE_TEST_FACTORY=yes")
+        let (result, error) = spotify_pipe(h, script, play) { false }
+        if !error.is_empty() || !result.contains("Example 🍁") || !flag(std.json.Cursor.new(result), "verified") { return 90 }
+        std.sys.Stdio.write_out("Installed Spotify MCP server factory passed with an offline player and synthetic catalog.\n")?
+    }
+    0
+}
+
+fn Desktop.probe_media(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.chats.active != API || !app.options.yolo { return false }
+    if app.chats.busy() { return true }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    if step == 69 {
+        if app.chats.sheet.kind != .Closed || !app.chats.threads[4].proposal.name.is_empty() { return false }
+        app.chats.command = "/audio volume 101"
+        return true
+    }
+    if step == 70 || step == 71 {
+        if app.chats.sheet.kind != .ToolForm || app.chats.form.boxes.len() != 2 { return false }
+        let level = app.chats.form.boxes[0]
+        let name = app.chats.form.boxes[1]
+        if read_field(level) != "101" || !read_field(name).is_empty() { return false }
+        if step == 71 {
+            if app.chats.form.error.is_empty() { return false }
+            let _ = Win.set_text(level, wide("31"))
+            let _ = Win.set_text(name, wide("Spotify"))
+        }
+        return Win.post(name, 0x100, 13, 0) != 0
+    }
+    if step == 72 || step == 73 {
+        let n = app.chats.threads[4].messages.len()
+        if n < 2 || app.chats.sheet.kind != .Closed { return false }
+        let answer = app.chats.threads[4].messages[n - 1]
+        let expected = if step == 72 { "Spotify · Windows mixer 31%" } else { "Sample PC · computer · active · Connect 42%" }
+        if !answer.local || !answer.content.contains(expected) || app.chats.threads[4].request("").contains(expected) { return false }
+        if step == 72 {
+            let _ = Win.set_text(app.chats.input, wide("Spotify devices"))
+            return Win.post(app.chats.input, 0x100, 13, 0) != 0
+        }
+        app.chats.command = "/spotify queue-move 3 0"
+        return true
+    }
+    if step == 74 {
+        if app.chats.sheet.kind != .ToolForm || app.chats.form.boxes.len() != 3 ||
+            read_field(app.chats.form.boxes[0]) != "3" || read_field(app.chats.form.boxes[1]) != "0" { return false }
+        return Win.post(app.chats.form.boxes[0], 0x100, 27, 0) != 0
+    }
+    false
+}
+
+test "Windows audio accepts whole percentages, preserves mute and prefers a unique active session" {
+    let request = audio_args("{\"action\":\"volume\",\"app\":\"Spotify.exe\",\"level\":0}")?.0
+    assert request.app == "Spotify.exe" && request.level == 0
+    assert request.matches(AudioReading { level: 0, muted: true })
+    assert !request.matches(AudioReading { level: 1, muted: false })
+    for raw in ["{\"action\":\"volume\"}", "{\"action\":\"volume\",\"level\":101}", "{\"action\":\"volume\",\"level\":1.5}",
+        "{\"action\":\"mute\",\"app\":\"  \"}", "{\"action\":\"mute\",\"app\":\".exe\"}", "{\"action\":\"delete\"}"] {
+        assert !audio_args(raw)?.1.is_empty()
+    }
+    let choice = AudioChoice {}
+    choice.consider(0, 2)
+    assert choice.index == -1
+    choice.consider(1, 0)
+    choice.consider(2, 0)
+    assert choice.ambiguous
+    choice.consider(3, 1)
+    choice.consider(4, 0)
+    assert !choice.ambiguous && choice.index == 3 && choice.active
+    choice.consider(5, 1)
+    assert choice.ambiguous
+}
+
+test "Windows mixer and Spotify Connect use different volume targets and full commands only" {
+    for text in ["Windows volume", "Show my speaker volume?", "What's the volume?"] {
+        let op = desktop_command(text)
+        assert op.name == "pc_audio" && !op.args.contains("app") && op.args.contains("status")
+    }
+    for text in ["Spotify volume", "mute Spotify", "set Spotify mixer to 25 percent"] {
+        let op = desktop_command(text)
+        assert op.name == "pc_audio" && op.args.contains("Spotify")
+    }
+    for text in ["set volume to 28% on Spotify", "Spotify volume 28", "change the Spotify volume to 28 percent"] {
+        let op = desktop_command(text)
+        assert op.name == "spotify_playback" && spotify_plan(op.name, op.args)?.level == 28
+    }
+    for text in ["explain mute spotify", "please do not pause spotify", "pause spotify then open a file", "set volume to -5",
+        "play Example and then stop on Spotify", "say Windows volume", "volume 80% and save", "mute", "pause"] {
+        assert media_command(text).name.is_empty()
+    }
+    assert media_command("What's playing on Spotify?").name == "spotify_now_playing"
+    assert media_command("Please list Spotify devices").name == "spotify_devices"
+    assert media_command("skip to the next song on Spotify").args.contains("next")
+    assert media_command("Spotify play spotify:track:AbC123").args.contains("AbC123")
+    assert media_command("Play Example on Spotify").args.contains("Example")
+    assert media_command("Could you please play Example on Spotify?").args.contains("Example")
+    assert media_rules("pc_audio", "volume")[0].help() == "0 to 100"
+}
+
+test "player targets, URI validation and readback guard against a wrong device or a silent mismatch" {
+    let player = "{\"device_id\":\"one\",\"device_type\":\"computer\",\"is_active\":true,\"is_local\":true}"
+    let devices = "{\"devices\":[$player]}"
+    assert spotify_target(devices, "")?.local && spotify_target(devices, "pc")?.local && spotify_target(devices, "one")?.local
+    assert !spotify_target(devices, "phone")?.local && spotify_target("{\"devices\":[$player,$player]}", "")?.ambiguous
+    assert !spotify_target(devices.replace("true", "false"), "")?.local
+    assert spotify_uri("https://open.spotify.com/track/Example01?x=1") && spotify_uri("spotify:track:Test")
+    assert !spotify_uri("spotify:artist:Test", "track") && !spotify_uri("https://not.example/track/Test")
+    assert first_spotify_uri("[{\"uri\":\"spotify:artist:Test\"}]", "track")?.is_empty()
+    let plan = spotify_plan("spotify_playback", "{\"action\":\"volume\",\"level\":12}")?
+    assert !spotify_verified(plan, "{\"verified_after_write\":true,\"actual_volume\":13}").1.is_empty()
+    assert spotify_verified(plan, "{\"verified_after_write\":true,\"actual_volume\":12}").1.is_empty()
+    assert !spotify_verified(plan, "{\"actual_volume\":12}").1.is_empty()
+}
+
+test "audio and all Spotify operation forms share validation with model proposals" {
+    let tools = pc_tools()
+    let catalog = command_catalog(tools)
+    for item in player_actions() {
+        let (entry, _) = catalog.resolve("/spotify ${item.key.replace("_", "-")}")
+        assert entry.operation == item.key && entry.tool == "spotify_playback"
+        let spec = tools[tool_index(tools, entry.tool) ?? 0]
+        let form = tool_form(entry, spec, "")
+        for rule in form.rules {
+            if !rule.required { continue }
+            let sample = match rule.name {
+                "level" => "75", "device" => "pc", "position" => "1:20", "enabled" => "yes",
+                "mode" => "track", "rate" => "1.5", "queue_position" => "3", "destination_position" => "0", _ => "Sample"
+            }
+            form.values.insert(rule.name.clone(), sample.clone())
+        }
+        let (action, issue) = form.bind(tools)
+        assert issue.is_empty() && action.name == "spotify_playback"
+        assert spotify_plan(action.name, action.args)?.op == item.key
+    }
+    for arg in ["-1", "101", "0.5", "1e2"] {
+        let (entry, _) = catalog.resolve("/audio volume")
+        let form = tool_form(entry, tools[tool_index(tools, entry.tool) ?? 0], arg)
+        assert form.bind(tools).0.name.is_empty()
+    }
+    for args in ["{\"action\":\"speed\",\"rate\":0}", "{\"action\":\"queue_move\",\"queue_position\":1}",
+        "{\"action\":\"pause\",\"level\":3}", "{\"action\":\"repeat\",\"mode\":\"all\"}",
+        "{\"action\":\"play\",\"uri\":\"spotify:track:Bad/Other\"}", "{\"action\":\"volume\",\"level\":101}"] {
+        assert !spotify_plan("spotify_playback", args)?.issue.is_empty()
+    }
+}

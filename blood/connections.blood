@@ -1,0 +1,208 @@
+namespace maple
+
+const VIVALDI_CONNECT: str = "chrome-extension://cimoohehieeoabocnihoplboagcejpnj/maple-connect.html"
+
+@derive(Copy, Eq)
+enum LinkAction { Idle, Verify, Forget, Reconnect }
+
+struct ConnectionView {
+    provider: i32 = -1, selected: i32 = 0, url: u64 = 0, password: u64 = 0,
+    files: ConnectionFiles = ConnectionFiles {}, root: str = "", notice: str = "",
+    request: LinkAction = .Idle, ticket: u64 = 0, sealed: Vec<u8> = [],
+    confirm_forget: bool = false, http_warning: str = "", saved: bool = false
+}
+
+fn ConnectionView.clear_password(view: ConnectionView) needs { Win } {
+    if view.password == 0 { return }
+    let _ = Win.set_text(view.password, wide(""))
+    let _ = Win.send(view.password, 0x00cd, 0, 0)
+}
+
+fn ConnectionView.clear(mut view: ConnectionView) needs { Win } {
+    view.clear_password()
+    if view.password != 0 { let _ = Win.destroy(view.password) }
+    if view.url != 0 { let _ = Win.destroy(view.url) }
+    view.sealed.zeroize()
+    view = ConnectionView {}
+}
+
+fn Desktop.connection_page(mut app: Desktop, note: str = "") needs { Win } {
+    app.close_sheet()
+    app.draft()
+    app.chats.picker = false
+    app.chats.sheet = Sheet { kind: .Connections, attached: app.isolated }
+    app.chats.links.selected = app.chats.active
+    app.chats.links.notice = note.clone()
+}
+
+fn Desktop.setup_key(mut app: Desktop, provider: i32) needs { Win, std.sys.Fs } {
+    if provider != API && provider != COHERE { return }
+    app.close_sheet()
+    let view = ConnectionView { provider }
+    if app.isolated {
+        view.saved = app.chats.demo_keys[(provider - COHERE).to_u64()]
+        view.root = if provider == API { "https://example.test/v1" } else { COHERE_ROOT }
+    } else {
+        view.files = connection_files(app.state, provider)
+        if view.files.provider != provider { app.connection_page("Could not read the saved settings."); return }
+        view.root = view.files.root()
+        view.saved = view.files.key.present || view.files.url.present
+    }
+    app.chats.links = move view
+    app.chats.sheet = Sheet { kind: .Connect, attached: app.isolated }
+}
+
+fn Desktop.pick_connection(mut app: Desktop, index: i32) needs { Win, std.sys.Fs } {
+    if app.chats.links.ticket != 0 || app.chats.busy() { return }
+    if index >= 0 && index <= DEVIN {
+        app.close_sheet()
+        app.switch_chat(index)
+        app.chats.reload = true
+    } else if index == COHERE || index == API { app.setup_key(index) }
+    else if index == 5 { app.chats.links.request = .Reconnect }
+    else if index == 6 {
+        app.force = true
+        app.fitting = true
+        app.chats.links.notice = "Refitting the bars and panel."
+    } else if index == 7 { app.toggle_discord() }
+    else if index == 8 {
+        app.close_sheet()
+        app.chats.reload = true
+    }
+    app.dirty = true
+}
+
+fn Desktop.forget_key(mut app: Desktop) needs { Win, std.sys.Fs } {
+    let id = app.chats.links.provider
+    if !app.chats.links.saved || id != COHERE && id != API { return }
+    if !app.chats.links.confirm_forget {
+        app.chats.links.confirm_forget = true
+        app.chats.links.http_warning = ""
+        app.chats.links.notice = "Choose Forget again to remove this saved connection."
+        return
+    }
+    if app.isolated { app.chats.demo_keys[(id - COHERE).to_u64()] = false }
+    else {
+        let issue = app.chats.links.files.commit("", [], true)
+        if !issue.is_empty() { app.chats.links.notice = move issue; return }
+    }
+    let i = id.to_u64()
+    app.chats.threads[i].loading = 0
+    app.chats.threads[i].attempted = true
+    app.chats.threads[i].catalog = Catalog { issue: "Check the connection before sending." }
+    app.connection_page(if app.isolated { "Sample connection removed." }
+        else { "Saved connection removed. Environment keys are unchanged." })
+}
+
+fn Desktop.queue_connection(mut app: Desktop, jobs: std.sync.Channel<Job>, action: LinkAction)
+    needs { Win, Shell, Vault, Meters, std.sys.Fs, std.sys.Env } {
+    let provider = app.chats.links.provider
+    let tabs = action == .Reconnect
+    let ticket = std.sync.next_unique_id()
+    let request = Request { root: "", path: "", timeout: 25000 }
+    if tabs {
+        if app.chats.sheet.kind != .Connections { return }
+        if !app.isolated {
+            let key = bridge_key()
+            if key.is_empty() { app.chats.links.notice = "Pair Vivaldi AI Panel first."; return }
+            if !open_vivaldi(app.panel.window, VIVALDI_CONNECT) {
+                key.zeroize()
+                app.chats.links.notice = "Could not open Vivaldi."
+                return
+            }
+            request = Request { root: BRIDGE, local: true, token: move key, path: "/api/mcp",
+                body: rpc_payload("vivaldi_list_tabs", "{}"), timeout: 20000 }
+        }
+    } else {
+        if app.chats.sheet.kind != .Connect || provider != API && provider != COHERE { return }
+        app.chats.links.confirm_forget = false
+        if !app.isolated {
+            let root = if provider == API { std.text.trim(read_field(app.chats.links.url)) } else { COHERE_ROOT }
+            let raw = read_field(app.chats.links.password)
+            defer raw.zeroize()
+            let token = std.text.trim(raw)
+            let issue = key_problem(provider, root, token)
+            if !issue.is_empty() {
+                token.zeroize()
+                app.chats.links.clear_password()
+                app.chats.links.notice = move issue
+                return
+            }
+            if remote_http(root) && app.chats.links.http_warning != root {
+                token.zeroize()
+                app.chats.links.http_warning = move root
+                app.chats.links.notice = "HTTP sends the key unencrypted. Use HTTPS or confirm below."
+                return
+            }
+            app.chats.links.clear_password()
+            app.chats.links.http_warning = ""
+            let sealed = protected_bytes(token, true)
+            if sealed.is_empty() {
+                token.zeroize()
+                app.chats.links.notice = "Windows could not protect the key."
+                return
+            }
+            app.chats.links.sealed = move sealed
+            app.chats.links.root = root.clone()
+            request.root = move root
+            request.path = catalog_path(provider)
+            request.token = move token
+        } else { app.chats.links.clear_password() }
+    }
+    let job = Job { ticket, provider, http: move request, isolated: app.isolated, model: "", messages: "",
+        program_files: "", link: if tabs { .Tabs } else { .Verify } }
+    if jobs.try_send(move job) is .Err {
+        app.chats.links.sealed.zeroize()
+        app.chats.links.notice = "Connection queue busy. Try again."
+        return
+    }
+    app.chats.links.ticket = ticket
+    app.chats.links.notice = if tabs { "Checking Vivaldi tabs…" } else { "Checking chat models…" }
+}
+
+fn Desktop.advance_connection(mut app: Desktop, jobs: std.sync.Channel<Job>)
+    needs { Win, Shell, Vault, Meters, std.sys.Fs, std.sys.Env } {
+    let action = app.chats.links.request
+    app.chats.links.request = .Idle
+    if action == .Idle || app.chats.links.ticket != 0 || app.chats.busy() { return }
+    app.dirty = true
+    if action == .Forget { app.forget_key() }
+    else { app.queue_connection(jobs, action) }
+}
+
+fn Desktop.connection_result(mut app: Desktop, d: Delivery) needs { Win, std.sys.Fs } {
+    if d.ticket == 0 || d.ticket != app.chats.links.ticket || d.provider != app.chats.links.provider { return }
+    app.chats.links.ticket = 0
+    app.dirty = true
+    if !d.issue.is_empty() {
+        app.chats.links.sealed.zeroize()
+        app.chats.links.notice = d.issue.clone()
+        return
+    }
+    if d.link == .Tabs && app.chats.sheet.kind == .Connections {
+        app.chats.links.notice = if app.isolated { "Sample tab check complete. Vivaldi stayed closed." }
+            else { "Vivaldi tabs responded. Refreshing tools." }
+        app.chats.reload = true
+        return
+    }
+    if d.link != .Verify || app.chats.sheet.kind != .Connect || d.verified.ids.is_empty() ||
+        d.provider != COHERE && d.provider != API { return }
+    if app.isolated { app.chats.demo_keys[(d.provider - COHERE).to_u64()] = true }
+    else {
+        let issue = app.chats.links.files.commit(app.chats.links.root, app.chats.links.sealed, false)
+        app.chats.links.sealed.zeroize()
+        if !issue.is_empty() { app.chats.links.notice = move issue; return }
+    }
+    let i = d.provider.to_u64()
+    let current = app.chats.threads[i].model.clone()
+    app.chats.threads[i].loading = 0
+    app.chats.threads[i].attempted = true
+    app.chats.threads[i].catalog = d.verified.clone()
+    if app.isolated { app.chats.threads[i].refresh_tools(quick_tools(), "") }
+    app.close_sheet()
+    app.switch_chat(d.provider)
+    if !d.verified.names.contains(current) { app.choose_model(d.verified.ids[0]) }
+    if !app.isolated { app.chats.reload = true }
+    app.chats.notice = if app.isolated { "Sample verified. Nothing was saved." }
+        else { "${provider_name(d.provider)} saved. ${d.verified.ids.len()} chat models." }
+}

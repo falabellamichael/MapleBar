@@ -1,0 +1,217 @@
+namespace maple
+
+// The same rectangles drive painting, mouse hit tests and keyboard navigation.
+@derive(Copy, Eq)
+enum Action { Maple, Palette, Packages, Apps, Notes, Tasks, Bell, Calendar, Meter(i32), Assistant, Agenda, NewNote }
+
+@derive(Copy)
+struct Button { area: Rect, action: Action }
+
+struct StripLayout {
+    buttons: Vec<Button> = [], left: i32, middle: i32, middle_end: i32, right: i32, level: i32
+}
+
+fn two(value: u16) -> str {
+    if value < 10 { "0$value" } else { "$value" }
+}
+
+fn clock_text(time: LocalTime, o: Options, level: i32) -> str {
+    let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let months = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let s = ""
+    if level >= 2 && o.date {
+        s.push("${weekdays[time.weekday.to_u64()]} ${time.day} ${months[time.month.to_u64()]}   ")
+    }
+    if o.clock24 { s.push(two(time.hour)) }
+    else { s.push("${(time.hour + 11) % 12 + 1}") }
+    s.push(":${two(time.minute)}")
+    if o.seconds { s.push(":${two(time.second)}") }
+    if !o.clock24 { s.push(if time.hour < 12 { " AM" } else { " PM" }) }
+    move s
+}
+
+priv fn has_graph(o: Options, level: i32, channel: i32) -> bool {
+    o.graphs && (if channel >= 4 { level >= 4 }
+        else { level >= 2 && (channel != 3 || level >= 3) })
+}
+
+priv fn meter_width(o: Options, level: i32, channel: i32) -> i32 {
+    let padding: i32 = if level >= 4 { 20 } else if level >= 2 { 14 } else if level == 1 { 10 } else { 6 }
+    let value: i32 = if channel >= 4 { 76 } else if level > 0 { 32 } else { 29 }
+    let label: i32 = if channel < 4 && level >= 2 { 31 } else { 0 }
+    let plot_width: i32 = if !has_graph(o, level, channel) { 0 } else if level == 4 { 68 } else { 44 }
+    padding + value + label + plot_width + 18
+}
+
+fn scaled(left: i32, top: i32, right: i32, bottom: i32, dpi: u32) -> Rect {
+    Rect { l: px(left, dpi), t: px(top, dpi), r: px(right, dpi), b: px(bottom, dpi) }
+}
+
+fn strip_layout(logical: i32, dpi: u32, o: Options) -> StripLayout {
+    let level = mode(logical)
+    let margin: i32 = if level >= 2 { 9 } else { 3 }
+    let divider: i32 = if level >= 3 { 11 } else if level >= 1 { 5 } else { 0 }
+    let launcher: i32 = if level >= 2 { 34 } else if level == 1 { 28 } else { 24 }
+    let layout = StripLayout { level, left: 0, middle: 0, middle_end: 0, right: 0 }
+    let x = margin
+    for action in [Action.Maple, Action.Palette, Action.Packages, Action.Apps, Action.Notes, Action.Tasks] {
+        if action == .Palette || action == .Notes { x += divider }
+        layout.buttons.push(Button { area: scaled(x, 0, x + launcher, 24, dpi), action })
+        x += launcher
+    }
+    let left = x
+    let center: i32 = 0
+    for i in 0..3 { center += meter_width(o, level, i.to_i32()) }
+    if level >= 4 { center += divider + meter_width(o, level, 3) }
+    let bell: i32 = if level >= 2 { 34 } else { 26 }
+    let clock: i32 = 78 + (if o.seconds { 22 } else { 0 }) +
+        (if level >= 2 && o.date { 96 } else { 0 }) + (if level > 0 { 24 } else { 0 })
+    let right = logical - margin - bell - clock
+    if level >= 1 { right -= meter_width(o, level, 4) * 2 + divider }
+    if level >= 2 && level < 4 { right -= meter_width(o, level, 3) }
+    let mid = middle_left(logical, left, right, center)
+    layout.left = px(left, dpi)
+    layout.middle = px(mid, dpi)
+    layout.middle_end = px(mid + center, dpi)
+    layout.right = px(right, dpi)
+    x = mid
+    for channel in [0i32, 1, 2, 3, 5, 4] {
+        if channel == 3 {
+            if level >= 4 { x += divider } else { x = right }
+            if level < 2 { continue }
+        }
+        if channel >= 4 && level < 1 { continue }
+        if channel == 5 && level == 4 { x = right }
+        let length = meter_width(o, level, channel)
+        layout.buttons.push(Button { area: scaled(x, 0, x + length, 24, dpi), action: .Meter(channel) })
+        x += length
+    }
+    x = logical - margin - bell - clock
+    layout.buttons.push(Button { area: scaled(x, 0, x + bell, 24, dpi), action: .Bell })
+    layout.buttons.push(Button { area: scaled(x + bell, 0, logical - margin, 24, dpi), action: .Calendar })
+    move layout
+}
+
+fn rail_buttons(dpi: u32) -> Vec<Button> {
+    [Button { area: scaled(0, 3, 24, 35, dpi), action: .Assistant },
+     Button { area: scaled(0, 35, 24, 67, dpi), action: .Agenda },
+     Button { area: scaled(0, 74, 24, 106, dpi), action: .NewNote }]
+}
+
+fn icon_id(action: Action, day: u16) -> u32 {
+    match action {
+        .Maple => 0, .Assistant => 1, .Palette => 2, .Packages => 3,
+        .Apps => 4, .Notes | .NewNote => 5, .Tasks => 6, .Bell => 16,
+        .Calendar | .Agenda => 40 + day.to_u32(), .Meter(i) => 10 + i.to_u32()
+    }
+}
+
+fn square(r: Rect, side: i32) -> Rect {
+    let x = r.l + (r.width() - side) / 2
+    let y = r.t + (r.height() - side) / 2
+    Rect { l: x, t: y, r: x + side, b: y + side }
+}
+
+priv fn draw_meter(c: Canvas, a: Atlas, p: Palette, o: Options, h: History,
+                   level: i32, channel: i32, r: Rect) needs { Gdi } {
+    let d = c.dpi
+    let pad = px(if level == 4 { 10 } else if level >= 2 { 7 } else if level > 0 { 5 } else { 3 }, d)
+    let icon = px(if level > 0 { 15 } else { 13 }, d)
+    let x = r.l + pad
+    a.draw(c, 10 + channel.to_u32(), square(Rect { l: x, r: x + icon, b: r.b }, icon))
+    x += icon
+    if channel < 4 && level >= 2 {
+        let caption = if channel == 3 { "DISK" } else { channel_name(channel) }
+        c.label(Rect { l: x, r: x + px(31, d), b: r.b }, caption, p.soft, 10, 1, true)
+        x += px(31, d)
+    }
+    if has_graph(o, level, channel) {
+        x += px(6, d)
+        let end = x + px(if level == 4 { 58 } else { 34 }, d)
+        plot(c, h, channel, Rect { l: x, t: px(4, d), r: end, b: px(20, d) },
+            p.plots[channel.to_u64()], false)
+        x = end
+    }
+    let value = h.value(channel, 0)
+    let label = if channel >= 4 { speed(value, o.bits) } else { percent(value) }
+    c.label(Rect { l: x, r: r.r - pad, b: r.b }, label, p.text, if level > 0 { 12 } else { 11 }, 2, true)
+}
+
+fn paint_strip(c: Canvas, art: Atlas, o: Options, time: LocalTime, history: History,
+               layout: StripLayout, focus: i32) needs { Gdi } {
+    let p = palette(o.theme())
+    let full = Rect { r: c.width, b: c.height }
+    c.fill(full, p.panel)
+    art.draw(c, 18, full)
+    if o.art {
+        art.valley(c, layout.left, layout.middle, 1)
+        art.valley(c, layout.middle_end, layout.right, 2)
+    }
+    for i in 0..layout.buttons.len() {
+        let button = layout.buttons[i]
+        let r = button.area
+        if focus == i.to_i32() { c.fill(r, p.tint) }
+        let id = icon_id(button.action, time.day)
+        if button.action is .Meter(channel) {
+            draw_meter(c, art, p, o, history, layout.level, channel, r)
+        } else if button.action == .Calendar {
+            let label = clock_text(time, o, layout.level)
+            if layout.level >= 1 {
+                let side = px(18, c.dpi)
+                art.draw(c, id, square(Rect { l: r.l, r: r.l + side, b: r.b }, side))
+                r.l += px(23, c.dpi)
+            }
+            c.label(r, label, p.text, 12, 1, true)
+        } else {
+            let size: i32 = if button.action == .Bell { 15 } else if layout.level > 0 { 20 } else { 18 }
+            art.draw(c, id, square(r, px(size, c.dpi)))
+        }
+    }
+}
+
+fn paint_rail(c: Canvas, art: Atlas, o: Options, time: LocalTime, active: i32, focus: i32) needs { Gdi } {
+    let p = palette(o.theme())
+    let full = Rect { r: c.width, b: c.height }
+    c.fill(full, p.panel)
+    let id: u32 = (if o.right { 32 } else { 30 }) + (if o.art { 1 } else { 0 })
+    art.draw(c, id, full)
+    let buttons = rail_buttons(c.dpi)
+    for i in 0..buttons.len() {
+        let r = buttons[i].area
+        if active == i.to_i32() || focus == i.to_i32() { c.fill(r, p.tint) }
+        if active == i.to_i32() {
+            let x = if o.right { r.r - px(2, c.dpi) } else { 0 }
+            c.fill(Rect { l: x, r: x + px(2, c.dpi), t: r.t + px(8, c.dpi), b: r.b - px(8, c.dpi) }, p.accent)
+        }
+        art.draw(c, icon_id(buttons[i].action, time.day), square(r, px(20, c.dpi)))
+    }
+}
+
+test "clock and calendar follow date, midnight, and 24 hour choices" {
+    let o = Options {}
+    let t = LocalTime { month: 5, day: 1, weekday: 3, minute: 7, second: 9 }
+    assert clock_text(t, o, 2) == "Wed 1 May   12:07 AM"
+    o.seconds = true
+    o.clock24 = true
+    assert clock_text(t, o, 1) == "00:07:09"
+    assert icon_id(.Agenda, 1) != icon_id(.Agenda, 31)
+}
+
+test "original display width matrix leaves both artwork gaps and disjoint click targets" {
+    for width in [2560i32, 3840, 1920, 1800, 1700, 1536, 1500, 1440, 1366, 1280, 1230, 1180, 1080, 1024, 980, 900, 800] {
+        for dpi in [96u32, 120, 144, 192] {
+            for graphs in [false, true] {
+                let o = Options { graphs, seconds: true }
+                let plan = strip_layout(width, dpi, o)
+                assert plan.middle > plan.left && plan.right > plan.middle_end
+                let x: i32 = 0
+                for button in plan.buttons {
+                    assert button.area.l >= x
+                    assert button.area.width() >= px(24, dpi)
+                    x = button.area.r
+                }
+                assert x <= px(width, dpi)
+            }
+        }
+    }
+}

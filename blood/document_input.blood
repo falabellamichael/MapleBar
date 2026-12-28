@@ -1,0 +1,63 @@
+namespace maple
+
+fn Desktop.apply_edit_command(mut app: Desktop) needs { Win } {
+    let h = app.chats.work.command
+    let raw = std.text.trim_start(read_field(h))
+    if raw.is_empty() { app.chats.work.message = "Enter a command such as /find maple."; app.dirty = true; return }
+    app.chats.command = move raw
+    let _ = Win.set_text(h, wide(""))
+}
+
+fn Desktop.document_mouse(mut app: Desktop, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    if y >= 62 && y < 98 && x >= w - 85 && x < w - 20 { app.close_sheet() }
+    else if y >= 101 && y < 133 && x >= 20 && x < w - 20 {
+        let i = (x - 20) * 5 / (w - 40)
+        app.chats.command = match i { 0 => "/open", 1 => "/save", 2 => "/find", 3 => "/share", _ => "/wrap" }
+    } else if y >= h - 65 && y < h - 28 && x >= w - 87 && x < w - 20 { app.apply_edit_command() }
+}
+
+fn Desktop.document_input(mut app: Desktop, m: Message) -> bool needs { Win, Shell } {
+    let body = app.chats.work.body
+    let prompt = app.chats.work.command
+    if m.window == 0 || (m.window != body && m.window != prompt) { return false }
+    if m.id == 0x100 {
+        let ctrl = !app.hidden && Shell.key_state(17) < 0
+        let shift = !app.hidden && Shell.key_state(16) < 0
+        if m.w == 27 {
+            if m.window == prompt {
+                let _ = Win.set_text(prompt, wide(""))
+                let _ = Shell.focus(body)
+                app.chats.work.enter_command = false
+            } else { app.close_sheet() }
+            return true
+        }
+        if m.window == prompt && m.w == 13 { app.apply_edit_command(); return true }
+        if ctrl && m.w == 65 { let _ = Win.send(m.window, 0xb1, 0, 0xffffffff); return true }
+        if ctrl && m.w == 191 {
+            app.chats.work.enter_command = true
+            let _ = Shell.focus(prompt)
+            let _ = Win.send(prompt, 0xb1, 0, 0xffffffff)
+            return true
+        }
+        if m.window == body {
+            let cmd = if ctrl {
+                match m.w {
+                    79 => "/open", 83 => if shift { "/saveas" } else { "/save" },
+                    78 => "/blank", 70 => "/find", 72 => "/replace", 71 => "/goto",
+                    90 => if shift { "/redo" } else { "/undo" }, 89 => "/redo", _ => ""
+                }
+            } else if m.w == 114 { if shift { "/findprev" } else { "/findnext" } }
+            else if m.w == 9 && shift { "/outdent" }
+            else if m.w == 9 { "/indent" } else { "" }
+            if !cmd.is_empty() { app.chats.command = move cmd; return true }
+        }
+    }
+    let _ = Win.translate(m)
+    let _ = Win.dispatch(m)
+    if m.window == body && (m.id == 0x102 || m.id == 0x101 || m.id == 0x202 || m.id == 0x100 ||
+        m.id == 0x205 || (m.id >= 0x300 && m.id <= 0x304)) {
+        let _ = app.read_document()
+        app.dirty = true
+    }
+    true
+}

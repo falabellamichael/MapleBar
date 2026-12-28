@@ -1,0 +1,168 @@
+namespace maple
+
+const WEATHER_INPUT: str = "Use only the city and optional region or country, for example Toronto, ON."
+const WEATHER_UNAVAILABLE: str = "No current temperature could be verified from Open-Meteo."
+const PROVINCES: [str; 13] = ["Alberta", "British Columbia", "Manitoba", "New Brunswick", "Newfoundland and Labrador",
+    "Nova Scotia", "Northwest Territories", "Nunavut", "Ontario", "Prince Edward Island", "Quebec", "Saskatchewan", "Yukon"]
+
+priv fn weather_parts(input: str) -> Vec<str> {
+    if input.len() < 2 || input.len() > 360 || wide(input).len() > 91 { return [] }
+    let parts: Vec<str> = []
+    for raw in std.text.split(input, ",") {
+        let text = std.text.trim(raw)
+        if std.text.char_count(text) < 2 || parts.len() >= 3 { return [] }
+        let letter = false
+        for c in std.text.chars(text) {
+            if std.text.is_alphabetic(c) { letter = true; continue }
+            let s = ""
+            std.text.push_char(mut s, c)
+            let cp = std.text.scalar_at(s, 0)
+            if !" .'-’".contains(s) && !(cp >= 768 && cp <= 879) { return [] }
+        }
+        if !letter { return [] }
+        parts.push(move text)
+    }
+    if parts.len() == 1 {
+        let lower = std.text.ascii_lower_str(parts[0])
+        for province in PROVINCES {
+            if !lower.ends_with(" ${std.text.ascii_lower_str(province)}") { continue }
+            let city = std.text.trim(parts[0][..lower.len() - province.len() - 1])
+            if std.text.char_count(city) < 2 { return [] }
+            parts[0] = move city
+            parts.push(province.clone())
+            break
+        }
+    }
+    move parts
+}
+
+priv fn province_name(code: str) -> str {
+    let abbr = ["ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"]
+    for i in 0..abbr.len() { if abbr[i] == code { return std.text.lower(PROVINCES[i]) } }
+    ""
+}
+
+fn weather_city(input: str) -> str {
+    if input.len() > 260 { return "" }
+    let text = clean_request(input)
+    if any_term(text, "tomorrow forecast yesterday last next tonight weekly explain and or then my your pc computer cpu gpu room house home") { return "" }
+    for suffix in [" right now", " now", " please"] {
+        if text.ends_with(suffix) { text = text[..text.len() - suffix.len()].clone() }
+    }
+    let groups: Vec<Vec<str>> = [["what's", "what is", "how's", "how is", "tell me", "check", "show me", "give me", "get", "look up"], ["the"], ["current", "live", "outside"]]
+    for group in groups {
+        for word in group { if text.starts_with("$word ") { text = text[word.len() + 1..].clone(); break } }
+    }
+    for stem in ["temp", "temperature", "weather conditions", "weather"] {
+        if !text.starts_with("$stem ") { continue }
+        let rest = text[stem.len() + 1..].clone()
+        if rest.starts_with("like ") { rest = rest[5..].clone() }
+        let (prep, city) = command_parts(rest)
+        if one_of(["in", "at", "for"], prep) && !weather_parts(city).is_empty() { return move city }
+        return ""
+    }
+    ""
+}
+
+priv fn weather_place(places: str, parts: Vec<str>) -> (str, str) fails { std.json.Bad } {
+    if parts.is_empty() || !complete_record(places)? { return ("", "") }
+    let rows = std.json.Cursor.new(places).field("results")?
+    while rows.next_elem()? is .Some(item) {
+        let name = text_field(item, "name")
+        if std.text.lower(name) != std.text.lower(parts[0]) { continue }
+        let state = std.text.lower(text_field(item, "admin1"))
+        let country = std.text.lower(text_field(item, "country"))
+        let code = std.text.lower(text_field(item, "country_code"))
+        let matches = true
+        for i in 1..parts.len() {
+            let key = std.text.lower(parts[i])
+            if key != state && key != country && key != code && !(code == "ca" && !state.is_empty() && state == province_name(key)) {
+                matches = false
+            }
+        }
+        if !matches { continue }
+        let lat = item.field("latitude")?.as_f64()?
+        let lon = item.field("longitude")?.as_f64()?
+        if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 || lon.abs() > 180.0 { return ("", "") }
+        let fields: Vec<str> = []
+        for key in ["name", "admin1", "country"] {
+            let part = text_field(item, key)
+            if safe_label(part) && !fields.contains(part) { fields.push(move part) }
+        }
+        let url = "/v1/forecast?latitude=${std.json.encode(lat)}&longitude=${std.json.encode(lon)}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m&timezone=auto&timeformat=unixtime&forecast_days=1"
+        return (std.text.join(fields, ", "), move url)
+    }
+    ("", "")
+}
+
+priv fn weather_reading(city: str, data: str, now: i64) -> str fails { std.json.Bad } {
+    if city.is_empty() || !complete_record(data)? { return "" }
+    let doc = std.json.Cursor.new(data)
+    let units = doc.field("current_units")?
+    let values = doc.field("current")?
+    let temp = values.field("temperature_2m")?.as_f64()?
+    let time = values.field("time")?.as_i64()?
+    let offset = doc.field("utc_offset_seconds")?.as_i64()?
+    if !temp.is_finite() || temp < -100.0 || temp > 65.0 || text_field(units, "temperature_2m") != "°C" ||
+        time < now - 4500 || time > now + 1200 || offset < -50400 || offset > 50400 || offset % 60 != 0 { return "" }
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: (time + offset) * 1000000000 })
+    let sign = if offset < 0 { "-" } else { "+" }
+    let minutes = (if offset < 0 { -offset } else { offset }) / 60
+    let zone = "$sign${two((minutes / 60).to_u16())}:${two((minutes % 60).to_u16())}"
+    let result = "$city · ${compact_metric(temp)}°C (${compact_metric(temp * 1.8 + 32.0)}°F) at ${stamp[..16].clone().replace("T", " ")} $zone"
+    for (field, label, unit) in [("apparent_temperature", "Feels like", "°C"), ("relative_humidity_2m", "Humidity", "%"), ("wind_speed_10m", "Wind", "km/h")] {
+        if text_field(units, field) != unit { continue }
+        if values.opt_f64(field)? is .Some(value) && value.is_finite() && value.abs() <= 500.0 {
+            result.push("\n$label ${compact_metric(value)}$unit")
+        }
+    }
+    result.push("\n\nOpen-Meteo current estimates · https://open-meteo.com/")
+    move result
+}
+
+priv fn weather_fetch(root: str, path: str, deadline: u64, stopped: () -> bool) -> str needs { Http } {
+    if stopped() || std.perf.now_ns() >= deadline { return "" }
+    let bytes = std.bytes.Bytes.new()
+    let large = false
+    let code = exchange(Request { root: root.clone(), path: path.clone(), timeout: 10000 }) { chunk =>
+        if stopped() || std.perf.now_ns() >= deadline || bytes.len() + chunk.len() > 262144 { large = true; return false }
+        bytes.push_bytes(chunk)
+        true
+    }
+    if code == 200 && !large && !stopped() && std.perf.now_ns() < deadline { bytes.to_str() ?? "" } else { "" }
+}
+
+fn weather_now(job: Job, stopped: () -> bool) -> (str, str) needs { Http, std.sys.Clock } {
+    let parts = weather_parts(text_field(std.json.Cursor.new(job.messages), "city"))
+    if parts.is_empty() { return ("", WEATHER_INPUT) }
+    if job.isolated { return ("Sample conditions · 18°C (64.4°F)\nPreview only", "") }
+    let deadline = std.perf.now_ns() + 22000000000
+    let path = "/v1/search?count=10&language=en&format=json&name="
+    std.url.encode_component(mut path, parts[0])
+    let data = weather_fetch("https://geocoding-api.open-meteo.com", path, deadline, stopped)
+    let .Ok(place) = try weather_place(data, parts) else { return ("", WEATHER_UNAVAILABLE) }
+    if place.0.is_empty() { return ("", "Could not match that city and region. Try the full city and country.") }
+    let reading = weather_fetch("https://api.open-meteo.com", place.1, deadline, stopped)
+    let result = weather_reading(place.0, reading, std.sys.Clock.wall().ns / 1000000000) ?? ""
+    if result.is_empty() { return ("", WEATHER_UNAVAILABLE) }
+    (move result, "")
+}
+
+test "weather respects exact regions and rejects private addresses, stale estimates and wrong units" {
+    let places = "{\"results\":[{\"name\":\"London\",\"country\":\"England\"},{\"name\":\"London\",\"country\":\"Canada\",\"admin1\":\"Ontario\",\"country_code\":\"CA\",\"latitude\":43,\"longitude\":-81}]}"
+    for city in ["London, ON", "London Ontario", "London, Ontario, CA"] {
+        let (label, url) = weather_place(places, weather_parts(city))?
+        assert label == "London, Ontario, Canada" && url.contains("longitude=-81")
+    }
+    for invalid in ["London, BC", "London, Quebec", "London, ON, UK", "12 Main St", "London&key=x", "a@b.com"] {
+        assert weather_place(places, weather_parts(invalid))?.0.is_empty()
+    }
+    assert weather_city("What's the weather like in Montréal, QC right now?") == "montréal, qc"
+    assert weather_city("what is the forecast for Miami?").is_empty() && weather_city("weather in my home").is_empty()
+    let sample = "{\"utc_offset_seconds\":-18000,\"current\":{\"time\":1735732800,\"temperature_2m\":-5.5,\"relative_humidity_2m\":56},\"current_units\":{\"temperature_2m\":\"°C\",\"relative_humidity_2m\":\"%\"}}"
+    let value = weather_reading("London", sample, 1735732800)?
+    assert value.contains("-5.5°C (22.1°F)") && value.contains("2025-01-01 07:00 -05:00") && value.contains("Humidity 56%")
+    assert weather_reading("London", sample, 1735737301)?.is_empty()
+    assert weather_reading("London", sample, 1735731599)?.is_empty()
+    assert weather_reading("London", sample.replace("°C", "°F"), 1735732800)?.is_empty()
+}

@@ -1,0 +1,123 @@
+namespace maple
+
+// Channel indices match Graph.cs (download precedes upload in storage).
+@derive(Copy)
+struct Sample {
+    cpu: f64 = std.f64.NAN, ram: f64 = std.f64.NAN, gpu: f64 = std.f64.NAN,
+    disk: f64 = std.f64.NAN, down: f64 = std.f64.NAN, up: f64 = std.f64.NAN,
+    read: f64 = std.f64.NAN, write: f64 = std.f64.NAN, used: f64 = 0.0,
+    total: f64 = 0.0, video: f64 = std.f64.NAN
+}
+
+struct History {
+    samples: Vec<Sample> = [], next: u64 = 0
+}
+
+fn History.append(mut history: History, s: Sample) {
+    if history.samples.len() < 60 { history.samples.push(s) }
+    else { history.samples[history.next] = s }
+    history.next = (history.next + 1) % 60
+}
+
+fn History.value(history: History, channel: i32, age: u64) -> f64 {
+    if age >= history.samples.len() { return std.f64.NAN }
+    let s = history.samples[(history.next + 59 - age) % 60]
+    match channel {
+        0 => s.cpu, 1 => s.ram, 2 => s.gpu, 3 => s.disk,
+        4 => s.down, 5 => s.up, _ => std.f64.NAN
+    }
+}
+
+fn History.peak(history: History, channel: i32) -> f64 {
+    let peak = std.f64.NAN
+    for i in 0..history.samples.len() {
+        let value = history.value(channel, i)
+        if value.is_finite() && (!peak.is_finite() || value > peak) { peak = value }
+    }
+    peak
+}
+
+fn channel_name(channel: i32) -> str {
+    match channel { 0 => "CPU", 1 => "RAM", 2 => "GPU", 3 => "Disk", 4 => "Download", _ => "Upload" }
+}
+
+fn percent(x: f64) -> str {
+    if !(x >= 0.0 && x <= 100.0) { return "—" }
+    "${(x + 0.5).floor().to_i32()}%"
+}
+
+fn tenths(x: f64, trim: bool) -> str {
+    let rounded = (x * 10.0 + 0.5).floor().to_u64()
+    if trim && rounded % 10 == 0 { return "${rounded / 10}" }
+    "${rounded / 10}.${rounded % 10}"
+}
+
+fn speed(bytes: f64, bits: bool) -> str {
+    if !bytes.is_finite() || bytes < 0.0 || bytes > 1.0e20 { return "—" }
+    let n = bytes * (if bits { 8.0 } else { 1.0 }) / 1000.0
+    let i: u64 = 0
+    while n >= 999.5 && i < 2 { n /= 1000.0; i += 1 }
+    let rate = if n >= 99.95 { "${(n + 0.5).floor().to_u64()}" } else { tenths(n, false) }
+    let units = if bits { ["Kbps", "Mbps", "Gbps"] } else { ["KB/s", "MB/s", "GB/s"] }
+    "$rate ${units[i]}"
+}
+
+fn size_text(bytes: f64) -> str {
+    if !bytes.is_finite() || bytes < 0.0 || bytes > 1.0e20 { return "—" }
+    let n = bytes
+    let i: u64 = 0
+    while n >= 1024.0 && i < 4 { n /= 1024.0; i += 1 }
+    let size = if i == 0 || n >= 100.0 { "${(n + 0.5).floor().to_u64()}" } else { tenths(n, true) }
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    "$size ${units[i]}"
+}
+
+fn preview_history() -> History {
+    let h = History {}
+    for i in 0..60 {
+        h.append(Sample {
+            cpu: (i * 17 % 65 + 10).to_f64(), ram: (i % 9 + 42).to_f64(),
+            gpu: (i * 3 % 55 + 5).to_f64(), disk: (i * 23 % 35).to_f64(),
+            up: (i * 2577).to_f64(), down: (i * 42093).to_f64()
+        })
+    }
+    move h
+}
+
+fn plot(c: Canvas, history: History, channel: i32, r: Rect, color: u32, large: bool) needs { Gdi } {
+    let count = if large { 60u64 } else { std.num.min(60u64, r.width().to_u64() / 2) }
+    if count < 2 || history.samples.is_empty() { return }
+    let peak = history.peak(channel)
+    let limit = if channel < 4 { 100.0 } else if peak > 1024.0 { peak } else { 1024.0 }
+    let pen = Gdi.pen(0, px(if large { 2 } else { 1 }, c.dpi), color)
+    let old = Gdi.select(c.dc, pen)
+    let first = true
+    let pad = px(if large { 4 } else { 1 }, c.dpi)
+    for i in 0..std.num.min(count, history.samples.len()) {
+        let value = history.value(channel, i)
+        if !value.is_finite() { continue }
+        let x = r.r - pad - 1 - (r.width() - 2 * pad - 1) * i.to_i32() / (count - 1).to_i32()
+        let used = std.num.clamp(value / limit, 0.0, 1.0)
+        let y = r.b - pad - 1 - ((r.height() - 2 * pad - 1).to_f64() * used).round().to_i32()
+        if first {
+            let _ = Gdi.point(c.dc, x, y, 0)
+            c.fill(Rect { l: x - pad, t: y - pad, r: x + pad, b: y + pad }, color)
+            first = false
+        } else { let _ = Gdi.line(c.dc, x, y) }
+    }
+    let _ = Gdi.select(c.dc, old)
+    let _ = Gdi.delete(pen)
+}
+
+test "the history ring ages out old peaks and skips unavailable samples" {
+    let h = History {}
+    assert !h.peak(0).is_finite()
+    h.append(Sample { cpu: 99.0 })
+    for i in 0..60 { h.append(Sample { cpu: i.to_f64() }) }
+    assert h.peak(0) == 59.0 && h.value(0, 59) == 0.0
+    assert !h.value(0, 60).is_finite() && !h.peak(3).is_finite()
+    assert speed(125.0, true) == "1.0 Kbps"
+    assert speed(999500.0, false) == "1.0 MB/s"
+    assert size_text(1536.0) == "1.5 KiB"
+    assert percent(99.5) == "100%" && percent(std.f64.NAN) == "—"
+}

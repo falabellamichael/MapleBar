@@ -1,0 +1,184 @@
+namespace maple
+
+// Synthetic inputs for the visual regression checks. Never open the Windows
+// clipboard, a provider or a helper when rendering these pages.
+fn check_usage(mut panel: Panel, art: Atlas, o: Options, out: str, window: u64, font: u64) -> bool needs { Win, Gdi, std.sys.Fs } {
+    let w = panel.width
+    let chats = chat_state(o)
+    chats.active = REACH
+    let list: Vec<ChatMessage> = []
+    for i in 0..5 {
+        let model = ["Maple Flash", "Maple Pro", "Maple Flash", "Maple Mini", "Maple Pro"][i].clone()
+        let timing = ReplyTiming { input: 378 + 68 * i.to_i64(), output: 146 + 9 * i.to_i64(),
+            generation_ms: [2360.0f64, 4930.0, 2010.0, 1530.0, 3920.0][i] }
+        timing.arrival(1325000000, 24)
+        timing.arrival(1700000000, 188)
+        timing.arrival(2910000000, 359)
+        list.push(ChatMessage { role: "assistant", model, content: "Sample response", at: "2026-12-28 09:3$i:08",
+            timing: timing.clone(), started: 1000000000, elapsed_ms: timing.generation_ms.to_u64() + 440,
+            prompt_chars: 1500, context_count: 3 + i * 2, offered_count: 8 })
+    }
+    for i in 0..3 {
+        let name = ["pc_status", "pc_apps", "weather_now"][i].clone()
+        list.push(ChatMessage { role: "tool", content: "", local: true, at: "2026-12-28 09:3$i:52",
+            elapsed_ms: [53u64, 148, 372][i], trace: ToolRecord { name, status: "Completed", requester: "Direct command",
+                runner: "Maple", arguments: if i == 2 { "{\"city\":\"Toronto\"}" } else { "{}" }, data: "Sample", chars: 6 } })
+    }
+    chats.threads[0].messages = move list
+    chats.sheet = Sheet { kind: .Usage, usage: UsagePage { opened: true, report: chats.threads[0].report() } }
+    for i in 0..3 {
+        chats.sheet.usage.tab = i.to_i32()
+        paint_panel(mut panel, art, o)
+        paint_chat(panel.surface, art, o, mut chats)
+        let name = ["usage", "requests", "tools-used"][i]
+        if !panel.surface.save(std.path.join(out, "$name-$w.bmp")) { return false }
+    }
+    let bounds = Rect { l: 23, t: 173, r: w - 23, b: 671 }
+    let field = edit_field(window, font, 96, bounds, 100000, true)
+    if field == 0 { return false }
+    defer { let _ = Win.destroy(field) }
+    let _ = Win.send(field, 0x00cf, 1, 0)
+    field_colors(field, palette(o.theme()))
+    for i in 0..2 {
+        chats.inspect_row(if i == 0 { 0 } else { 7 }, 0, 0)
+        if chats.sheet.kind != .Info { return false }
+        paint_panel(mut panel, art, o)
+        paint_chat(panel.surface, art, o, mut chats)
+        let _ = Win.set_text(field, wide(chats.sheet.text.replace("\n", "\r\n")))
+        let name = if i == 0 { "request-detail" } else { "tool-detail" }
+        if !print_edit(field, panel.surface, bounds) || !panel.surface.save(std.path.join(out, "$name-$w.bmp")) { return false }
+    }
+    true
+}
+
+fn Desktop.probe_usage(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.chats.active != REACH { return false }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    let w = app.panel.width
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    let y = usage_top(h)
+    let s = app.chats.sheet
+    if step == 201 {
+        if s.kind != .Usage || s.usage.report.all.requests < 3 || s.usage.report.all.actions < 2 { return false }
+        return app.probe_click(w / 2, h - 104)
+    }
+    if step == 202 {
+        let log = read_field(app.chats.preview)
+        if s.kind != .Info || !log.contains("pc_apps") || !log.contains("First text") ||
+            !log.contains("One batch") || log.contains("PID 123") { return false }
+        return Win.post(app.chats.preview, 0x100, 27, 0) != 0
+    }
+    if step == 203 {
+        if s.kind != .Usage { return false }
+        return app.probe_click(w / 2, y - 28)
+    }
+    if step == 204 {
+        if s.usage.tab != 1 { return false }
+        return app.probe_click(60, y + 20)
+    }
+    if step == 205 {
+        if s.inspection.index < 0 || !read_field(app.chats.preview).contains("First text") { return false }
+        return app.probe_click(w - 65, h - 40)
+    }
+    if step == 206 {
+        if !s.inspection.feedback.contains("unchanged") { return false }
+        return app.probe_click(w - 46, 85)
+    }
+    if step == 207 {
+        if s.kind != .Usage || s.usage.tab != 1 { return false }
+        return Win.post(app.panel.window, 0x100, 39, 0) != 0
+    }
+    if step == 208 {
+        if s.usage.tab != 2 { return false }
+        return app.probe_click(60, y + 20)
+    }
+    if step == 209 {
+        if !s.inspection.tool || !s.inspection.result || !read_field(app.chats.preview).contains("Requested by") { return false }
+        return app.probe_click(w - 64, 141)
+    }
+    if step == 210 {
+        if s.inspection.part != 2 || !read_field(app.chats.preview).contains("PID 123") { return false }
+        return app.probe_click(50, h - 38)
+    }
+    if step == 211 {
+        if !s.inspection.confirming { return false }
+        return Win.post(app.chats.preview, 0x100, 27, 0) != 0
+    }
+    if step == 212 {
+        if s.inspection.confirming || !read_field(app.chats.preview).contains("PID 123") { return false }
+        return app.probe_click(50, h - 38)
+    }
+    if step == 213 { return app.probe_click(w - 55, h - 38) }
+    if step == 214 {
+        if s.inspection.result || !read_field(app.chats.preview).contains("Discarded") { return false }
+        return app.probe_click(w - 46, 85)
+    }
+    if step == 215 {
+        if s.kind != .Usage { return false }
+        return app.probe_click(w - 65, h - 65)
+    }
+    if step == 216 {
+        if !s.usage.status.contains("unchanged") { return false }
+        return Win.post(app.panel.window, 0x100, 27, 0) != 0
+    }
+    if s.kind != .Closed { return false }
+    app.probe_calendar = 22
+    true
+}
+
+test "native provider legs meter discovery and reply once without retaining input" {
+    let body = "{\"messages\":[{\"role\":\"system\",\"content\":\"abcd\"},{\"role\":\"user\",\"content\":\"1234\"}]}"
+    let (chars, count) = payload_stats(body)
+    assert chars == 8 && count == 2
+    let c = Chat { pending: 9 }
+    c.messages.push(ChatMessage { role: "assistant", content: "", requested: "Main", model: "Main" })
+    let first = ProviderLeg { model: "Fast", stage: "Tool discovery", started: 200, elapsed_ms: 110, prompt_chars: 8,
+        context_count: count, timing: ReplyTiming { input: 12, output: 8, generation_ms: 80.0 } }
+    let last = ProviderLeg { model: "Main", stage: "Follow-up", started: 440, elapsed_ms: 900, timing: ReplyTiming { input: 80, output: 12 } }
+    c.receive(Delivery { ticket: 9, provider: REACH, delta: "Answer", final: true, timing: last.timing.clone(), attempts: [first, last] })
+    let r = c.report()
+    assert r.all.requests == 2 && r.all.total == 112 && r.all.elapsed == 1010 && r.models.len() == 2
+    assert r.all.measured == 1 && r.all.rates.display() == "100.0 t/s"
+    let json = c.transcript(REACH, true)
+    assert json.contains("Tool discovery") && !json.contains("abcd")
+    let root = std.json.Cursor.new(json)
+    assert root.field("totals")?.field("requests")?.as_i64()? == 2
+}
+
+test "local arguments and result inspection stay out of both exports and prompt history" {
+    let chats = chat_state(Options {})
+    chats.active = REACH
+    let c = Chat { draft: "private draft", attachment: "private attachment" }
+    c.begin_turn(.Direct, true)
+    c.proposal = Proposal { name: "pc_status", args: "{\"value\":\"private arguments\"}", local: true }
+    c.route_proposal()
+    c.begin_action(c.proposal.clone(), 101, "09:30")
+    c.finish_action(101, "private output", "")
+    assert c.messages[0].trace.requester == "Direct command" && c.messages[0].trace.runner == "Maple"
+    for value in [c.transcript(REACH, true), c.transcript(REACH, false), c.request(""), c.messages[0].tool_json(), c.usage_details()] {
+        assert !value.contains("private")
+    }
+    chats.threads[0] = move c
+    chats.inspect_row(0, 0, 1)
+    assert chats.sheet.text.contains("private arguments")
+    chats.inspect_row(0, 0, 2)
+    assert chats.sheet.text == "private output" && chats.threads[0].discard_result(0)
+    assert !chats.threads[0].discard_result(0) && chats.threads[0].search(true, "").rows.is_empty()
+    assert !chats.threads[0].messages[1].content.contains("private") && chats.threads[0].messages[0].trace.status == "Completed"
+    assert chats.threads[0].draft == "private draft" && chats.threads[0].attachment == "private attachment"
+}
+
+test "usage control bounds and paging handle resizing at the end of a long list" {
+    let page = UsagePage { opened: true, tab: 1 }
+    for i in 0..42 { page.report.replies.push(i) }
+    for w in [360i32, 426, 620] {
+        for h in [430i32, 540, 548, 730, 1416] {
+            assert usage_tab(w, h, 0).r == usage_tab(w, h, 1).l
+            assert usage_tab(w, h, 2).b < usage_top(h) && usage_copy(w, h, false).r < usage_copy(w, h, true).l
+            assert usage_top(h) + usage_capacity(h) * 64 <= h - 124
+            page.scroll(99, h)
+            assert page.first + usage_capacity(h) == 42
+        }
+    }
+}

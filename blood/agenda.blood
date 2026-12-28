@@ -1,0 +1,155 @@
+namespace maple
+
+// Local calendar coordinates in Vivaldi's microseconds since 1601-01-01.
+// The grid starts on Monday, the same weekday as the FILETIME epoch.
+const DAY_US: i64 = 86400000000
+const EPOCH_DAYS: i64 = 134774
+const MAX_STAMP: i64 = 265046774399999999
+
+@derive(Copy, Eq)
+enum Page { Events, Notes, Tasks }
+struct Entry {
+    title: str, body: str = "", start: i64 = 0, end: i64 = 0, all_day: bool = false,
+    done: bool = false, place: str = "", local_id: str = ""
+}
+struct Agenda {
+    page: Page = .Events, month: i64 = 0, today: i64 = 0, now: i64 = 0, selected: i64 = 0,
+    offset: u64 = 0, done: bool = false, items: Vec<Entry> = [], error: str = "", detail: i32 = -1
+}
+
+fn day_number(date: std.time.Date) -> i64 { std.time.days_from_civil(date) + EPOCH_DAYS }
+
+fn civil(day: i64) -> std.time.Date {
+    let n = std.num.clamp(day, 0i64, MAX_STAMP / DAY_US) - EPOCH_DAYS
+    std.time.civil_from_days(n)
+}
+
+fn local_stamp(t: LocalTime) -> i64 {
+    let date = std.time.parse_date("${t.year}-${two(t.month)}-${two(t.day)}") ?? std.time.Date { year: 1970, month: 1, day: 1 }
+    day_number(date) * DAY_US + (t.hour.to_i64() * 3600 + t.minute.to_i64() * 60 + t.second.to_i64()) * 1000000
+}
+
+fn month_start(day: i64) -> i64 {
+    let date = civil(day)
+    day - date.day.to_i64() + 1
+}
+
+fn Agenda.init(mut a: Agenda, page: Page, time: LocalTime) {
+    a.page = page
+    a.now = local_stamp(time)
+    a.today = a.now / DAY_US
+    a.month = month_start(a.today)
+    a.selected = 0
+    a.offset = 0
+    a.done = false
+    a.detail = -1
+    a.items.clear()
+    a.error = ""
+}
+
+fn Agenda.shift(mut a: Agenda, amount: i32) {
+    let date = std.time.add_months(civil(a.month), amount.to_i64())
+    a.month = if amount == 0 || date.year < 1602 || date.year > 9998 { month_start(a.today) } else { day_number(date) }
+    a.selected = 0
+    a.offset = 0
+    a.detail = -1
+}
+
+fn Agenda.pick(mut a: Agenda, index: i32) {
+    if index < 0 || index >= 42 { return }
+    let day = a.month - a.month % 7 + index.to_i64()
+    a.selected = if a.selected == day { 0 } else { day }
+    a.offset = 0
+    a.detail = -1
+}
+
+fn Entry.occurs(e: Entry, day: i64) -> bool {
+    e.start > 0 && e.start / DAY_US <= day && (e.start / DAY_US == day || e.end > day * DAY_US)
+}
+
+fn Agenda.rows(a: Agenda) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let upcoming = a.month == month_start(a.today)
+    let limit = day_number(std.time.add_months(civil(a.month), 1)) * DAY_US
+    for i in 0..a.items.len() {
+        let item = a.items[i]
+        let visible = if a.page == .Notes { true }
+        else if a.page == .Tasks { item.done == a.done }
+        else if a.selected > 0 { item.occurs(a.selected) }
+        else if upcoming {
+            item.start < (a.today + 42) * DAY_US &&
+                (item.start >= a.now || item.end > a.now || (item.all_day && item.start / DAY_US == a.today))
+        } else { item.start < limit && (item.start >= a.month * DAY_US || item.end > a.month * DAY_US) }
+        if visible { out.push(i) }
+    }
+    if a.page == .Tasks && !a.done {
+        out.sort_by_key() { i =>
+            let t = a.items[i].start
+            if t <= 0 { MAX_STAMP } else { t }
+        }
+    }
+    if a.page == .Notes { out.sort_by_key() { i => -a.items[i].start } }
+    move out
+}
+
+fn short_date(day: i64) -> str {
+    let d = civil(day)
+    "${std.time.weekday_short(std.time.weekday(d))} ${d.day.to_i32()} ${std.time.month_short(d.month)}"
+}
+
+fn event_time(stamp: i64, hour24: bool) -> str {
+    let hour = (stamp / 3600000000 % 24).to_u16()
+    let min = two((stamp / 60000000 % 60).to_u16())
+    if hour24 { return "${two(hour)}:$min" }
+    "${(hour + 11) % 12 + 1}:$min ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+fn Entry.when(e: Entry, page: Page, hour24: bool) -> str {
+    if e.start == 0 { return if page == .Tasks { "No due date" } else { "" } }
+    let day = e.start / DAY_US
+    let date = short_date(day)
+    if page == .Notes { return if e.local_id.is_empty() { "Vivaldi  ·  $date" } else { "Maple  ·  $date" } }
+    let time = event_time(e.start, hour24)
+    if page == .Tasks { return if e.all_day { "Due $date" } else { "Due $date  ·  $time" } }
+    if e.all_day {
+        if e.end / DAY_US > day + 1 { date.push(" – ${short_date(e.end / DAY_US - 1)}") }
+        return "$date  ·  All day"
+    }
+    if e.end > e.start {
+        time.push(" – ")
+        if e.end / DAY_US != day { time.push("${short_date(e.end / DAY_US)} ") }
+        time.push(event_time(e.end, hour24))
+    }
+    "$date  ·  $time"
+}
+
+test "month spillover, exclusive event ends and six week horizon" {
+    let a = Agenda {}
+    a.init(.Events, LocalTime { year: 2024, month: 2, day: 29, hour: 13 })
+    assert civil(EPOCH_DAYS).year == 1970
+    assert short_date(a.today) == "Thu 29 Feb"
+    assert a.month % 7 == 3
+    a.items.push(Entry { title: "Overnight", start: (a.today - 1) * DAY_US, end: a.today * DAY_US })
+    a.items.push(Entry { title: "Today", start: a.today * DAY_US, all_day: true })
+    a.items.push(Entry { title: "Outside", start: (a.today + 42) * DAY_US })
+    assert a.rows().len() == 1 && a.rows()[0] == 1
+    a.pick(31)
+    assert a.selected == a.today && a.rows().len() == 1
+    a.pick(31)
+    assert a.selected == 0
+    a.shift(1)
+    assert a.month == a.today + 1
+    assert event_time(a.now, false) == "1:00 PM"
+}
+
+test "task due order and completed view are independent from note ordering" {
+    let a = Agenda { page: .Tasks, month: EPOCH_DAYS }
+    a.items.push(Entry { title: "Undated" })
+    a.items.push(Entry { title: "Earlier", start: 42 })
+    a.items.push(Entry { title: "Completed", done: true, start: 100 })
+    assert a.rows()[0] == 1
+    a.done = true
+    assert a.rows().len() == 1 && a.rows()[0] == 2
+    a.page = .Notes
+    assert a.rows()[0] == 2
+}

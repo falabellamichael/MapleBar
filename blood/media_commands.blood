@@ -1,0 +1,177 @@
+namespace maple
+
+struct PlayerAction { key: str, fields: str, hint: str }
+
+fn player_actions() -> Vec<PlayerAction> {
+    [
+        PlayerAction { key: "play", fields: "query type? device?", hint: "Play a search result or Spotify link" },
+        PlayerAction { key: "pause", fields: "device?", hint: "Pause the current track" },
+        PlayerAction { key: "resume", fields: "device?", hint: "Resume playback" },
+        PlayerAction { key: "next", fields: "device?", hint: "Skip to the next track" },
+        PlayerAction { key: "previous", fields: "device?", hint: "Return to the previous track" },
+        PlayerAction { key: "volume", fields: "level device?", hint: "Set volume from 0 to 100" },
+        PlayerAction { key: "seek", fields: "position relative? device?", hint: "Seek to a position such as 1:20" },
+        PlayerAction { key: "transfer", fields: "device", hint: "Move playback to a phone or PC" },
+        PlayerAction { key: "shuffle", fields: "enabled device?", hint: "Turn shuffle on or off" },
+        PlayerAction { key: "repeat", fields: "mode device?", hint: "Repeat off, context or track" },
+        PlayerAction { key: "speed", fields: "rate device?", hint: "Set speed above zero and up to 2×" },
+        PlayerAction { key: "queue_add", fields: "query type? device?", hint: "Add a search result or link to the queue" },
+        PlayerAction { key: "queue_move", fields: "queue_position destination_position device?", hint: "Move a queued item" },
+        PlayerAction { key: "queue_remove", fields: "queue_position device?", hint: "Remove a queued item" }
+    ]
+}
+
+fn media_tools() -> Vec<ToolSpec> {
+    [
+        ToolSpec { name: "pc_audio", local: true, fields: ["action", "level", "app"],
+            summary: "Windows default speakers or one app by exact process name. Use status, mute, unmute or volume with integer level 0–100. Use app Spotify for its Windows mixer." },
+        ToolSpec { name: "spotify_now_playing", local: true, read_only: true, summary: "Read the current Spotify item and playback state" },
+        ToolSpec { name: "spotify_devices", local: true, read_only: true, summary: "List Spotify Connect players and active device" },
+        ToolSpec { name: "spotify_queue_list", local: true, read_only: true, summary: "Read the Spotify queue" },
+        ToolSpec { name: "spotify_search", local: true, read_only: true, fields: ["query", "type", "limit"],
+            summary: "Search the Spotify catalog for up to 10 results" },
+        ToolSpec { name: "spotify_playback", local: true, fields: ["action", "query", "type", "uri", "device", "level",
+            "position", "relative", "enabled", "mode", "rate", "queue_position", "destination_position"],
+            summary: "Spotify play (query or exact URI), pause, resume, next, previous, transfer, volume, seek, shuffle, repeat, speed, queue_add, queue_move or queue_remove. Device pc, phone or active by default. Never invent a URI." }
+    ]
+}
+
+fn media_rules(name: str, op: str) -> Vec<FieldRule> {
+    let fields = ""
+    if name == "pc_audio" {
+        fields = if op == "volume" { "level app?" } else { "app?" }
+    } else if name == "spotify_search" { fields = "query type? limit?" }
+    else if name == "spotify_playback" {
+        for entry in player_actions() { if op == entry.key { fields = entry.fields.clone(); break } }
+    }
+    let rules: Vec<FieldRule> = []
+    for item in std.text.split_whitespace(fields) {
+        let required = !item.ends_with("?")
+        let key = item.replace("?", "")
+        let row = FieldRule { name: key.clone(), required }
+        if key == "app" { row.description = "Blank for speakers"; row.max_size = 149 }
+        if key == "device" { row.description = "PC, phone or exact player"; row.max_size = 160 }
+        if key == "position" { row.description = "For example 1:20"; row.max_size = 32 }
+        if key == "query" { row.max_size = 250; row.description = "Name or Spotify link" }
+        if key == "relative" || key == "enabled" { row.kind = "boolean" }
+        if key == "rate" { row.kind = "number"; row.positive = true; row.max = .Some(2.0); row.description = "Above zero and up to 2" }
+        if key == "level" || key == "limit" || key.ends_with("_position") {
+            row.kind = "integer"
+            row.min = .Some(if key == "limit" { 1.0 } else { 0.0 })
+            row.max = .Some(if key == "limit" { 10.0 } else if key == "level" { 100.0 } else { 1000.0 })
+        }
+        if key == "mode" { row.choices = ["\"off\"", "\"context\"", "\"track\""] }
+        if key == "type" { row.choices = ["\"track\"", "\"album\"", "\"playlist\"", "\"artist\"", "\"episode\"", "\"show\""] }
+        rules.push(move row)
+    }
+    move rules
+}
+
+fn audio_proposal(op: str, app: str, level: str = "") -> Proposal {
+    let args = "{\"action\":\"$op\""
+    if !app.is_empty() { args.push(",\"app\":${std.json.encode(app)}") }
+    if !level.is_empty() { args.push(",\"level\":$level") }
+    args.push("}")
+    Proposal { name: "pc_audio", args: move args, local: true }
+}
+
+priv fn remove_prefix(text: str, options: Vec<str>) -> str {
+    for prefix in options { if text.starts_with(prefix) { return text[prefix.len()..].clone() } }
+    text.clone()
+}
+
+fn volume_command(text: str) -> Proposal {
+    let (verb, tail) = command_parts(text)
+    if verb == "mute" || verb == "unmute" {
+        if tail == "spotify" { return audio_proposal(verb, "Spotify") }
+        let target = remove_prefix(tail, ["my ", "the "])
+        if phrase("speakers pc audio windows computer system", target) { return audio_proposal(verb, "") }
+        return Proposal {}
+    }
+    let ask = remove_prefix(text, ["check ", "show ", "what is ", "what's "])
+    if ask == "spotify mixer" || ask == "spotify volume" { return audio_proposal("status", "Spotify") }
+    let output = remove_prefix(remove_prefix(ask, ["my ", "the "]), ["system ", "speaker ", "windows ", "pc "])
+    if output == "volume" { return audio_proposal("status", "") }
+    let change = remove_prefix(remove_prefix(text, ["set ", "change "]), ["my ", "the "])
+    let mixer = change.starts_with("spotify mixer ")
+    let connect = change.starts_with("spotify volume ") || change.ends_with(" on spotify")
+    let control = remove_prefix(change, ["system ", "speaker ", "windows ", "pc ", "spotify "])
+    if !control.starts_with("volume ") && !mixer { return Proposal {} }
+    let amount = remove_prefix(remove_prefix(control, ["volume ", "mixer "]), ["to "])
+    if amount.ends_with(" on spotify") { amount = amount[..amount.len() - 11].clone() }
+    if amount.ends_with("%") { amount = amount[..amount.len() - 1].clone() }
+    else if amount.ends_with(" percent") { amount = amount[..amount.len() - 8].clone() }
+    if amount.is_empty() || amount.len() > 3 { return Proposal {} }
+    for i in 0..amount.len() { if amount.byte(i) < 48 || amount.byte(i) > 57 { return Proposal {} } }
+    let level = std.num.parse_u64(amount) ?? 101
+    if connect && !mixer {
+        return Proposal { name: "spotify_playback", local: true, args: "{\"action\":\"volume\",\"level\":$level}" }
+    }
+    audio_proposal("volume", if mixer { "Spotify" } else { "" }, "$level")
+}
+
+fn spotify_link(query: str) -> bool {
+    query.starts_with("spotify:") || query.starts_with("https://open.spotify.com/")
+}
+
+fn media_command(raw: str) -> Proposal {
+    if raw.len() > 300 || raw.starts_with("/") { return Proposal {} }
+    let text = clean_request(raw)
+    if text.is_empty() { return Proposal {} }
+    let audio = volume_command(text)
+    if !audio.name.is_empty() { return move audio }
+    let query = remove_prefix(text, ["show ", "list "])
+    if query == "spotify devices" || query == "my spotify devices" {
+        return Proposal { name: "spotify_devices", local: true }
+    }
+    for ask in ["what's playing", "what is playing", "now playing", "what song is playing", "what am i listening to"] {
+        if text == ask || text == "$ask on spotify" { return Proposal { name: "spotify_now_playing", local: true } }
+    }
+    if text == "spotify status" || text == "spotify now playing" || text == "spotify what's playing" {
+        return Proposal { name: "spotify_now_playing", local: true }
+    }
+    if any_term(text, "spotify music song track") {
+        let body = remove_prefix(text, ["spotify "])
+        let (verb, tail) = command_parts(body)
+        let op = match verb {
+            "skip" | "next" => "next", "previous" => "previous", "go" => "previous",
+            "play" | "resume" => "resume", "pause" => "pause", _ => ""
+        }
+        if !op.is_empty() && (verb != "go" || tail == "back" || tail.starts_with("back ")) {
+            let object = if verb == "go" { remove_prefix(tail, ["back ", "back"]) } else { tail.clone() }
+            if object.ends_with(" on spotify") { object = object[..object.len() - 11].clone() }
+            else if object.ends_with(" spotify") { object = object[..object.len() - 8].clone() }
+            object = remove_prefix(object, ["to the ", "the "])
+            if object.is_empty() || object == "spotify" || object == "on spotify" || object == "next song" ||
+                object == "next track" || phrase("song track music playback", object) {
+                return Proposal { name: "spotify_playback", local: true, args: "{\"action\":\"$op\"}" }
+            }
+        }
+    }
+    // Preserve spelling and case of catalog terms, URIs and IDs.
+    if text.contains(" and then ") { return Proposal {} }
+    let original = std.text.join(std.text.split_whitespace(raw), " ")
+    let lower = std.text.ascii_lower_str(original)
+    for prefix in ["could you ", "would you ", "can you ", "will you ", "please "] {
+        if lower.starts_with(prefix) {
+            original = original[prefix.len()..].clone()
+            lower = lower[prefix.len()..].clone()
+        }
+    }
+    if lower.ends_with("spotify?") || lower.ends_with("spotify.") || lower.ends_with("spotify!") {
+        original = original[..original.len() - 1].clone()
+        lower = lower[..lower.len() - 1].clone()
+    }
+    let title = ""
+    for start in ["spotify play ", "spotify, play "] {
+        if lower.starts_with(start) { title = original[start.len()..].clone(); break }
+    }
+    if lower.starts_with("play ") {
+        for end in [" on spotify", " in spotify", " using spotify"] {
+            if lower.ends_with(end) && lower.len() > end.len() + 5 { title = original[5..original.len() - end.len()].clone(); break }
+        }
+    }
+    if title.is_empty() { return Proposal {} }
+    let key = if spotify_link(title) { "uri" } else { "query" }
+    Proposal { name: "spotify_playback", local: true, args: "{\"action\":\"play\",\"$key\":${std.json.encode(title)}}" }
+}
