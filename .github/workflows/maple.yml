@@ -45,7 +45,13 @@ jobs:
         shell: powershell
         run: |
           foreach ($version in '1.3.4','1.3.5') {
-            & .\repair\RustyFiles\Repair-MapleDock.ps1 -CheckPatch -SourceVersion $version
+            . .\repair\RustyFiles\Repair-MapleDock.ps1 -CheckPatch -SourceVersion $version
+          }
+          foreach ($role in 'thumb-helper','sound-helper','dock','shell','directlook','cursor-blur') {
+            if (Test-ManagerCommand "rustyfiles.exe --$role") { throw "Mistook $role for another manager" }
+          }
+          foreach ($argsText in '',' --no-window',' --convert-video-helper',' --audio-helper',' --unknown') {
+            if (!(Test-ManagerCommand "rustyfiles.exe$argsText")) { throw "Skipped a possible manager or conversion" }
           }
       - name: Test monochrome tray icons and colored badge preservation
         shell: pwsh

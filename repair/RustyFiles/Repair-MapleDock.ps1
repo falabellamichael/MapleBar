@@ -80,10 +80,16 @@ function Get-DockHost {
     }
 }
 
+function Test-ManagerCommand([string]$command) {
+    # Thumbnail and sound previews are child processes of the manager.
+    # Keep unknown roles and active conversions in the safety check.
+    return $command -notmatch '\s--(dock|shell|directlook|cursor-blur|snip|shell-probe|shell-restart|thumb-helper|sound-helper)(\s|$)'
+}
+
 function Get-FileManager {
     Get-CimInstance Win32_Process -Filter "Name='rustyfiles.exe'" | Where-Object {
         $_.ExecutablePath -eq $live -and $_.SessionId -eq (Get-Process -Id $PID).SessionId -and
-        $_.CommandLine -notmatch '\s--(dock|shell|directlook|cursor-blur|snip|shell-probe|shell-restart)(\s|$)'
+        (Test-ManagerCommand $_.CommandLine)
     }
 }
 
