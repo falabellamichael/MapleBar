@@ -46,16 +46,34 @@ fn rusty_patch(text: str, theme: i32) -> ProfilePatch {
     let lines = std.text.split(text, "\n")
     let seen: Map<str, bool> = []
     let backdrop = "mica"
+    // Undo tuples can contain multiline copies of previous settings.
+    let history: i32 = 0
+    let quote = ""
     for i in 0..lines.len() {
         let line = lines[i].clone()
         let offset: u64 = if i == 0 && line.starts_with("﻿") { 3 } else { 0 }
-        if std.text.trim_start(line[offset..]).starts_with("[") { break }
+        let row = std.text.trim(line[offset..])
+        if history > 0 {
+            if !quote.is_empty() {
+                if row == quote { quote = "" }
+            } else if row == "\"\"\"" { quote = "\"\"\"," }
+            else if row == "'''" { quote = "'''," }
+            else if row == "[" { history += 1 }
+            else if row == "]" || row == "]," { history -= 1 }
+            else if row.contains("\"\"\"") || row.contains("'''") { return ProfilePatch {} }
+            continue
+        }
+        if row.starts_with("[") { break }
         if i > 0 && line.starts_with("﻿") { return ProfilePatch {} }
         if line.contains("\"\"\"") || line.contains("'''") { return ProfilePatch {} }
         let eq = std.text.find(line, "=") ?? line.len()
         if eq == line.len() || eq <= offset { continue }
         let key = std.text.trim(line[offset..eq])
         let tail = std.text.trim_start(line[eq + 1..])
+        if key == "settings_recent" && std.text.trim(tail) == "[" {
+            history = 1
+            continue
+        }
         let start = line.len() - tail.len()
         let end = root_scalar(line, start)
         if key == "backdrop" && end > start + 1 && line.byte(start) == 34 {
@@ -71,6 +89,7 @@ fn rusty_patch(text: str, theme: i32) -> ProfilePatch {
             lines[i] = "${line[..start]}${values[j]}${line[end..]}"
         }
     }
+    if history != 0 { return ProfilePatch {} }
     for j in 0..8 { if !seen.contains(keys[j]) { return ProfilePatch {} } }
     ProfilePatch { valid: true, text: std.text.join(lines, "\n"), backdrop: move backdrop }
 }
@@ -114,6 +133,12 @@ test "RustyFiles root edits leave nested tables and comments unchanged" {
     assert patch.text.ends_with("[other]\ntheme = \"light\"\n")
     assert patch.text.contains("menu_material = \"solid\"")
     assert rusty_patch(patch.text, 4).text == patch.text
+    let undo = "settings_recent = [\r\n    [\r\n    \"theme\",\r\n    \"\"\"\r\ntheme = \"light\"\r\n\"\"\",\r\n42,\r\n],\r\n]\r\n"
+    let with_history = input.replace("theme_folder=", "${undo}theme_folder=")
+    let changed = rusty_patch(with_history, 4)
+    assert changed.valid && changed.text == patch.text.replace("theme_folder=", "${undo}theme_folder=")
+    assert !rusty_patch(with_history.replace("\"\"\",", ""), 4).valid
+    assert !rusty_patch(with_history.replace("]\r\ntheme_folder=", "theme_folder="), 4).valid
     assert !rusty_patch("theme = \"dark\"\n$input", 0).valid
     assert !rusty_patch(input.replace("theme_folder=", "theme = \"dark\"\ntheme_folder="), 0).valid
     assert !rusty_patch(input.replace("dock_backdrop_always=false", "dock_backdrop_always=3"), 0).valid

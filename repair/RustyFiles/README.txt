@@ -32,15 +32,18 @@ Never restore an older executable over a newer version. Remove the
 SyncRustyFiles value in HKCU\Software\MapleBar to stop Maple theme sync.
 
 RustyFiles updates can replace the modification. Maple checks for a marker
-about every 20 seconds while sync is enabled. Newer releases may require a
-new patch. The optional BUILD path uses Git, Rust 1.100.1 and Windows C++
+about every 20 seconds while sync is enabled. The 1.3.5 repair uses BUILD
+the first time. Later repairs of the same stock release can reuse the tested
+local build. Newer releases may require a new patch. If the patch no longer
+fits, check for a Maple update. BUILD uses Git, Rust 1.100.1 and Windows C++
 build tools. It runs the matching upstream source, applies the bundled
 patch and checks the theme and icon tests. Allow 20 minutes or more.
 A missing release, a changed source layout or a failed test stops repair.
 If local policy blocks PowerShell, keep the stock app and reopen file windows
 after changing themes. Do not change security policy to run the helper.
 
-Based on RustyFiles v1.3.4 by gelenmedya, under the included MIT license.
+Based on RustyFiles v1.3.4 and v1.3.5 by gelenmedya under the MIT license.
 https://github.com/gelenmedya/rustyfiles/tree/2b7940947639e814be8354182bf47145d4df56d2
+https://github.com/gelenmedya/rustyfiles/tree/f64254b4266e63ea3f983492613996b239dc37a7
 Maple changes are provided in RustyFiles-Maple-appearance.patch.
 Source and releases at https://github.com/falabellamichael/MapleBar

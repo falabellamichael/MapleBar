@@ -52,7 +52,7 @@ Check CPU and GPU activity, jump into your calendar, or ask an assistant about t
 3. Extract the entire ZIP. Keep `Files` beside `Install Maple Bar.exe`. Open the installer as your usual Windows user and choose **Install and open**. Keep the installer for removal. The desktop and installer run without .NET or the Blood compiler.
 4. Use the maple leaf for themes and the sparkle for Maple AI. Maple can change Windows colors and reserve desktop space. See [Fonts and color modes](#fonts-and-color-modes) for opt-out instructions.
 
-The [native guide](blood/README.md) covers the new shortcuts, connector locations, setup and removal. Optional integrations require their own services. The Windhawk helper and integration kits described below are available separately in the repository and the earlier .NET packages.
+The [native guide](blood/README.md) covers the new shortcuts, connector locations, setup and removal. Optional integrations require their own services. If you already use Maple's Windhawk sync, open **Update Maple colors.cmd** in the extracted ZIP and approve the Windows prompt. Select your theme again to refresh Start and Windows Search. The regular installer runs per user. First-time Windhawk setup is separate.
 
 ### Classic .NET edition · v0.3.3
 
@@ -202,7 +202,7 @@ This optional panel shows public GitHub projects and Hugging Face models on the 
 
 ## RustyFiles One bar
 
-This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The live theme repair is tested with [RustyFiles 1.3.4 for Windows x64](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.4).
+This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The Windows x64 repair supports a [1.3.4 download](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.4) and a [1.3.5 local build](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.5).
 
 1. If you already use RustyFiles, locate your profile before proceeding. For a new portable installation, extract **rustyfiles-win-Portable.zip** so that `rustyfiles.exe`, `.portable`, `current` and `data` are directly inside `%LOCALAPPDATA%\Programs\RustyFiles` after the first run. Launch the portable app once. Do not move an existing install or add a fake marker to a nonportable install.
 2. Use **RustyFiles → Settings → Dock** to select **One bar**. Keep your chosen edge, size and auto-hide. A file manager window alone does not replace the Windows taskbar. Use [RustyFiles’ own setup and recovery instructions](https://github.com/gelenmedya/rustyfiles/tree/v1.3.2) if you choose to make it your shell. Maple does not change your shell or configure its recovery mechanism.
@@ -261,7 +261,7 @@ If the dock changes color but an open file window stays on its previous theme, c
 2. For supported 1.3.4 installations, Maple can download an unsigned custom build from MapleBar on GitHub and verify its SHA-256. For offline use, download the [separate repair ZIP](https://github.com/falabellamichael/MapleBar/releases/download/v0.3.3/Maple-RustyFiles-1.3.4-Windows-x64.zip), compare its checksum with `SHA256SUMS.txt`, extract the whole archive and open **Repair Maple Dock.cmd**. No Rust toolchain is needed for this build.
 3. Finish file transfers. Type **YES** to back up and replace `current\rustyfiles.exe` and restart the running file manager and dock. Maple keeps running. Switch from Tokyo Night to Pepsi Light and right-click an empty area in an open folder to check the menu contrast.
 
-Automatic updates stay enabled. Newer releases may require an updated patch. For a version without a matching download, **BUILD** opts into compiling and testing that version’s source locally. Changes to the source or missing build tools can prevent repair. You can keep the stock version and reopen file windows instead. The [repair guide](https://github.com/falabellamichael/MapleBar/blob/main/repair/RustyFiles/README.txt) covers prerequisites, backup and recovery.
+Automatic updates stay enabled. An update can replace the modified executable. For 1.3.5, **BUILD** downloads the matching source and runs a local build and tests. A repeat repair of the same stock build can reuse the tested copy. If a later release changes the source layout, check for a Maple update. The daily compatibility check tests whether the patch still applies. It never installs software. The [repair guide](repair/RustyFiles/README.txt) covers prerequisites, backup and recovery.
 
 ### Reserve space for a pinned panel
 

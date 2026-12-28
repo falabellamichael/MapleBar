@@ -1,14 +1,35 @@
 # Update the fixed palette helper only. The task and its permissions stay in place.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Manual')]
 param(
-    [Parameter(Mandatory)][string]$Helper,
+    [Parameter(Mandatory,ParameterSetName='Manual')][string]$Helper,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$Sha256,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$PreviousSha256,
+    [Parameter(Mandatory,ParameterSetName='Manual')][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$PreviousSha256,
+    [Parameter(Mandatory,ParameterSetName='Release')][switch]$FromRelease,
     [switch]$ValidateOnly
 )
 $ErrorActionPreference='Stop'
 $me=[Security.Principal.WindowsIdentity]::GetCurrent()
 if(![Environment]::Is64BitProcess){throw 'Use 64-bit Windows PowerShell.'}
+if($FromRelease){
+    $Helper=Join-Path $PSScriptRoot 'MapleTaskbar.exe'
+    $installed=Join-Path $env:ProgramFiles 'MapleBarTaskbar\MapleTaskbar.exe'
+    if(!(Test-Path -LiteralPath $installed -PathType Leaf)){
+        throw 'This optional update is only for existing Maple Windhawk users. No helper was installed.'
+    }
+    $PreviousSha256=(Get-FileHash -LiteralPath $installed).Hash
+    & $PSCommandPath -Helper $Helper -Sha256 $Sha256 -PreviousSha256 $PreviousSha256 -ValidateOnly
+    if($ValidateOnly){return}
+    if($PreviousSha256 -ne $Sha256){
+        $arguments=@('-NoLogo','-NoProfile','-NonInteractive','-File',('"{0}"' -f $PSCommandPath),
+            '-Helper',('"{0}"' -f $Helper),'-Sha256',$Sha256,'-PreviousSha256',$PreviousSha256)
+        $update=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -PassThru -Wait
+        if($update.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $installed).Hash -ne $Sha256){
+            throw 'The Maple Windhawk helper update did not complete.'
+        }
+    }
+    'Maple Windhawk helper verified. Choose your Maple theme again to refresh Start and Search.'
+    return
+}
 if(!$ValidateOnly -and !([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
     throw 'Administrator approval is required for the update.'
 }

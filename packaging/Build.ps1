@@ -87,8 +87,18 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
     Copy-Item -LiteralPath (Join-Path $kit 'START HERE.txt') -Destination $bundle
     if ($Label) { Add-Content -LiteralPath (Join-Path $bundle 'START HERE.txt') -Value "`nMaple Bar $version" -Encoding utf8NoBOM }
     Copy-Item -LiteralPath (Join-Path $project 'README.md'),(Join-Path $Root 'notices\Lucide.txt'),(Join-Path $Root 'notices\ADLX SDK License Agreement.pdf') -Destination $guide
+    # The per-user installer never elevates. Existing Windhawk users can update
+    # the protected helper separately without importing over their profiles.
+    $helper = Join-Path $guide 'MapleTaskbar.exe'
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /target:winexe /platform:x64 /define:TASKBAR_HELPER "/out:$helper" (Join-Path $Root 'TaskbarPalette.cs') (Join-Path $Root 'WindhawkPalette.cs')
+    if ($LASTEXITCODE) { throw 'Windhawk helper build failed.' }
+    Copy-Item -LiteralPath (Join-Path $Root 'Update-TaskbarSync.ps1') -Destination $guide
+    $launcher = 'Update Maple colors.cmd'
+    $template = Get-Content -Raw -LiteralPath (Join-Path $kit $launcher)
+    $template.Replace('@HELPER_SHA256@',(Get-FileHash -LiteralPath $helper).Hash) | Set-Content -LiteralPath (Join-Path $bundle $launcher) -NoNewline -Encoding ascii
     $zip = Join-Path $Stage 'MapleBar-Blood-Setup.zip'
     $entries = @('Install Maple Bar.exe','START HERE.txt','Guide\README.md','Guide\Lucide.txt','Guide\ADLX SDK License Agreement.pdf')
+    $entries += @($launcher,'Guide\Update-TaskbarSync.ps1','Guide\MapleTaskbar.exe')
     $entries += $names | ForEach-Object { "Files\$_" }
     $archive = [IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -105,6 +115,9 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
         }
     }
     $installer = Join-Path $extract 'Maple Bar\Install Maple Bar.exe'
+    $packedHelper = Join-Path $extract 'Maple Bar\Guide\MapleTaskbar.exe'
+    if (!(Get-Content -Raw -LiteralPath (Join-Path "$extract\Maple Bar" $launcher)).Contains((Get-FileHash $packedHelper).Hash)) { throw 'Helper pin mismatch.' }
+    & (Join-Path $Root 'checks\WindhawkPalette.ps1') -Helper $packedHelper -StartOnly -Art (Join-Path $extract 'Maple Bar\Files\Art')
     if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $installer).Hash) { throw 'Extracted installer mismatch.' }
     # The linked GUI has no inherited console. Supply stdout for the checker's final report.
     $report = Join-Path $Stage 'setup-check.txt'

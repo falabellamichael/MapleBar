@@ -1,0 +1,25 @@
+name: RustyFiles compatibility
+on:
+  schedule:
+    - cron: '23 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the patch on the latest stable tag without running upstream code
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh api repos/gelenmedya/rustyfiles/releases/latest --jq .tag_name
+          if ($LASTEXITCODE -or $tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Cannot identify a stable RustyFiles release.' }
+          & .\repair\RustyFiles\Repair-MapleDock.ps1 -CheckPatch -SourceVersion $Matches[1]

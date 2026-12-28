@@ -1,6 +1,11 @@
 # Maple Bar for Windows in Blood
 
-The native Windows x64 port uses Blood 0.0.23, pinned in `package.blood`. Version 0.13.1 speeds up scrolling in long chats, handles streamed replies at the size limit and uses a single GPU memory reading for model diagnostics. A separate preview runs with simulated connections.
+The native Windows x64 port uses Blood 0.0.23. A separate preview runs with simulated connections.
+
+## Changes in 0.13.2
+
+- Existing Maple Windhawk users can run **Update Maple colors.cmd** from the extracted ZIP. Approve the Windows prompt, then select your Maple theme again. Check Start, Recent searches, toolbar icons and hover colors in Pepsi Light and Tokyo Night. The updater keeps the existing task and respects custom styles.
+- RustyFiles updates can replace Maple's live theme and dock icon support. Use **Repair RustyFiles themes** when Maple detects the missing support. On 1.3.5, **BUILD** requires Git, Rust 1.100.1 and Windows C++ build tools. Let file operations finish before confirming the separate restart. The original executable is backed up.
 
 ## Changes in 0.13.1
 

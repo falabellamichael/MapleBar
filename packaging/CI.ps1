@@ -68,6 +68,8 @@ $digest = (Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant()
 
 This unsigned ZIP includes the native Blood desktop and per-user installer. Compare its SHA-256 with SHA256SUMS.txt. Save chats and drafts before quitting Maple. Use the old installer to remove a previous build. Extract the complete archive, keep Files beside Install Maple Bar.exe and choose **Install and open**.
 
+If you already use Maple Windhawk sync, run **Update Maple colors.cmd** in the extracted folder, approve the Windows prompt and select your theme again. See **Guide\README.md** for optional RustyFiles repair instructions.
+
 [Install and configure Maple](https://github.com/$env:GITHUB_REPOSITORY/blob/v$version/README.md#install-maple-bar) · [Native edition guide](https://github.com/$env:GITHUB_REPOSITORY/blob/v$version/blood/README.md)
 "@ | Set-Content -LiteralPath "$path\notes.md" -Encoding utf8NoBOM
 "label=$label","version=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
