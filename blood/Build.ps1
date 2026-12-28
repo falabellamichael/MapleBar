@@ -64,6 +64,9 @@ try {
     }
     Invoke-MapleBuildTool 'node' @('.\TestBridge.mjs',$exe)
     Invoke-MapleBuildTool $exe @('--test-adapter',(Join-Path $PSScriptRoot 'TestAdapter.mjs'))
+    Invoke-MapleBuildTool $exe @('--test-connectors',$fixture,$proof)
+    Invoke-MapleBuildTool '..\bin\BloodTools\BloodReference.exe' @('--commands',$fixture)
+    Invoke-MapleBuildTool $exe @('--check-commands',$fixture)
     Invoke-MapleBuildTool 'node' @('--test','..\checks\Discord.test.mjs')
     Invoke-MapleBuildTool 'node' @('.\TestDiscord.mjs',$exe)
     Invoke-MapleBuildTool '..\bin\BloodTools\BloodReference.exe' @('--audio',$exe)

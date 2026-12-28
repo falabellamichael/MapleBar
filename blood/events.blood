@@ -311,7 +311,7 @@ fn Desktop.probe(mut app: Desktop) -> bool needs { Win } {
     if i == 11 { return Win.post(app.side.window, 0x202, 0, (px(16, dpi).to_u64() << 16) | 3) != 0 }
     if app.probe_calendar >= 201 && app.probe_calendar <= 217 { return app.probe_usage() }
     if app.probe_calendar >= 120 && app.probe_calendar < 138 { return app.probe_planner() }
-    if app.probe_calendar >= 138 && app.probe_calendar < 144 { return app.probe_scroll() }
+    if app.probe_calendar >= 138 && app.probe_calendar < 149 { return app.probe_scroll() }
     if i >= 12 && (app.panel.page != 0 || app.chats.input == 0) { return false }
     let select_y = px(74, dpi).to_u64() << 16
     if i == 12 {
@@ -762,6 +762,7 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
     if Win.timer(app.top.window, 1, 100, 0) == 0 { return 10 }
     app.tick(request, result)
     let published: u64 = 0
+    let history: u64 = 0
     let listener: u64 = 0
     while app.running {
         let m = Message {}
@@ -774,6 +775,8 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
             while reports.try_recv() is .Ok(report) { app.theme_result(report) }
             if !app.isolated {
                 let busy: u64 = if app.update_busy() { 2 } else { 1 }
+                let chat: u64 = if app.chats.has_history() { 2 } else { 1 }
+                if chat != history && Win.property(app.top.window, wide("MapleBar.ChatState"), chat) != 0 { history = chat }
                 let state: u64 = match app.chats.discord.status {
                     "Replies off" => 1, "Connecting…" | "Disconnected · retrying" => 2,
                     "Online · your DMs and @mentions" => 3, "Replying…" => 4, _ => 5
@@ -845,6 +848,6 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
         }
         if app.dirty && app.running && !app.paint() { return 13 }
     }
-    if app.hidden && (app.sample_count < 2 || app.probe_calendar != 144) { return 14 }
+    if app.hidden && (app.sample_count < 2 || app.probe_calendar != 149) { return 14 }
     0
 }

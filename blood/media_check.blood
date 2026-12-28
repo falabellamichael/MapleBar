@@ -20,12 +20,49 @@ fn check_player(script: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys
     if !problem.is_empty() || !(spotify_summary("spotify_devices", list) ?? "").contains("Connect 35%") { return 88 }
     if (spotify_pipe(h, script, devices) { true }).1.is_empty() { return 89 }
     std.sys.Stdio.write_out("Spotify fixture passed. Framing, cancellation, devices, queue, single play, unverified pause and rounded level.\n")?
-    if std.sys.Fs.exists(SPOTIFY_SERVER) ?? false {
-        h.environment.push("MAPLE_TEST_FACTORY=yes")
+    let server = spotify_server(std.os.env("LOCALAPPDATA") ?? "")
+    if !server.is_empty() {
+        h.environment.push("MAPLE_TEST_FACTORY=$server")
         let (result, error) = spotify_pipe(h, script, play) { false }
         if !error.is_empty() || !result.contains("Example 🍁") || !flag(std.json.Cursor.new(result), "verified") { return 90 }
         std.sys.Stdio.write_out("Installed Spotify MCP server factory passed with an offline player and synthetic catalog.\n")?
     }
+    0
+}
+
+// Use both real dispatch paths, but require the scripts inside the disposable
+// profile. Never launch an installed adapter or player for this check.
+fn connector_check(fixture: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Mixer, Http } fails { std.sys.IoError } {
+    let local = std.path.join(fixture, "Local App Data 🍁")
+    let root = std.os.env("ProgramFiles") ?? ""
+    let system = std.os.env("SystemRoot") ?? ""
+    let profile = local.replace("\\", "/")
+    if root.is_empty() || vivaldi_adapter(local).replace("\\", "/") != "$profile/Vivaldi-AI-Chat/bridge/server.js" ||
+        spotify_server(local).replace("\\", "/") != "$profile/opencode-spotify/server.mjs" { return 154 }
+    let files = helper_files(ThemeRequest { revision: 1, theme: 0, refresh: false, dir: "", program_files: root.clone(),
+        system: system.clone(), local: local.clone(), roaming: "" })
+    if files.found() != 3 || !files.adapter || !files.music || !files.node { return 155 }
+    let h = Helper { local_app: local.clone(), node: std.path.join(root, "nodejs/node.exe"), environment: ["SystemRoot=$system"] }
+    let job = Job { ticket: 1, provider: CODEX, program_files: root.clone(), helper: move h, model: "test",
+        messages: "[{\"role\":\"user\",\"content\":\"synthetic 🍁\"}]", http: Request { root: "", path: "" } }
+    for id in [CODEX, DEVIN] {
+        job.provider = id
+        if id == DEVIN { job.model = "test-devin" }
+        let r = Reply {}
+        let issue = provider_run(job, || { false }) { data => r.feed(data); !r.ended }
+        r.end()
+        if !issue.is_empty() || !r.issue.is_empty() || r.content != "reply 🍁" || r.timing.output != 2 { return 156 }
+    }
+    job.tool = "spotify_devices"
+    job.messages = "{}"
+    let (result, issue) = spotify_action(job) { false }
+    if !issue.is_empty() || !(spotify_summary(job.tool, result) ?? "").contains("Connect 35%") { return 157 }
+    job.helper.local_app = ""
+    let missing = provider_run(job, || { false }) { _ => false }
+    if !missing.contains("adapter is missing") { return 158 }
+    if (spotify_action(job) { false }).1 != PLAYER_MISSING { return 159 }
+    std.sys.Stdio.write_out("Per-user helpers passed. Codex, Devin, Spotify, diagnostics, Unicode paths and missing profile.\n")?
     0
 }
 

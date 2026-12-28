@@ -1,6 +1,5 @@
 namespace maple
 
-const SHARED_ADAPTER: str = "D:/Vivaldi-AI-Chat/bridge/server.js"
 struct Job {
     native: NativeRoute = NativeRoute {}, catalog_tools: Vec<ToolSpec> = [],
     ticket: u64, provider: i32, model: str, messages: str, isolated: bool = false, discord: bool = false,
@@ -157,10 +156,10 @@ fn provider_run(job: Job, stopped: () -> bool, receive: ([u8]) -> bool, native_b
     if job.provider == CODEX || job.provider == DEVIN {
         let root = job.program_files
         let node = std.path.join(root, "nodejs/node.exe")
-        if root.is_empty() || !(std.sys.Fs.exists(node) ?? false) || !(std.sys.Fs.exists(SHARED_ADAPTER) ?? false) {
-            return "The Vivaldi chat adapter or Node.js is missing."
-        }
-        return pipe_chat(node, SHARED_ADAPTER, std.path.parent(SHARED_ADAPTER) ?? "", body, stopped, receive)
+        if root.is_empty() || !(std.sys.Fs.exists(node) ?? false) { return "Install Node.js in Program Files to use the Vivaldi chat adapter." }
+        let script = vivaldi_adapter(job.helper.local_app)
+        if script.is_empty() { return "The Vivaldi chat adapter is missing. Check %LOCALAPPDATA%/Vivaldi-AI-Chat/bridge/server.js." }
+        return pipe_chat(node, script, std.path.parent(script.replace("\\", "/")) ?? "", body, stopped, receive)
     }
     let req = Request { root: job.http.root.clone(), path: job.http.path.clone(), stream: true,
         token: job.http.token.clone(), reach: job.http.reach.clone(), local: job.http.local }
@@ -202,14 +201,15 @@ fn deliver(job: Job, output: std.sync.Channel<Delivery>, stop: std.sync.Atomic<u
         issue: reply.issue.clone(), model: reply.model.clone(), final: true, timing: reply.timing.clone(), ended_ns: std.perf.now_ns() })
 }
 
-fn provider_loop(jobs: std.sync.Channel<Job>, output: std.sync.Channel<Delivery>, stop: std.sync.Atomic<u64>)
+fn provider_loop(jobs: std.sync.Channel<Job>, output: std.sync.Channel<Delivery>, stop: std.sync.Atomic<u64>, local_app: str)
     needs { std.sys.Fs, Http, Appearance, Mixer, Devices, std.sys.Clock, std.sys.Process } {
     while (try jobs.recv()) is .Ok(item) {
         let job = move item
         if !output.is_closed() {
             let local = job.http.local && !job.http.token.is_empty()
             let need_bridge = !job.isolated && (local || !job.tools_token.is_empty())
-            let offline = need_bridge && stop.load(.Acquire) != job.ticket && !ready_bridge()
+            if !job.isolated && job.helper.local_app.is_empty() { job.helper.local_app = local_app.clone() }
+            let offline = need_bridge && stop.load(.Acquire) != job.ticket && !ready_bridge(local_app)
             if offline { job.tools_token.zeroize(); job.tools_token = "" }
             if stop.load(.Acquire) == job.ticket || output.is_closed() {
                 let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, issue: "Request stopped.",

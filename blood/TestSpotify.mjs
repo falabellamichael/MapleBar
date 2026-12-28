@@ -32,9 +32,8 @@ async function simulate(args) {
   throw Error('Unexpected simulated operation');
 }
 
-if (process.env.MAPLE_TEST_FACTORY === 'yes') {
-  const path = 'D:/mcp/opencode-spotify/server.mjs';
-  const module = pathToFileURL(path);
+if (process.env.MAPLE_TEST_FACTORY) {
+  const module = pathToFileURL(process.env.MAPLE_TEST_FACTORY);
   const {createServer} = await import(module);
   const require = createRequire(module);
   const transport = require.resolve('@modelcontextprotocol/sdk/server/stdio.js');

@@ -2,6 +2,20 @@ namespace maple
 
 // The only persistent tool record is a short status line. Keep text from
 // users, providers, arguments, return values and exceptions out of this file.
+priv fn shell_status(problem: str) -> str {
+    if problem.starts_with("PowerShell exited with ") { return "shell-exit" }
+    if problem.starts_with("Check Windows PowerShell and the working directory.") { return "shell-start" }
+    match problem {
+        "Windows PowerShell is unavailable." => "shell-missing",
+        "Check the script length and hidden control characters." => "shell-input",
+        "PowerShell exceeded two minutes. Check the outcome before retrying." | "PowerShell did not finish." => "shell-timeout",
+        "PowerShell could not read the command." | "PowerShell output was interrupted." => "shell-pipe",
+        "PowerShell exited unexpectedly." => "shell-exit",
+        "PowerShell returned invalid text." => "shell-encoding",
+        _ => "failed"
+    }
+}
+
 priv fn status_line(name: str, status: str, automatic: bool, ms: u64, problem: str, cached: bool) -> str {
     let tool = if safe_identifier(name) { name.clone() } else { "unknown" }
     let mode = if automatic { "auto" } else { "review" }
@@ -9,6 +23,9 @@ priv fn status_line(name: str, status: str, automatic: bool, ms: u64, problem: s
         else if status == "Stopped" { "stopped" } else if status == "No result" { "empty" }
         else if problem == TABS_LINK { "panel-unavailable" } else if problem == MAIL_LINK { "check-mail-bridge" }
         else if problem == CALENDAR_LINK { "calendar-sign-in" } else if problem == INBOX_ERROR { "incomplete-inbox" }
+        else if tool == "pc_powershell" { shell_status(problem) }
+        else if problem == BRIDGE_OFFLINE { "bridge-offline" } else if problem == BRIDGE_FAILURE { "bridge-unconfirmed" }
+        else if problem == PLAYER_MISSING { "spotify-missing" } else if problem == SPOTIFY_FAILED { "spotify-unconfirmed" }
         else { "failed" }
     "$tool $mode ${ms}ms $reason"
 }
@@ -41,6 +58,13 @@ test "status log is bounded and never copies raw output or exceptions" {
     provide { std.sys.MemFs } {
         let event = status_line("vivaldi_mail_recent", "Failed", false, 175, "private@example.invalid", false)
         assert event == "vivaldi_mail_recent review 175ms failed"
+        assert status_line("pc_powershell", "Failed", false, 17, "PowerShell exited with 1. private@example.invalid", false) ==
+            "pc_powershell review 17ms shell-exit"
+        assert status_line("pc_powershell", "Failed", false, 26, "Check Windows PowerShell and the working directory. private", false) ==
+            "pc_powershell review 26ms shell-start"
+        assert status_line("pc_powershell", "Failed", false, 30, "unknown private message", false) == "pc_powershell review 30ms failed"
+        assert status_line("spotify_play", "Failed", true, 2, PLAYER_MISSING, false) == "spotify_play auto 2ms spotify-missing"
+        assert status_line("vivaldi_tabs", "Failed", true, 3, BRIDGE_OFFLINE, false) == "vivaldi_tabs auto 3ms bridge-offline"
         let path = "/tools.log"
         save_status(path, "$event\n")?
         save_status(path, "next\n")?

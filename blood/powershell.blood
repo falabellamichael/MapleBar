@@ -107,7 +107,9 @@ fn script_check() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fa
     if cmd.cwd != (std.os.env("SystemRoot") ?? "") { return 150 }
     let (out, problem) = run_script(h, args, false) { false }
     if !problem.is_empty() || out != "Maple 🍁\n${std.os.env("SystemRoot") ?? ""}" { std.sys.Stdio.write_out("Synthetic sample ${std.json.encode(out)} issue $problem\n")?; return 151 }
-    if !run_script(h, "{\"command\":\"exit 7\"}", false, || { false }).1.contains("7") { return 152 }
+    let problem_exit = run_script(h, "{\"command\":\"exit 7\"}", false, || { false }).1
+    if !problem_exit.contains("7") || status_line("pc_powershell", "Failed", false, 2, problem_exit, false) !=
+        "pc_powershell review 2ms shell-exit" { return 152 }
     if !run_script(h, "{\"command\":\"'🍁' * 16000\"}", false, || { false }).0.starts_with("[First 9,000") { return 153 }
     if !run_script(h, args, false, || { true }).1.starts_with("Stopped") { return 154 }
     if !run_script(h, args, true, || { false }).0.contains("No command ran") { return 155 }

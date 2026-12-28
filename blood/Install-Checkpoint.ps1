@@ -251,6 +251,10 @@ if ($Inspect) {
     "Maple PID $($prior.Id), work area $before, safe to update $(Test-MapleReady $prior $windows)"
     $windows | Format-Table Name,Class,Rect,Dpi
     foreach ($bar in $windows | Where-Object Name -eq 'Maple Bar') {
+        $chat = [MapleCheckpoint]::State($bar.Handle,'ChatState')
+        if ($chat -eq 2) { "In-memory conversation present. Restarting clears it." }
+        elseif ($chat -eq 1) { "No in-memory conversations." }
+        else { "Conversation state unavailable. Restarting may clear chat history." }
         $code = [MapleCheckpoint]::State($bar.Handle,'DiscordState')
         if ($code -in 1..5) { "Discord replies " + @('','off','connecting','online','replying','need attention')[$code] }
     }

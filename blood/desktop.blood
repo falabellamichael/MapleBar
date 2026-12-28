@@ -49,6 +49,13 @@ fn Desktop.dismiss(mut app: Desktop) needs { Win, Gdi } {
 
 // Advertise only coarse state to the local checkpoint installer. No content,
 // profile IDs, provider names, credentials or drafts leave this process.
+fn Chats.has_history(chats: Chats) -> bool {
+    for i in 0..chats.threads.len() {
+        if !chats.threads[i].messages.is_empty() { return true }
+    }
+    false
+}
+
 fn Desktop.update_busy(app: Desktop) -> bool needs { Win } {
     if app.theme_busy || app.editor.opened || app.chats.sheet.kind != .Closed || app.chats.links.ticket != 0 ||
         app.chats.busy() || app.chats.discord.status == "Replying…" || app.chats.work.invalid { return true }
@@ -65,6 +72,7 @@ fn Desktop.update_busy(app: Desktop) -> bool needs { Win } {
 fn Desktop.close(mut app: Desktop) needs { Win, Gdi, Shell } {
     if !app.isolated {
         let _ = Win.clear_property(app.top.window, wide("MapleBar.UpdateState"))
+        let _ = Win.clear_property(app.top.window, wide("MapleBar.ChatState"))
         let _ = Win.clear_property(app.top.window, wide("MapleBar.DiscordState"))
     }
     app.dismiss()

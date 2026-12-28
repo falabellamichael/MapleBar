@@ -69,9 +69,17 @@ test "an explicitly named tool excludes substitutions, malformed calls and stale
     c.receive(Delivery { provider: 0, ticket: 53, final: true,
         delta: "~~~maple_tool\n{\"name\":\"pc_status\",\"arguments\":{}}\n~~~" })
     assert !c.busy() && c.proposal.name.is_empty() && c.draft == "Run pc_notes"
+    assert c.tool_event == "model proposal rejected invalid-or-unavailable"
     assert c.messages[1].content.is_empty() && !c.messages[1].error.is_empty()
     c.receive(Delivery { provider: 0, ticket: 0, final: true, delta: "late" })
     assert c.messages[1].content.is_empty()
+}
+
+test "a missing call gets a distinct status without saving the provider response" {
+    let c = Chat { pending: 4, run: ToolRun { needs_call: true } }
+    c.messages.push(ChatMessage { role: "assistant", content: "" })
+    c.receive(Delivery { provider: COHERE, ticket: 4, final: true, delta: "I checked your private appointment." })
+    assert c.tool_event == "model proposal rejected no-call" && c.proposal.name.is_empty()
 }
 
 test "clipped automatic results and failed summaries cannot resubmit a saved draft" {
@@ -92,5 +100,6 @@ test "clipped automatic results and failed summaries cannot resubmit a saved dra
     c.messages.push(ChatMessage { role: "assistant", content: "" })
     c.receive(Delivery { provider: 0, ticket: 7, final: true, delta: "One moment." })
     assert !c.busy() && c.draft == "unsubmitted" && !c.messages[2].error.is_empty()
+    assert c.tool_event == "model follow-up failed missing-summary"
     assert c.messages[2].content.is_empty() && !c.request("").contains("0123456789")
 }

@@ -52,8 +52,8 @@ fn Desktop.sampling(mut app: Desktop) -> u8
         let listener = fork { discord_loop(helper, active, events, choices) }
         let task = fork { sample_loop(request, result) }
         let notebook = std.path.join(app.state, "notebook.dpapi")
-        let reader = fork { read_loop(requests, replies, notebook) }
-        let sender = fork { provider_loop(jobs, output, cancel) }
+        let reader = fork { read_loop(requests, replies, notebook, helper.local_app) }
+        let sender = fork { provider_loop(jobs, output, cancel, helper.local_app) }
         let appearance = fork { appearance_loop(themes, revision, reports) }
         let code = app.loop(request, result, requests, replies, jobs, output, cancel, themes, revision, reports, active, events, choices)
         active.store(0, .Release)

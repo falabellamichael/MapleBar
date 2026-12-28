@@ -32,7 +32,7 @@ fn first_spotify_uri(data: str, kind: str) -> str fails { std.json.Bad } {
 fn spotify_pipe(h: Helper, server: str, plan: SpotifyPlan, stopped: () -> bool) -> (str, str)
     needs { std.sys.Process, std.sys.Fs } {
     if !plan.issue.is_empty() || plan.method.is_empty() { return ("", SPOTIFY_INVALID) }
-    if h.node.is_empty() || !(std.sys.Fs.exists(server) ?? false) || !(std.sys.Fs.exists(h.node) ?? false) {
+    if server.is_empty() || h.node.is_empty() || !(std.sys.Fs.exists(server) ?? false) || !(std.sys.Fs.exists(h.node) ?? false) {
         return ("", PLAYER_MISSING)
     }
     if stopped() { return ("", "Request stopped.") }
@@ -134,5 +134,5 @@ fn spotify_action(job: Job, stopped: () -> bool) -> (str, str) needs { std.sys.F
             return (move value, "")
         }
     }
-    spotify_pipe(job.helper, SPOTIFY_SERVER, plan, stopped)
+    spotify_pipe(job.helper, spotify_server(job.helper.local_app), plan, stopped)
 }

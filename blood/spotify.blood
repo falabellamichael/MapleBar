@@ -1,6 +1,5 @@
 namespace maple
 
-const SPOTIFY_SERVER: str = "D:/mcp/opencode-spotify/server.mjs"
 const SPOTIFY_INVALID: str = "Check the Spotify action and its arguments."
 const SPOTIFY_FAILED: str = "The Spotify connector could not confirm this request. Check the player before trying again."
 

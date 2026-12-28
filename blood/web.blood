@@ -48,7 +48,7 @@ fn exchange(r: Request, receive: ([u8]) -> bool) -> i32 needs { Http } {
     let base = url.path.clone()
     while base.ends_with("/") { base = base[..base.len() - 1].clone() }
     let path = "$base${r.path}"
-    let session = Http.open(wide("MapleBar/0.11.2"), if r.local { 1 } else { 4 }, 0, 0, 0)
+    let session = Http.open(wide("MapleBar/0.12.0"), if r.local { 1 } else { 4 }, 0, 0, 0)
     if session == 0 { return -2 }
     defer { let _ = Http.close(session) }
     if Http.timeout(session, 5000, 5000, 10000, r.timeout) == 0 { return -2 }

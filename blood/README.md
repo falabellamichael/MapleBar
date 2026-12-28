@@ -1,6 +1,37 @@
 # Maple Bar for Windows in Blood
 
-The native Windows x64 port is in progress. Blood is pinned to 0.0.23 in `package.blood`. Version 0.11.2 adds native setup and fixes scrolling in long conversations. Version 0.11.1 fixes REACH tool selection, adds connection-specific errors and expands the catalog audit. Version 0.11.0 introduced the usage dashboard, reply timing and tool inspection. A separate preview runs with simulated connections.
+The native Windows x64 port uses Blood 0.0.23, pinned in `package.blood`. Version 0.12.0 adds message selection, per-user connector discovery and a direct comparison with the original command menu. A separate preview runs with simulated connections.
+
+## Copying a message
+
+Choose **Copy** on a completed message to copy just that message. In the isolated preview it opens a copy preview and leaves the clipboard alone. To copy part of a message, right-click its text after the current request finishes. Drag to select, use Ctrl+C, then press Esc or choose **Back**. Ctrl+A selects the full message. Your draft and reading position stay in place. Tool cards keep their own **Details** view.
+
+## Connections and command checks
+
+Maple looks for the paired Vivaldi adapter at `%LOCALAPPDATA%\Vivaldi-AI-Chat\bridge\server.js` and the optional Spotify adapter at `%LOCALAPPDATA%\opencode-spotify\server.mjs`. Open **Settings → Diagnostics** to check for missing files. Finding an adapter does not verify its sign-in.
+
+The build compares the original slash menu with the Blood menu using a fixed catalog. To repeat that check against a running, paired bridge, run these commands in PowerShell 7 from the repository root after building. The reference utility writes only menu metadata to a new folder and both programs request the tool catalog. They do not invoke any listed tool.
+
+```powershell
+$folder = Join-Path (Resolve-Path .\bin\BloodProof) ([guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $folder
+& .\bin\BloodTools\BloodReference.exe --connected-commands $folder
+if ($LASTEXITCODE) { throw "Could not export the original catalog" }
+& .\bin\Blood\MapleBar.exe --check-connected-commands $folder
+if ($LASTEXITCODE) { throw "Catalog comparison failed" }
+```
+
+The comparison checks paths, bindings, operations, field names, required fields and review policy. Blood adds `/connections` and `/diagnostics` and requires review for the GPU benchmark and opening Ryzen Master. The status log now distinguishes missing calls, invalid requests, missing summaries, shell failures and connector problems using fixed reason codes. No raw error text is added.
+
+| Files under `blood/` unless specified | Changes in 0.12.0 |
+| --- | --- |
+| `chat.blood`, `transcript.blood`, `chat_view.blood` | Draw and handle message controls, preserve the scroll position and verify selection on long text. |
+| `desktop.blood`, `events.blood`, `Install-Checkpoint.ps1` | Exercise Windows input. Report whether a restart would clear a conversation without reading its content. The existing busy check still protects drafts, dialogs and active work. |
+| `bridge.blood`, `sampler.blood`, `organizer.blood`, `providers.blood`, `discord_chat.blood`, `diagnostics.blood`, `spotify.blood`, `spotify_pipe.blood` | Use the Windows profile for connector lookup across the calendar, chat, Discord, diagnostics and music controls. |
+| `Build.ps1`, `Fixture.mjs`, `TestAdapter.mjs`, `TestSpotify.mjs`, `main.blood`, `media_check.blood` | Test both connector launch paths in a disposable profile with spaces and Unicode in its name. |
+| `routing_fixture.blood`, `packaging/BloodReference.cs` | Compare the original and native menus with fixed or connected tool metadata. |
+| `chat_view.blood`, `intent_tests.blood`, `powershell.blood`, `tool_status.blood` | Categorize failed attempts and test that private text stays out of the log. |
+| `package.blood`, `web.blood` | Update the package and HTTP client version. |
 
 ## Reading long conversations
 
@@ -424,7 +455,7 @@ Native sources use the `.blood` extension. The build-only reference, art exporte
 
 ## Remaining work toward full feature parity
 
-- Check remaining command mappings and service-specific diagnostics. Compare native routing with actual provider streams and longer multi-step requests.
+- Compare native routing with additional provider streams and longer multi-step requests. Recheck command metadata when the paired bridge changes.
 - Check the optional RustyFiles repair on a compatible disposable installation and finish live service verification. Real Radeon writes and the live workload remain untested in Blood. Real Spotify playback and remote device writes have only been exercised with simulated players.
 - Exercise the remaining real provider and shell integrations. Check multi-monitor behavior, theme changes across more machines and restoration after exit. Verify native setup and first launch on a separate clean Windows machine.
 

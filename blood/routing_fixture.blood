@@ -1,5 +1,79 @@
 namespace maple
 
+// Reference rows come from the original C# slash menu. Every original entry
+// must remain reachable, including the actions on each multiplexed tool.
+priv fn command_difference(row: std.json.Cursor, menu: Commands, tools: Vec<ToolSpec>) -> str fails { std.json.Bad } {
+    let path = row.field("path")?.as_str()?
+    let tool = row.field("tool")?.as_str()?
+    let .Ok(at) = try menu.by_path.get(path) else { return "missing path" }
+    let original = menu.items[at]
+    if original.path != path || original.tool != tool { return "different binding" }
+    if tool.is_empty() { return "" }
+    let (entry, args) = menu.resolve("/$path")
+    if entry.tool != tool || entry.path != path || !args.is_empty() || entry.operation != row.field("operation")?.as_str()? {
+        return "different action"
+    }
+    let .Some(id) = tool_index(tools, tool) else { return "missing tool" }
+    let form = tool_form(entry, tools[id], "")
+    if !form.error.is_empty() { return "invalid form" }
+    let fields = row.field("fields")?.decode<Vec<str>>()?
+    let required = row.field("required")?.decode<Vec<str>>()?
+    if form.rules.len() != fields.len() { return "field count" }
+    let count: u64 = 0
+    for rule in form.rules {
+        if !fields.contains(rule.name) { return "field name" }
+        if rule.required != required.contains(rule.name) { return "required field" }
+        if rule.required { count += 1 }
+    }
+    if count != required.len() { return "missing required field" }
+    // Blood explicitly reviews starting a benchmark or opening Ryzen Master.
+    let extra = tool == "pc_gpu" && entry.operation == "benchmark" || tool == "pc_ram" && entry.operation == "open"
+    if form.confirm != (row.field("confirm")?.as_bool()? || extra) { return "review policy" }
+    ""
+}
+
+fn compare_commands(folder: str, connected: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, Http, std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(std.path.join(folder, "commands.json"), 4194304)?
+    let text = bytes.to_str() ?? ""
+    let rows = std.json.Cursor.new(text)
+    let tools = quick_tools()
+    if connected {
+        let token = bridge_key()
+        defer token.zeroize()
+        if token.is_empty() || !bridge_health(BRIDGE) { return 160 }
+        let (catalog, error) = fetch_catalog(BRIDGE, token)
+        if !error.is_empty() || catalog.len() <= pc_tools().len() { return 160 }
+        tools = move catalog
+    }
+    let menu = command_catalog(tools)
+    let seen: Map<str, bool> = []
+    let count: u64 = 0
+    let failures: u64 = 0
+    loop {
+        let .Ok(next) = try rows.next_elem() else { return 161 }
+        let .Some(row) = next else { break }
+        let path = text_field(row, "path")
+        if path.is_empty() || seen.contains(path) { return 162 }
+        seen.insert(path.clone(), true)
+        count += 1
+        let issue = command_difference(row, menu, tools) ?? "invalid reference"
+        if !issue.is_empty() {
+            failures += 1
+            std.sys.Stdio.write_out("Command difference at row $count ($issue).\n")?
+        }
+    }
+    for entry in menu.items {
+        if !seen.contains(entry.path) && entry.path != "diagnostics" && entry.path != "connections" {
+            failures += 1
+            std.sys.Stdio.write_out("Unmatched Blood command.\n")?
+        }
+    }
+    if failures > 0 || count == 0 { return 163 }
+    std.sys.Stdio.write_out("Matched $count original commands across ${tools.len()} tools. Bindings, operations, field sets, required fields and reviews checked.\n")?
+    0
+}
+
 // Only metadata goes over the wire. Simulate tools/call locally. Keep connection data, names
 // and schema text out of stdout.
 fn audit_catalog() -> u8 needs { std.sys.Env, std.sys.Fs, Http, std.sys.Stdio } fails { std.sys.IoError } {

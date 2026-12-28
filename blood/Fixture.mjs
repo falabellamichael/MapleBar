@@ -1,10 +1,19 @@
 // Build an isolated browser fixture with Node 22+ built-in SQLite.
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const dir = process.argv[2]
 if (!dir) throw Error('Supply an unused test directory')
 mkdirSync(dir, {recursive: false})
+// Match the published per-user connector layout without touching installed accounts.
+const profile = join(dir, 'Local App Data 🍁')
+const adapter = join(profile, 'Vivaldi-AI-Chat', 'bridge')
+const player = join(profile, 'opencode-spotify')
+mkdirSync(adapter, {recursive:true})
+mkdirSync(player, {recursive:true})
+writeFileSync(join(adapter, 'package.json'), '{"type":"module"}', {flag:'wx'})
+copyFileSync(new URL('TestAdapter.mjs', import.meta.url), join(adapter, 'server.js'))
+copyFileSync(new URL('TestSpotify.mjs', import.meta.url), join(player, 'server.mjs'))
 const db = new DatabaseSync(join(dir,'Calendar'))
 try {
   db.exec(`

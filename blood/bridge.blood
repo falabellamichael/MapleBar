@@ -1,5 +1,25 @@
 namespace maple
 
+// Resolve the installed scripts from the Windows user root captured at startup.
+// A missing or relative root must never search the process working directory.
+priv fn connector_script(local: str, relative: str) -> str needs { std.sys.Fs } {
+    let root = local.replace("\\", "/")
+    if root.len() < 3 || root.byte(1) != 58 || root.byte(2) != 47 { return "" }
+    let drive = root.byte(0)
+    if !(drive >= 65 && drive <= 90 || drive >= 97 && drive <= 122) { return "" }
+    let file = std.path.join(root, relative)
+    let .Ok(info) = try std.sys.Fs.lstat(file) else { return "" }
+    if info.kind == .File { move file } else { "" }
+}
+
+fn vivaldi_adapter(local: str) -> str needs { std.sys.Fs } {
+    connector_script(local, "Vivaldi-AI-Chat/bridge/server.js")
+}
+
+fn spotify_server(local: str) -> str needs { std.sys.Fs } {
+    connector_script(local, "opencode-spotify/server.mjs")
+}
+
 // Probe without authentication. Startup may wake only the existing registered
 // Vivaldi handler and only if the user has already paired the local bridge.
 fn bridge_health(root: str) -> bool needs { Http } {
@@ -11,9 +31,9 @@ fn bridge_health(root: str) -> bool needs { Http } {
         ((doc.field("ok") ?? std.json.Cursor.new("false")).as_bool() ?? false)
 }
 
-fn ready_bridge() -> bool needs { Http, Appearance, std.sys.Fs, std.sys.Clock } {
+fn ready_bridge(local: str) -> bool needs { Http, Appearance, std.sys.Fs, std.sys.Clock } {
     if bridge_health(BRIDGE) { return true }
-    if !(std.sys.Fs.exists(SHARED_ADAPTER) ?? false) { return false }
+    if vivaldi_adapter(local).is_empty() { return false }
     let lock = Appearance.mutex(0, 0, wide("Local\\MapleBar.BridgeStartup"))
     if lock == 0 { return false }
     defer { let _ = Appearance.close(lock) }
@@ -30,3 +50,11 @@ fn ready_bridge() -> bool needs { Http, Appearance, std.sys.Fs, std.sys.Clock } 
 }
 
 const BRIDGE_OFFLINE: str = "The paired Vivaldi AI Panel bridge is offline. Start it and refresh."
+
+test "missing and relative profile roots never load helpers from the working directory" {
+    provide { std.sys.MemFs } {
+        for local in ["", ".", "..", "Vivaldi-AI-Chat", "D:folder", "C:", "1:/invalid", "//server/share"] {
+            assert vivaldi_adapter(local).is_empty() && spotify_server(local).is_empty()
+        }
+    }
+}

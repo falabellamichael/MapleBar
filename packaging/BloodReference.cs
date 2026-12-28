@@ -26,11 +26,36 @@ internal static partial class BloodReference
         return total;
     }
 
+    // Generate the reference from the original menus and field definitions.
+    // Only compare identifiers and review flags. No prompt, result or credential is exported.
+    static void CommandReference(string folder, bool connected)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        ToolSpec[] tools = connected
+            ? DesktopTools.Catalog(timeout.Token).GetAwaiter().GetResult()
+            : [.. DesktopTools.Builtins,
+                new("vivaldi_list_events", "since, until, limit", "") { ReadOnly = true },
+                new("vivaldi_mail_recent", "n", "") { ReadOnly = true }];
+        if (connected && tools.All(t => t.Local)) throw new InvalidOperationException("No connected catalog available.");
+        var menu = new SlashCatalog(tools.Append(CurrentWeather.Spec));
+        var rows = menu.Roots.Concat(menu.Actions).Select(entry => new {
+            path = entry.Path, tool = entry.Tool?.Spec.Name ?? "", operation = entry.Tool?.Operation ?? "",
+            fields = entry.Tool?.Fields ?? [], required = entry.Tool?.Required ?? [],
+            confirm = entry.Tool?.Confirm ?? false
+        });
+        using var stream = new FileStream(Path.Combine(folder, "commands.json"), FileMode.CreateNew, FileAccess.Write);
+        JsonSerializer.Serialize(stream, rows);
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
         CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
         if (args is ["--preview", var program]) { Preview(program); return 0; }
+        if (args is ["--commands" or "--connected-commands", var commandFolder]) {
+            CommandReference(commandFolder, args[0] == "--connected-commands");
+            return 0;
+        }
         if (args is ["--audio", var path]) { CheckAudio(path); return 0; }
         if (args is ["--art", var directory]) { Art(directory); return 0; }
         if (args is ["--notebook", var mode, var folder]) {

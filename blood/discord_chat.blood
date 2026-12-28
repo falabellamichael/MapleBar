@@ -110,7 +110,8 @@ fn DiscordMemory.answer(mut memory: DiscordMemory, post: DiscordPost, h: Helper,
     }
     if post.text.starts_with("!") { return DISCORD_HELP }
     if job.model.is_empty() || discord_stopped(active, generation, start) { return DISCORD_ERROR }
-    if !job.isolated && job.http.local && (job.http.token.is_empty() || !ready_bridge()) { return DISCORD_ERROR }
+    if !job.isolated && job.http.local && (job.http.token.is_empty() || !ready_bridge(h.local_app)) { return DISCORD_ERROR }
+    if !job.isolated { job.helper.local_app = h.local_app.clone() }
     let rows = memory.context(post, job.messages)
     let results = ""
     job.discord = true

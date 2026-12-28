@@ -9,8 +9,8 @@ struct HelperFiles {
 fn helper_files(req: ThemeRequest) -> HelperFiles needs { std.sys.Fs } {
     HelperFiles {
         node: !req.program_files.is_empty() && (std.sys.Fs.exists(std.path.join(req.program_files, "nodejs/node.exe")) ?? false),
-        adapter: std.sys.Fs.exists(SHARED_ADAPTER) ?? false,
-        music: std.sys.Fs.exists(SPOTIFY_SERVER) ?? false,
+        adapter: !vivaldi_adapter(req.local).is_empty(),
+        music: !spotify_server(req.local).is_empty(),
         gpu: !req.dir.is_empty() && (std.sys.Fs.exists(std.path.join(req.dir, "MapleGpu.exe")) ?? false)
     }
 }
@@ -29,6 +29,9 @@ fn HelperFiles.description(files: HelperFiles) -> str {
         let status = if flags[i] { "Found" } else { "Missing" }
         text.push("\n${labels[i]}    $status")
     }
+    if !files.node { text.push("\n\nNode.js    %ProgramFiles%/nodejs/node.exe") }
+    if !files.adapter { text.push("\n\nVivaldi    %LOCALAPPDATA%/Vivaldi-AI-Chat/bridge/server.js") }
+    if !files.music { text.push("\n\nSpotify    %LOCALAPPDATA%/opencode-spotify/server.mjs") }
     move text
 }
 
@@ -155,4 +158,6 @@ test "diagnostic rows fit compact panels and saved lists stay explicit" {
     assert thread.model_status() == "1 saved"
     let files = HelperFiles { node: true, music: true }
     assert files.found() == 2 && files.description().contains("Maple GPU    Missing")
+    assert files.description().contains("%LOCALAPPDATA%/Vivaldi-AI-Chat/bridge/server.js")
+    assert !files.description().contains("opencode-spotify/server.mjs")
 }

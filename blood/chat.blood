@@ -42,7 +42,7 @@ struct Chats {
     mode_change: bool = false, disable_auto: bool = false, quick: i32 = -1,
     documents: Vec<Document> = [], work: DocumentView = DocumentView {}, code_font: u64 = 0,
     writing: WritingView = WritingView {}, edits: Vec<EditButton> = [],
-    tool_details: Vec<EditButton> = [], reply_details: Vec<EditButton> = [],
+    tool_details: Vec<EditButton> = [], message_hits: Vec<MessageHit> = [],
     launcher: SlashPalette = SlashPalette {}, form: ArgumentForm = ArgumentForm {},
     links: ConnectionView = ConnectionView {}, demo_keys: [bool; 2] = [false, false]
 }

@@ -25,13 +25,13 @@ fn merge_recent(mut data: Agenda, mut recent: Vec<RecentEvent>, now: u64) {
     data.items.sort_by_key() { e => e.start }
 }
 
-fn read_loop(requests: std.sync.Channel<ReadRequest>, replies: std.sync.Channel<ReadResult>, notebook: str)
+fn read_loop(requests: std.sync.Channel<ReadRequest>, replies: std.sync.Channel<ReadResult>, notebook: str, local_app: str)
     needs { Sources, Meters, Vault, Http, Appearance, std.sys.Clock, std.sys.Fs } {
     let recent: Vec<RecentEvent> = []
     while (try requests.recv()) is .Ok(value) {
         let job = move value
         if job.save && job.page == .Events {
-            let error = if !job.token.is_empty() && !ready_bridge() { BRIDGE_OFFLINE }
+            let error = if !job.token.is_empty() && !ready_bridge(local_app) { BRIDGE_OFFLINE }
                 else { submit_event(BRIDGE, job.token, job.body) }
             job.token.zeroize()
             if error.is_empty() { recent.push(RecentEvent { item: job.event.clone(), saved: std.perf.now_ns() }) }
