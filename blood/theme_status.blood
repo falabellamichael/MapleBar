@@ -40,7 +40,7 @@ fn ThemeReport.details(report: ThemeReport) -> str {
 }
 
 fn windows_status(theme: i32, system: i64, apps: i64) -> ThemeMatch {
-    if system == 0 && apps == (if night(theme) { 0 } else { 1 }) { .Match } else { .Different }
+    if system == apps && apps == (if night(theme) { 0 } else { 1 }) { .Match } else { .Different }
 }
 
 // Compare only the keys Maple owns. Both the user's existing palettes and
@@ -159,11 +159,15 @@ fn read_theme_status(dir: str) -> u8 needs { std.sys.Env, std.sys.Fs, Meters, st
     if report.drift() || report.live == .Different || report.live == .Unavailable { 3 } else { 0 }
 }
 
-test "theme readback keeps system dark, apps on the palette and optional integrations independent" {
+test "Windows icons and apps both follow the palette independently of Windhawk" {
     for i in 0..11 {
         let t = i.to_i32()
-        assert windows_status(t, 0, if night(t) { 0 } else { 1 }) == .Match
-        assert windows_status(t, 1, 0) == .Different && windows_status(t, 0, -1) == .Different
+        let mode: i64 = if night(t) { 0 } else { 1 }
+        assert windows_status(t, mode, mode) == .Match
+        assert windows_status(t, 1 - mode, mode) == .Different
+        assert windows_status(t, mode, 1 - mode) == .Different
+        assert windows_status(t, 1 - mode, 1 - mode) == .Different
+        assert windows_status(t, -1, -1) == .Different
     }
     let report = ThemeReport {}
     assert !report.enabled() && !report.drift()

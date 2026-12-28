@@ -4,6 +4,7 @@ The native Windows x64 port uses Blood 0.0.23. A separate preview runs with simu
 
 ## Changes in 0.13.2
 
+- Windows and app color modes now follow Maple together. In Start and the taskbar, apps that supply both icon variants can switch to a dark logo on light themes and a light logo on dark themes. This works with or without Windhawk. Separate notification icons can use a fixed image.
 - Existing Maple Windhawk users can run **Update Maple colors.cmd** from the extracted ZIP. Approve the Windows prompt, then select your Maple theme again. Check Start, Recent searches, toolbar icons and hover colors in Pepsi Light and Tokyo Night. The updater keeps the existing task and respects custom styles.
 - RustyFiles updates can replace Maple's live theme and dock icon support. Use **Repair RustyFiles themes** when Maple detects the missing support. On 1.3.5, **BUILD** requires Git, Rust 1.100.1 and Windows C++ build tools. Let file operations finish before confirming the separate restart. The original executable is backed up.
 
@@ -75,7 +76,7 @@ Scroll up to hold your place while Maple finishes a reply or runs a tool. Scroll
 
 Extract the complete **MapleBar Blood Setup** ZIP to a local folder. Open **Install Maple Bar.exe**, choose the optional sign-in switch, then **Install and open**. The installer uses your personal Programs and Start menu folders. To remove the same build, quit Maple from the top-left menu and reopen the installer. It leaves notes, preferences and other files alone. Keep the ZIP for removal. A different build or edited installation requires the matching installer or the developer checkpoint updater.
 
-Maple reserves desktop space. Its default settings switch Windows mode to dark and match app colors to the chosen theme. Existing sync preferences are respected. Removal leaves these colors in place. The installer does not add an elevated Windhawk helper, connect accounts or install Node.js. Calendar and browser data depend on Vivaldi. Optional chat, mail, Discord, Spotify and GPU features require their own services or compatible hardware.
+Maple reserves desktop space. Its default settings match Windows and app colors to the chosen theme. Existing sync preferences are respected. Removal leaves these colors in place. The installer does not add an elevated Windhawk helper, connect accounts or install Node.js. Calendar and browser data depend on Vivaldi. Optional chat, mail, Discord, Spotify and GPU features require their own services or compatible hardware.
 
 For packaging, first complete the full desktop build in `blood/Build.ps1`. Run `./packaging/Build.ps1 -Blood` in PowerShell 7.2 or newer from the repository root with the Windows SDK and MSVC tools installed. The build compiles the native setup with the desktop file hashes embedded, verifies both shortcuts, changed files, conflicting destinations, rollback after locked files, removal and reinstall in a disposable directory, then tests the extracted ZIP. The desktop and setup run without the Blood compiler or .NET. The build uses .NET for the original artwork and Windows test harness.
 

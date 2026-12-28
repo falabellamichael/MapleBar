@@ -11,7 +11,7 @@ MAPLE BAR   /   Windows 11 x64
 3. Open the top-left menu and select Theme. The sparkle opens Maple AI.
    No account is needed for the bar, graphs, calendar view or local notebook.
 
-On launch, Maple sets Windows mode to dark and matches app mode to its theme.
+On launch, Maple matches Windows and app modes to the selected theme.
 See Guide/README.md before launch for backup, opt-out and rollback details.
 
 The optional theme kit, fonts, Windhawk presets and connection instructions

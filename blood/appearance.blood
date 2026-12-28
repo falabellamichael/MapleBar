@@ -121,8 +121,11 @@ priv fn mode_value(key: str, value: u16) -> bool needs { Meters, Appearance } {
 
 fn sync_windows(theme: i32, refresh: bool) needs { Meters, Appearance } {
     if registry_number(HKCU, MAPLE_OPTIONS, "SyncWindowsColors") == 0 { return }
-    let system = mode_value("SystemUsesLightTheme", 0)
-    let apps = mode_value("AppsUseLightTheme", if night(theme) { 0 } else { 1 })
+    // Windows chooses the packaged Start and taskbar icon variants from
+    // system mode, independently of the Windhawk text and surface brushes.
+    let mode: u16 = if night(theme) { 0 } else { 1 }
+    let system = mode_value("SystemUsesLightTheme", mode)
+    let apps = mode_value("AppsUseLightTheme", mode)
     if system || apps || refresh {
         let result = Handle {}
         let _ = Appearance.broadcast(65535, 0x001a, 0, wide("ImmersiveColorSet"), 2, 250, mut result)

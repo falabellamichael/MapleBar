@@ -9,7 +9,7 @@ MAPLE BAR   /   BLOOD EDITION   /   WINDOWS 11 x64
 Setup adds Maple Bar to your Start menu and installs it for your account.
 The installer and desktop application run without the Blood compiler or .NET.
 The desktop reserves space for the bar. On launch, the default theme settings
-switch Windows mode to dark and match app colors to the selected Maple theme.
+match Windows and app colors to the selected theme so icons follow it too.
 Existing theme sync preferences are respected.
 
 Already using Maple Windhawk sync? Open Update Maple colors.cmd in this
