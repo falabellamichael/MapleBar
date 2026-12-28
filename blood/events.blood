@@ -29,6 +29,14 @@ fn Desktop.key(mut app: Desktop, h: u64, key: u64) needs { Win, Shell, Gdi, std.
         app.dirty = true
         return
     }
+    if h == app.popup && app.menu.page == .Models {
+        let page = logical(app.fly.height, app.fly.dpi) - 34
+        let step = match key { 38 => -38, 40 => 38, 33 => -page, 34 => page, 36 => -app.menu.height, 35 => app.menu.height, _ => 0 }
+        app.menu.scroll = std.num.clamp(app.menu.scroll + step, 0, std.num.max(0i32, app.menu.height - page - 34))
+        if key == 116 || key == 13 || key == 32 { app.model_due = 0 }
+        app.dirty = true
+        return
+    }
     let enter = key == 13 || key == 32
     let backwards = key == 37 || key == 38 || (key == 9 && Shell.key_state(16) < 0)
     if (h == app.popup && app.menu.page is .Personal) || (h == app.panel.window && app.panel.page > 0) {
@@ -114,6 +122,10 @@ fn Desktop.mouse(mut app: Desktop, m: Message) needs { Win, Shell, Gdi, std.sys.
             let max_scroll = std.num.max(0i32, app.menu.height - logical(app.fly.height, app.fly.dpi))
             app.menu.scroll = std.num.clamp(app.menu.scroll - delta, 0, max_scroll)
             app.dirty = true
+            return
+        }
+        if app.menu.page == .Models {
+            if click && model_refresh(app.menu.scroll).contains(logical(x, app.fly.dpi), logical(y, app.fly.dpi)) { app.model_due = 0 }
             return
         }
         if app.menu.page is .Personal {
@@ -312,6 +324,20 @@ fn Desktop.probe(mut app: Desktop) -> bool needs { Win } {
     if app.probe_calendar >= 201 && app.probe_calendar <= 217 { return app.probe_usage() }
     if app.probe_calendar >= 120 && app.probe_calendar < 138 { return app.probe_planner() }
     if app.probe_calendar >= 138 && app.probe_calendar < 149 { return app.probe_scroll() }
+    if app.probe_calendar == 149 {
+        if app.layout.buttons[1].action != .Terminal || app.layout.buttons[2].action != .Models { return false }
+        let terminal = app.layout.buttons[1].area
+        let models = app.layout.buttons[2].area
+        app.probe_calendar += 1
+        return Win.post(top, 0x202, 0, (3u64 << 16) | (terminal.l + 3).to_u64()) != 0 &&
+            Win.post(top, 0x202, 0, (3u64 << 16) | (models.l + 3).to_u64()) != 0
+    }
+    if app.probe_calendar == 150 {
+        if app.menu.page != .Models || app.menu.residency.models.len() != 2 || app.model_waiting { return false }
+        app.probe_calendar += 1
+        return Win.post(pop, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 151 && (app.menu.page != .Closed || !app.menu.residency.models.is_empty()) { return false }
     if i >= 12 && (app.panel.page != 0 || app.chats.input == 0) { return false }
     let select_y = px(74, dpi).to_u64() << 16
     if i == 12 {
@@ -755,7 +781,8 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
     requests: std.sync.Channel<ReadRequest>, replies: std.sync.Channel<ReadResult>,
     jobs: std.sync.Channel<Job>, output: std.sync.Channel<Delivery>, cancel: std.sync.Atomic<u64>,
     themes: std.sync.Channel<ThemeRequest>, revision: std.sync.Atomic<u64>, reports: std.sync.Channel<ThemeReport>,
-    active: std.sync.Atomic<u64>, events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>)
+    active: std.sync.Atomic<u64>, events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>,
+    polls: std.sync.Channel<u64>, snapshots: std.sync.Channel<ModelReport>)
     -> u8 needs { Win, Shell, Gdi, Meters, Vault, Sources, Devices, std.sys.Fs, std.sys.Env } {
     app.refit(Shell.tick())
     if !app.paint() { return 9 }
@@ -764,13 +791,19 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
     let published: u64 = 0
     let history: u64 = 0
     let listener: u64 = 0
+    let glow_timer = false
     while app.running {
         let m = Message {}
         let status = Win.get(mut m, 0, 0, 0)
         if status < 0 { return 11 }
         if status == 0 { break }
+        if m.id == 0x113 && m.w == GLOW_TIMER && m.window == app.panel.window {
+            if glow_timer { glow_timer = app.animate_composer() }
+            continue
+        }
         if m.id == 0x113 && m.w == 1 && m.window == app.top.window {
             app.tick(request, result)
+            app.poll_models(polls, snapshots, Shell.tick())
             app.discord_events(events, choices)
             while reports.try_recv() is .Ok(report) { app.theme_result(report) }
             if !app.isolated {
@@ -795,6 +828,7 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
                     if visible && completed { app.draft() }
                     let restore = visible && completed && app.chats.threads[id].draft.is_empty()
                     app.chats.threads[id].receive(d)
+                    if visible && completed { app.chats.finish_glow(d.ticket, std.perf.now_ns()) }
                     if visible && completed && app.panel.page == 0 && !app.chats.threads[id].proposal.name.is_empty() &&
                         app.chats.threads[id].run.step == .Idle { app.review_tool() }
                     if restore && !app.chats.threads[id].draft.is_empty() {
@@ -846,8 +880,11 @@ fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.s
             if !app.isolated && app.running { app.editor.save(requests); app.dirty = true }
             else if app.isolated { app.editor.error = "Preview only. No changes were saved."; app.dirty = true }
         }
-        if app.dirty && app.running && !app.paint() { return 13 }
+        if app.dirty && app.running {
+            glow_timer = app.sync_glow(glow_timer)
+            if !app.paint() { return 13 }
+        }
     }
-    if app.hidden && (app.sample_count < 2 || app.probe_calendar != 149) { return 14 }
+    if app.hidden && (app.sample_count < 2 || app.probe_calendar != 151) { return 14 }
     0
 }

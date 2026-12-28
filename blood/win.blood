@@ -104,6 +104,8 @@ extern service Win {
     fn get_long(h: u64, key: i32) -> u64 = "GetWindowLongPtrW";
     fn set_long(h: u64, key: i32, value: u64) -> u64 = "SetWindowLongPtrW";
     fn invalidate(h: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect";
+    fn invalidate_area(h: u64, rect: Rect, erase: i32) -> i32 = "InvalidateRect";
+    fn client_effects(action: u32, param: u32, mut value: Number, flags: u32) -> i32 = "SystemParametersInfoW";
     fn begin(h: u64, mut data: PaintData) -> u64 = "BeginPaint";
     fn end(h: u64, data: PaintData) -> i32 = "EndPaint";
     fn blit(dc: u64, x: i32, y: i32, width: i32, height: i32,

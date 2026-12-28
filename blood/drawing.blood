@@ -43,9 +43,36 @@ extern service Gdi {
         src: u64, sx: i32, sy: i32, sw: i32, sh: i32, mode: u32) -> i32 = "GdiAlphaBlend";
     fn bits(dc: u64, bitmap: u64, start: u32, rows: u32, @ptr mut buf: [u8],
         mut header: BitmapHeader, format: u32) -> i32 = "GetDIBits";
+    fn put_pixels(dc: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32,
+        @ptr pixels: [u32], info: BitmapHeader, usage: u32, op: u32) -> i32 = "StretchDIBits";
     fn pen(style: i32, width: i32, color: u32) -> u64 = "CreatePen";
     fn point(dc: u64, x: i32, y: i32, prev: u64) -> i32 = "MoveToEx";
     fn line(dc: u64, x: i32, y: i32) -> i32 = "LineTo";
+    fn clip_box(dc: u64, mut box: Rect) -> i32 = "GetClipBox";
+    fn startup(mut token: Handle, options: GraphicsStartup, output: u64) -> i32 = "GdiplusStartup";
+    fn shutdown(token: u64) = "GdiplusShutdown";
+    fn graphics(dc: u64, mut out: Handle) -> i32 = "GdipCreateFromHDC";
+    fn end_graphics(g: u64) -> i32 = "GdipDeleteGraphics";
+    fn units(g: u64, unit: i32) -> i32 = "GdipSetPageUnit";
+    fn bounds(g: u64, x: i32, y: i32, w: i32, h: i32, mode: i32) -> i32 = "GdipSetClipRectI";
+    fn smoothing(g: u64, mode: i32) -> i32 = "GdipSetSmoothingMode";
+    fn pixel_offset(g: u64, mode: i32) -> i32 = "GdipSetPixelOffsetMode";
+    fn path(mode: i32, mut out: Handle) -> i32 = "GdipCreatePath";
+    fn arc(path: u64, x: i32, y: i32, w: i32, h: i32, start: f32, sweep: f32) -> i32 = "GdipAddPathArcI";
+    fn close_figure(path: u64) -> i32 = "GdipClosePathFigure";
+    fn delete_path(path: u64) -> i32 = "GdipDeletePath";
+    fn solid(argb: u32, mut out: Handle) -> i32 = "GdipCreateSolidFill";
+    fn delete_brush(brush: u64) -> i32 = "GdipDeleteBrush";
+    fn paint_path(g: u64, brush: u64, path: u64) -> i32 = "GdipFillPath";
+    fn stroke(argb: u32, width: f32, unit: i32, mut out: Handle) -> i32 = "GdipCreatePen1";
+    fn line_join(pen: u64, mode: i32) -> i32 = "GdipSetPenLineJoin";
+    fn delete_pen(pen: u64) -> i32 = "GdipDeletePen";
+    fn lines(g: u64, pen: u64, @ptr coords: [i32], count: i32) -> i32 = "GdipDrawLinesI";
+    fn picture(w: i32, h: i32, stride: i32, format: i32, pixels: u64, mut out: Handle) -> i32 = "GdipCreateBitmapFromScan0";
+    fn dispose(image: u64) -> i32 = "GdipDisposeImage";
+    fn interpolation(g: u64, mode: i32) -> i32 = "GdipSetInterpolationMode";
+    fn draw_image(g: u64, image: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32,
+        unit: i32, attributes: u64, callback: u64, data: u64) -> i32 = "GdipDrawImageRectRectI";
 }
 
 fn app_dir() -> str needs { Gdi } {

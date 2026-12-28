@@ -11,6 +11,7 @@ struct Desktop {
     art: Atlas, bar: Canvas = Canvas {}, rail: Canvas = Canvas {}, fly: Canvas = Canvas {},
     layout: StripLayout, menu: MenuModel = MenuModel {}, history: History = History {},
     machine: Machine = Machine {}, focus: i32 = -1, side_focus: i32 = -1,
+    model_generation: u64 = 0, model_due: u64 = 0, model_waiting: bool = false,
     behind: bool = false, running: bool = true, dirty: bool = true, hotkey: bool = false,
     fitting: bool = true, force: bool = false, next_sample: u64 = 0, pending: bool = false,
     sample_count: u32 = 0, probe_step: u32 = 0, sample_time: u64 = 0,
@@ -209,6 +210,12 @@ fn Desktop.paint(mut app: Desktop) -> bool needs { Win, Gdi, Shell } {
 fn Desktop.open(mut app: Desktop, page: Menu, anchor: Rect) needs { Win, Gdi, std.sys.Fs, std.sys.Env } {
     app.menu.prepare(page, anchor, app.dir, app.options, app.layout.level, app.chats.theme_report)
     if page is .Personal(kind) { app.personal.start(kind, app.isolated) }
+    if page == .Models {
+        app.model_generation += 1
+        app.model_waiting = false
+        app.model_due = 0
+        if app.isolated { app.menu.populate_models(sample_models()) }
+    }
     app.dirty = true
 }
 
@@ -218,9 +225,40 @@ priv fn alert(h: u64, text: str) needs { Win } {
 
 fn Desktop.launch(app: Desktop, path: str) needs { Win, Shell } {
     if app.isolated { return }
-    let target = if path.starts_with("x-cmdpal:") { path.clone() } else { path.replace("/", "\\") }
+    let target = path.replace("/", "\\")
     if path.is_empty() || Shell.launch(app.top.window, 0, wide(target), 0, 0, 1) <= 32 {
         alert(app.top.window, "Windows couldn't open this item.")
+    }
+}
+
+// Launch a normal interactive console, without a script, arguments or elevation.
+fn terminal_path(programs: str, programs86: str, windows: str) -> str needs { std.sys.Fs } {
+    for root in [programs.clone(), programs86.clone()] {
+        if root.is_empty() { continue }
+        let file = std.path.join(root, "PowerShell/7/pwsh.exe")
+        if (std.sys.Fs.exists(file) ?? false) { return move file }
+    }
+    if windows.is_empty() { return "" }
+    std.path.join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe")
+}
+
+test "terminal shortcut uses installed PowerShell and has a native Windows fallback" {
+    provide { std.sys.MemFs } {
+        assert terminal_path("", "", "") == ""
+        assert terminal_path("/apps", "/apps86", "/windows") == "/windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+        std.sys.Fs.make_dir_all("/apps86/PowerShell/7")?
+        std.sys.Fs.write_atomic("/apps86/PowerShell/7/pwsh.exe", "sample")?
+        assert terminal_path("/apps", "/apps86", "/windows") == "/apps86/PowerShell/7/pwsh.exe"
+    }
+}
+
+priv fn Desktop.terminal(app: Desktop) needs { Win, Shell, std.sys.Env, std.sys.Fs } {
+    if app.isolated { return }
+    let path = terminal_path(std.os.env("ProgramFiles") ?? "", std.os.env("ProgramFiles(x86)") ?? "", std.os.env("SystemRoot") ?? "")
+    let home = std.os.env("USERPROFILE") ?? ""
+    if home.is_empty() { app.launch(path); return }
+    if path.is_empty() || Shell.launch_in(app.top.window, 0, wide(path.replace("/", "\\")), 0, wide(home), 1) <= 32 {
+        alert(app.top.window, "Windows couldn't open PowerShell.")
     }
 }
 
@@ -291,8 +329,8 @@ fn Desktop.trigger(mut app: Desktop, index: i32) needs { Win, Shell, Gdi, std.sy
         .Calendar => app.open(.Personal(.Events), button.area),
         .Tasks => app.open(.Personal(.Tasks), button.area),
         .Meter(channel) => app.open(.Meter(channel), button.area),
-        .Palette => app.launch("x-cmdpal://commands/com.microsoft.cmdpal.builtin.core/com.microsoft.cmdpal.home"),
-        .Packages => app.launch("x-cmdpal://commands/WinGet/com.microsoft.cmdpal.winget"),
+        .Terminal => app.terminal(),
+        .Models => app.open(.Models, button.area),
         .Bell => app.launch("ms-actioncenter:"),
         _ => {}
     }

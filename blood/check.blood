@@ -196,6 +196,7 @@ priv fn check_event_editor(h: u64, art: Atlas, o: Options, out: str) -> bool nee
 // edge, start a provider, read a live profile, or apply a system theme.
 fn check_frames(dir: str, out: str) -> u8 needs { Gdi, Win, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(out)?
+    if !check_edges() { return 161 }
     let atom = register_windows()
     if atom == 0 { return 2 }
     let h = new_window(atom, "Maple Bar check", 0)
@@ -260,6 +261,23 @@ fn check_frames(dir: str, out: str) -> u8 needs { Gdi, Win, std.sys.Fs, std.sys.
             let r = menu.area(j, 96)
             if menu.hit((r.l + r.r) / 2, (r.t + r.b) / 2, 96) != j.to_i32() { return 8 }
         }
+    }
+    let machine = Machine { capacity: 12884901888, latest: Sample { video: 11274289152.0,
+        used: 19327352832.0, total: 68719476736.0 } }
+    for scale in [96u32, 144, 192] {
+        menu.prepare(.Models, Rect {}, dir, o, 0)
+        menu.populate_models(sample_models())
+        let frame = menu.frame(Rect { r: px(1280, scale) }, Rect { b: px(900, scale) }, scale, true)
+        let card = canvas(frame.width(), frame.height(), scale)
+        defer card.close()
+        paint_menu(card, a, o, menu, scene, machine)
+        if !card.save(std.path.join(out, "resident-$scale.bmp")) { return 162 }
+        menu.populate_models(ModelReport { checked: true, responding: 2,
+            sources: ["Lemonade  ·  0 loaded", "Ollama  ·  0 loaded"] })
+        let empty = canvas(px(396, scale), px(menu.height, scale), scale)
+        defer empty.close()
+        paint_menu(empty, a, o, menu, scene, machine)
+        if !empty.save(std.path.join(out, "resident-empty-$scale.bmp")) { return 163 }
     }
     if !check_event_editor(h, a, o, out) { return 10 }
     let face = code_typeface(96)

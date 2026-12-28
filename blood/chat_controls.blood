@@ -5,7 +5,7 @@ namespace maple
 @derive(Copy)
 struct ChatControls {
     width: i32, height: i32, settings: Rect, mode: Rect, create: Rect, history: Rect, pin: Rect,
-    close: Rect, model: Rect, refresh: Rect, context: Rect, send: Rect
+    close: Rect, model: Rect, refresh: Rect, context: Rect, frame: Rect, send: Rect
 }
 
 fn chat_controls(w: i32, h: i32) -> ChatControls {
@@ -20,6 +20,7 @@ fn chat_controls(w: i32, h: i32) -> ChatControls {
         model: Rect { l: 19, t: 98, r: w - 55, b: 128 },
         refresh: Rect { l: w - 55, t: 98, r: w - 19, b: 128 },
         context: Rect { l: 19, t: h - 171, r: w - 19, b: h - 142 },
+        frame: Rect { l: 19, t: h - 139, r: w - 19, b: h - 10 },
         send: Rect { l: w - 109, t: h - 51, r: w - 26, b: h - 17 }
     }
 }
@@ -175,13 +176,26 @@ fn ChatControls.context_row(bar: ChatControls, c: Canvas, p: Palette, chats: Cha
 }
 
 fn ChatControls.composer(bar: ChatControls, c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    bar.context_row(c, p, chats)
+    bar.composer_frame(c, p, chats)
+}
+
+fn ChatControls.composer_frame(bar: ChatControls, c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
     let w = bar.width
     let h = bar.height
-    let thread = chats.threads[chats.active.to_u64()]
-    bar.context_row(c, p, chats)
-    c.rounded(19, h - 139, w - 19, h - 10, 13, p.stroke)
-    c.rounded(20, h - 138, w - 20, h - 11, 12, p.well)
+    c.fill(bar.frame.pixels(c.dpi), p.well)
     c.fill(scaled(30, h - 58, w - 30, h - 57, c.dpi), p.stroke)
+    bar.composer_actions(c, p, chats)
+}
+
+fn ChatControls.composer_actions(bar: ChatControls, c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let thread = chats.threads[chats.active.to_u64()]
+    if chats.composer_active() || chats.glow.finished != 0 {
+        // Clear the previous glyphs before repainting over the glow. Repeated
+        // ClearType draws onto existing text would darken its antialiased edges.
+        c.fill(scaled(bar.shortcut(0).l, bar.send.t, bar.send.r + 1, bar.send.b + 1, c.dpi), p.well)
+        bar.glow(c, p, chats.glow)
+    } else { bar.glow(c, p, ReplyGlow { level: 0.0 }) }
     let names = ["Tools", "File", "Paste", "Help"]
     let icons: [u16; 4] = [0xe71d, 0xe723, 0xe77f, 0xe897]
     for i in 0..4 {

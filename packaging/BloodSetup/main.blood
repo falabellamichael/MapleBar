@@ -6,6 +6,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
     provide { std.Unsafe } {
         provide { Win, SetupWin, Mixer, Vault, Devices, Appearance, Gdi, Shell } {
             let _ = Win.dpi_mode(-4)
+            let graphics = start_graphics()
+            defer { if graphics != 0 { Gdi.shutdown(graphics) } }
             let dir = app_dir()
             if dir.is_empty() || Win.initialize_com(0, 2) < 0 { return 1 }
             defer Win.close_com()

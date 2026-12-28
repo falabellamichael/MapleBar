@@ -8,6 +8,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         if args.len() == 3 && args[0] == "--test-hardware" { return test_hardware(args[1], args[2])? }
         if args.len() == 1 && args[0] == "--theme-status" { return read_theme_status(app_dir())? }
         if args.len() == 1 && args[0] == "--audit-catalog" { return audit_catalog()? }
+        if args.len() == 1 && args[0] == "--loaded-models" {
+            provide { std.Unsafe } { provide { Mixer } { return check_loaded_models()? } }
+        }
         if args.len() == 2 && (args[0] == "--check-commands" || args[0] == "--check-connected-commands") {
             return compare_commands(args[1], args[0] == "--check-connected-commands")?
         }
@@ -29,6 +32,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         if args.len() == 1 && args[0] == "--meters" { return check_meters()? }
         if args.len() == 1 && args[0] == "--exit" { return request_exit() }
         let _ = Win.dpi_mode(-4)
+        let graphics = start_graphics()
+        defer { if graphics != 0 { Gdi.shutdown(graphics) } }
         let directory = app_dir()
         if directory.is_empty() { return 2 }
         let regular = wide(std.path.join(directory, "MapleMono-Regular.ttf"))

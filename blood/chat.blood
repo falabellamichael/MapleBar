@@ -33,6 +33,7 @@ struct Chat {
     tool_event: str = "", requester: str = "", run: ToolRun = ToolRun {}, pause: str = "", stopping: bool = false
 }
 struct Chats {
+    glow: ReplyGlow = ReplyGlow {},
     theme_report: ThemeReport = ThemeReport {},
     discord: DiscordView = DiscordView {}, hardware: HardwareView = HardwareView {},
     active: i32 = 0, threads: Vec<Chat> = [], input: u64 = 0, font: u64 = 0,

@@ -1,7 +1,7 @@
 namespace maple
 
 @derive(Copy, Eq)
-enum Menu { Closed, Maple, Themes, Quick, Meter(i32), Personal(Page) }
+enum Menu { Closed, Maple, Themes, Quick, Models, Meter(i32), Personal(Page) }
 @derive(Copy, Eq)
 enum Choice {
     Open(Menu), Theme(i32), Dark, Sidebar, Right, Refit, RepairTheme, RepairDock, Artwork, Graphs, Bits, Date, Clock, Seconds,
@@ -11,7 +11,7 @@ struct Row { box: Rect, title: str, value: str, choice: Choice }
 struct MenuModel {
     page: Menu = .Closed, rows: Vec<Row> = [], header: str = "", suffix: str = "",
     anchor: Rect = Rect {}, height: i32 = 44, scroll: i32 = 0, focus: i32 = -1,
-    previews: Vec<Atlas> = [], paths: Vec<str> = []
+    residency: ModelReport = ModelReport {}, previews: Vec<Atlas> = [], paths: Vec<str> = []
 }
 struct Machine {
     cpu: str = "Processor", gpu: str = "Graphics", capacity: u64 = 0,
@@ -22,6 +22,7 @@ fn MenuModel.clear(mut model: MenuModel) needs { Gdi } {
     for i in 0..model.previews.len() { model.previews[i].close() }
     model.previews.clear()
     model.paths.clear()
+    model.residency = ModelReport {}
     model.rows.clear()
     model.page = .Closed
     model.height = 44
@@ -134,13 +135,15 @@ fn MenuModel.prepare(mut model: MenuModel, page: Menu, anchor: Rect, dir: str, o
     match page {
         .Closed => {}, .Maple => model.settings(o, level, status), .Themes => model.gallery(dir),
         .Quick => model.quick(), .Meter(channel) => model.meter(channel),
+        .Models => { model.header = "Loaded models"; model.height = 234 },
         .Personal(kind) => { model.height = if kind == .Events { 744 } else { 399 } }
     }
     model.height += 12
 }
 
 fn MenuModel.frame(model: MenuModel, top: Rect, screen: Rect, dpi: u32, sidebar: bool) -> Rect {
-    let width = if model.page == .Personal(.Events) { std.num.min(px(448, dpi), top.width() - px(if sidebar { 40 } else { 16 }, dpi)) } else { px(338, dpi) }
+    let width = if model.page == .Personal(.Events) { std.num.min(px(448, dpi), top.width() - px(if sidebar { 40 } else { 16 }, dpi)) }
+        else if model.page == .Models { px(396, dpi) } else { px(338, dpi) }
     let pad = px(8, dpi)
     let start = top.l + pad + (if sidebar { px(24, dpi) } else { 0 })
     let end = std.num.max(start, top.r - pad - width)
@@ -196,6 +199,7 @@ fn paint_menu(c: Canvas, a: Atlas, o: Options, model: MenuModel, h: History, mac
     let y = -model.scroll
     c.fill(Rect { r: c.width, b: c.height }, p.stroke)
     c.fill(Rect { l: 1, t: 1, r: c.width - 1, b: c.height - 1 }, p.panel)
+    if model.page == .Models { draw_residency(c, a, p, model, machine); return }
     a.draw(c, 0, scaled(16, y + 13, 36, y + 33, dpi))
     c.label(scaled(43, y + 7, 207, y + 39, dpi), model.header, p.text, 16, 0)
     c.label(scaled(190, y + 7, 320, y + 39, dpi), model.suffix, p.accent, 12, 2)

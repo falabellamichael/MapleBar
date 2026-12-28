@@ -6,6 +6,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     if false { let _ = window_proc(0, 0, 0, 0) }
     provide { Win, Gdi, Shell, Meters, Sources, Vault, Http, Appearance, Devices, std.tasks.PoolTasks } {
         let _ = Win.dpi_mode(-4)
+        let graphics = start_graphics()
+        defer { if graphics != 0 { Gdi.shutdown(graphics) } }
         let directory = app_dir()
         if directory.is_empty() { return 2 }
         let regular = wide(std.path.join(directory, "MapleMono-Regular.ttf"))

@@ -1,6 +1,6 @@
 Package {
     name: "maple"
-    version: "0.12.0"
+    version: "0.13.0"
     toolchain: "0.0.23"
     entry: "maple.main"
     ffi: Ffi {
@@ -21,6 +21,12 @@ Package {
             "DeleteDC", "BitBlt", "GetDIBits", "StretchDIBits", "SetStretchBltMode",
             "SaveDC", "RestoreDC", "IntersectClipRect", "GetStockObject", "SetDCBrushColor",
             "SetBkColor", "GetPixel", "RoundRect",
+            "GetClipBox", "GdiplusStartup", "GdiplusShutdown", "GdipCreateFromHDC", "GdipDeleteGraphics",
+            "GdipSetClipRectI", "GdipSetPageUnit", "GdipSetSmoothingMode", "GdipSetPixelOffsetMode",
+            "GdipCreatePath", "GdipAddPathArcI", "GdipClosePathFigure", "GdipDeletePath",
+            "GdipCreateSolidFill", "GdipDeleteBrush", "GdipFillPath", "GdipCreatePen1", "GdipDeletePen",
+            "GdipSetPenLineJoin", "GdipDrawLinesI", "GdipCreateBitmapFromScan0", "GdipDisposeImage",
+            "GdipSetInterpolationMode", "GdipDrawImageRectRectI",
             "SetBkMode", "DrawTextW", "SetTextColor", "CreateFontW", "CreateSolidBrush",
             "FillRect", "GetSystemTimes", "GlobalMemoryStatusEx", "ShellExecuteW",
             "CreateDIBSection", "GdiAlphaBlend", "memcpy", "GetModuleFileNameW",
@@ -34,6 +40,7 @@ Package {
             "ReleaseCapture", "GetCursorPos", "GetKeyState", "GetTickCount64",
             "PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhCloseQuery",
             "PdhGetFormattedCounterArrayW", "PdhGetFormattedCounterValue", "GetIfTable2",
+            "GetExtendedTcpTable", "K32GetProcessMemoryInfo",
             "FreeMibTable", "RtlMoveMemory", "memchr", "RegGetValueW",
             "FileTimeToSystemTime", "SystemTimeToTzSpecificLocalTimeEx", "sqlite3_open_v2",
             "sqlite3_busy_timeout", "sqlite3_prepare_v2", "sqlite3_step", "sqlite3_column_text",
@@ -50,7 +57,7 @@ Package {
             "GetSystemFirmwareTable", "BCryptOpenAlgorithmProvider", "BCryptHash", "BCryptCloseAlgorithmProvider"
         ]
         windows: Link {
-            libs: ["user32", "kernel32", "shell32", "gdi32", "dwmapi", "pdh", "iphlpapi",
+            libs: ["user32", "kernel32", "shell32", "gdi32", "gdiplus", "dwmapi", "pdh", "iphlpapi",
                 "advapi32", "winsqlite3", "crypt32", "ole32", "winhttp", "comdlg32", "bcrypt"]
         }
     }

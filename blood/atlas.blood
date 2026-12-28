@@ -2,7 +2,7 @@ namespace maple
 
 // A theme is loaded once. Each image owns one premultiplied 32-bit GDI bitmap.
 @derive(Copy)
-struct Picture { bitmap: u64, width: i32, height: i32 }
+struct Picture { bitmap: u64, image: u64, width: i32, height: i32 }
 struct Atlas { dc: u64 = 0, images: Map<u32, Picture> = [] }
 
 fn Atlas.close(mut a: Atlas) needs { Gdi } {
@@ -10,6 +10,7 @@ fn Atlas.close(mut a: Atlas) needs { Gdi } {
     let _ = Gdi.delete_dc(a.dc)
     for id in a.images.keys_view() {
         if a.images.get_cloned(id) is .Some(picture) {
+            if picture.image != 0 { let _ = Gdi.dispose(picture.image) }
             let _ = Gdi.delete(picture.bitmap)
         }
     }
@@ -37,7 +38,12 @@ fn Atlas.decode(mut a: Atlas, data: [u8]) -> bool needs { Gdi } {
         }
         // BI_RGB, 32 bpp, no row padding. The slice was checked against the exact allocation.
         let _ = Gdi.copy(address.value, pixels, bytes)
-        a.images.insert(id, Picture { bitmap, width: w.to_i32(), height: h.to_i32() })
+        // The PARGB image borrows the top-down DIB until Atlas.close.
+        let wrapper = Handle {}
+        let image = if Gdi.picture(w.to_i32(), h.to_i32(), (w * 4).to_i32(), 0x000e200b, address.value, mut wrapper) == 0 {
+            wrapper.value
+        } else { 0u64 }
+        a.images.insert(id, Picture { bitmap, image, width: w.to_i32(), height: h.to_i32() })
     }
     a.images.len() == 58
 }
@@ -55,6 +61,7 @@ fn Atlas.draw(a: Atlas, c: Canvas, id: u32, r: Rect, half: i32 = 0) needs { Gdi 
     let .Some(p) = a.images.get_cloned(id) else { return }
     let w = if half == 0 { p.width } else { p.width / 2 }
     let x = if half == 2 { w } else { 0 }
+    if c.smooth_image(p, r, x, w) { return }
     let old = Gdi.select(a.dc, p.bitmap)
     let _ = Gdi.blend(c.dc, r.l, r.t, r.width(), r.height(), a.dc, x, 0, w, p.height, 0x01ff0000)
     let _ = Gdi.select(a.dc, old)

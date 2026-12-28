@@ -1,6 +1,22 @@
 # Maple Bar for Windows in Blood
 
-The native Windows x64 port uses Blood 0.0.23, pinned in `package.blood`. Version 0.12.0 adds message selection, per-user connector discovery and a direct comparison with the original command menu. A separate preview runs with simulated connections.
+The native Windows x64 port uses Blood 0.0.23, pinned in `package.blood`. Version 0.13.0 adds a PowerShell shortcut and a live view of local AI models. A separate preview runs with simulated connections.
+
+## Top bar shortcuts
+
+- Click the **terminal** beside the maple leaf to start an interactive PowerShell window in your user folder. Maple prefers an installed PowerShell 7, then falls back to Windows PowerShell. It passes no command or elevation request. The chat `/ps` review flow is separate.
+- Click the **box** to see models currently loaded on this PC. Maple refreshes the list every three seconds while the panel is open. Click **Refresh** or press F5 to check immediately. Scroll a longer list with the wheel, arrows or Page Up and Page Down. Press Esc to dismiss.
+- The top readings are for the whole PC. For local backends exposing a process ID, the model card uses Windows dedicated GPU memory and process working set. These include engine overhead. For Ollama it uses the reported allocation split. A dash means a reading was unavailable. A shared backend or a service without separate figures may show a combined estimate or only the model name. Do not sum these as physical memory totals.
+- Maple checks local Lemonade, Ollama, LM Studio and standalone llama.cpp servers. It does not load models. It uses [Lemonade health](https://lemonade-server.ai/docs/api/lemonade/), [Ollama running models](https://docs.ollama.com/api/ps), [LM Studio loaded instances](https://lmstudio.ai/docs/developer/rest/list) and [llama.cpp properties](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md). Other hosts, unsupported processes and nonstandard runtime ports may be absent. A server requiring authentication may report an error. Maple restricts the inherited Lemonade key to the local installed Lemonade executable. No model inventory is saved.
+- The isolated preview shows sample data and never opens an external terminal. After building, `bin\Blood\MapleBar.exe --loaded-models` checks the real local services without printing model names, file paths or credentials.
+
+| Changes in 0.13.0 | Files in `blood/` |
+| --- | --- |
+| Replace the two Command Palette destinations and launch PowerShell | `strip.blood`, `desktop.blood`, `shell.blood` |
+| Read the local services and Windows process memory counters | `resident_models.blood`, `resident_windows.blood`, `metrics.blood`, `core_audio.blood` |
+| Render the flyout, handle input and poll on a separate worker | `menus.blood`, `resident_view.blood`, `events.blood`, `sampler.blood` |
+| Add the read-only diagnostic, render checks, API imports and version | `main.blood`, `check.blood`, `package.blood`, `web.blood` |
+| Smooth native drawing, animate the composer while waiting for a model and respect Windows motion preferences | `antialias.blood`, `atlas.blood`, `drawing.blood`, `composer_glow.blood`, `chat_controls.blood`, `chat.blood`, `hardware_view.blood`, `history.blood`, `serum.blood`, `themes.blood`, `win.blood`, `packaging/PreviewMain.blood`, `packaging/BloodSetup/main.blood` |
 
 ## Copying a message
 

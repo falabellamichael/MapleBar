@@ -67,7 +67,7 @@ priv fn audio_device(per_app: bool) -> u64 needs { Mixer } {
     handle.value
 }
 
-priv fn audio_process(pid: u32) -> str needs { Mixer } {
+fn process_image_path(pid: u32) -> str needs { Mixer } {
     if pid == 0 { return "" }
     let h = Mixer.open(0x1000, 0, pid)
     if h == 0 { return "" }
@@ -75,8 +75,11 @@ priv fn audio_process(pid: u32) -> str needs { Mixer } {
     let buf = Vec.filled<u16>(2048, 0)
     let size = Number { value: 2048 }
     if Mixer.image(h, 0, mut buf, mut size) == 0 { return "" }
-    let path = std.sys.utf16_slice_to_utf8(buf[..size.value.to_u64()]) ?? ""
-    process_key(std.path.file_name(path.replace("\\", "/")) ?? "")
+    std.sys.utf16_slice_to_utf8(buf[..size.value.to_u64()]) ?? ""
+}
+
+priv fn audio_process(pid: u32) -> str needs { Mixer } {
+    process_key(std.path.file_name(process_image_path(pid).replace("\\", "/")) ?? "")
 }
 
 struct AudioChoice { index: i32 = -1, active: bool = false, ambiguous: bool = false }

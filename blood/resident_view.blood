@@ -1,0 +1,97 @@
+namespace maple
+
+fn Desktop.poll_models(mut app: Desktop, polls: std.sync.Channel<u64>, replies: std.sync.Channel<ModelReport>, now: u64) {
+    while replies.try_recv() is .Ok(report) {
+        if app.menu.page == .Models && report.generation == app.model_generation {
+            app.menu.populate_models(move report)
+            let visible = logical(app.fly.height, app.fly.dpi)
+            app.menu.scroll = std.num.min(app.menu.scroll, std.num.max(0i32, app.menu.height - visible))
+            app.model_due = now + 3000
+            app.model_waiting = false
+            app.dirty = true
+        }
+    }
+    if !app.isolated && app.menu.page == .Models && !app.model_waiting && now >= app.model_due {
+        app.model_waiting = polls.try_send(app.model_generation) is .Ok
+    }
+}
+
+fn MenuModel.populate_models(mut menu: MenuModel, move report: ModelReport) {
+    let count = report.models.len().to_i32()
+    let cards = if count == 0 { 76 } else { count * 87 }
+    menu.height = 121 + cards + report.sources.len().to_i32() * 21 + 43
+    menu.residency = move report
+}
+
+fn model_refresh(scroll: i32) -> Rect { Rect { l: 292, r: 380, t: 10 - scroll, b: 38 - scroll } }
+
+priv fn memory_bar(c: Canvas, p: Palette, x: i32, y: i32, name: str, used: f64, capacity: f64, color: u32) needs { Gdi } {
+    let d = c.dpi
+    c.label(scaled(x, y, x + 174, y + 18, d), name, p.soft, 11, 0)
+    let reading = if capacity > 0.0 { "${size_text(used)} / ${size_text(capacity)}" } else { size_text(used) }
+    c.label(scaled(x, y + 18, x + 174, y + 40, d), reading, p.text, 14, 0)
+    c.rounded(x, y + 44, x + 174, y + 49, 2, p.stroke)
+    if used.is_finite() && used > 0.0 && capacity > 0.0 {
+        let fill = (174.0 * std.f64.min(used / capacity, 1.0)).to_i32()
+        if fill > 0 { c.rounded(x, y + 44, x + fill, y + 49, 2, color) }
+    }
+}
+
+priv fn draw_resident(c: Canvas, p: Palette, m: ResidentModel, t: i32) needs { Gdi } {
+    let d = c.dpi
+    c.rounded(13, t, 383, t + 79, 11, p.well)
+    let label = m.source.clone()
+    if !m.device.is_empty() { label.push("  ·  ${m.device}") }
+    if m.busy { label.push("  ·  In use") }
+    c.label(scaled(26, t + 5, 371, t + 24, d), label, p.accent, 11, 0)
+    c.label(scaled(26, t + 23, 371, t + 48, d), m.name, p.text, 15, 0)
+    if m.ram < 0.0 && m.vram < 0.0 {
+        let detail = if m.estimate >= 0.0 { "Estimated total  ${size_text(m.estimate)}   ·   Split unavailable" }
+            else { "Memory split unavailable" }
+        c.label(scaled(26, t + 48, 371, t + 71, d), detail, p.soft, 12, 0, false, false)
+    } else {
+        c.label(scaled(26, t + 48, 187, t + 71, d), "VRAM   ${size_text(m.vram)}", p.text, 12, 0)
+        c.label(scaled(196, t + 48, 369, t + 71, d), "RAM   ${size_text(m.ram)}", p.text, 12, 0)
+    }
+}
+
+fn draw_residency(c: Canvas, a: Atlas, p: Palette, menu: MenuModel, machine: Machine) needs { Gdi } {
+    let d = c.dpi
+    let y = -menu.scroll
+    let report = menu.residency
+    let count = report.models.len()
+    let title = if report.checked { "Loaded models  ·  $count" } else { "Loaded models" }
+    a.draw(c, 3, scaled(17, y + 13, 39, y + 35, d))
+    c.label(scaled(47, y + 7, 288, y + 41, d), title, p.text, 17, 0)
+    let r = model_refresh(menu.scroll)
+    c.rounded(r.l, r.t, r.r, r.b, 8, p.tint)
+    c.label(scaled(r.l, r.t, r.r, r.b, d), "↻  Refresh", p.accent, 12, 1)
+    let s = machine.latest
+    memory_bar(c, p, 18, y + 52, "SYSTEM VRAM", s.video, machine.capacity.to_f64(), p.plots[2])
+    memory_bar(c, p, 204, y + 52, "SYSTEM RAM", s.used, s.total, p.plots[0])
+    let t = y + 121
+    if count == 0 {
+        let label = if !report.checked { "Checking local runtimes…" }
+            else if report.errors > 0 { "Some models could not be checked" }
+            else if report.responding == 0 { "No local runtime detected" } else { "No models loaded" }
+        let hint = if !report.checked { "Reading from this PC" }
+            else if report.errors > 0 { "Check the service status below." }
+            else if report.responding == 0 { "Lemonade, Ollama, LM Studio or llama.cpp" }
+            else { "Downloaded models stay hidden until loaded." }
+        c.rounded(13, t, 383, t + 68, 11, p.well)
+        c.label(scaled(23, t + 9, 373, t + 33, d), label, p.text, 14, 1)
+        c.label(scaled(23, t + 33, 373, t + 57, d), hint, p.soft, 12, 1, false, false)
+        t += 76
+    }
+    for m in report.models {
+        if px(t + 79, d) > 0 && px(t, d) < c.height { draw_resident(c, p, m, t) }
+        t += 87
+    }
+    for source in report.sources {
+        c.label(scaled(19, t, 377, t + 21, d), source, p.soft, 12, 0, false, false)
+        t += 21
+    }
+    let footer = if count == 0 { "Local only   ·   Refreshes every 3 seconds" }
+        else { "Process estimates or runtime allocation   ·   — unavailable" }
+    c.label(scaled(18, t + 5, 378, t + 34, d), footer, p.soft, 11, 0, false, false)
+}

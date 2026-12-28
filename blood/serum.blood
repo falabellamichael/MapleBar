@@ -6,6 +6,7 @@ namespace maple
 fn Canvas.rounded(c: Canvas, l: i32, t: i32, r: i32, b: i32, radius: i32, color: u32) needs { Gdi } {
     let d = c.dpi
     let diameter = px(radius * 2, d)
+    if c.smooth_round(scaled(l, t, r, b, d), diameter, color) { return }
     let old_pen = Gdi.select(c.dc, Gdi.stock(8))
     let old_brush = Gdi.select(c.dc, Gdi.stock(18))
     let prior = Gdi.brush_color(c.dc, color)

@@ -2,7 +2,7 @@ namespace maple
 
 // The same rectangles drive painting, mouse hit tests and keyboard navigation.
 @derive(Copy, Eq)
-enum Action { Maple, Palette, Packages, Apps, Notes, Tasks, Bell, Calendar, Meter(i32), Assistant, Agenda, NewNote }
+enum Action { Maple, Terminal, Models, Apps, Notes, Tasks, Bell, Calendar, Meter(i32), Assistant, Agenda, NewNote }
 
 @derive(Copy)
 struct Button { area: Rect, action: Action }
@@ -54,8 +54,8 @@ fn strip_layout(logical: i32, dpi: u32, o: Options) -> StripLayout {
     let launcher: i32 = if level >= 2 { 34 } else if level == 1 { 28 } else { 24 }
     let layout = StripLayout { level, left: 0, middle: 0, middle_end: 0, right: 0 }
     let x = margin
-    for action in [Action.Maple, Action.Palette, Action.Packages, Action.Apps, Action.Notes, Action.Tasks] {
-        if action == .Palette || action == .Notes { x += divider }
+    for action in [Action.Maple, Action.Terminal, Action.Models, Action.Apps, Action.Notes, Action.Tasks] {
+        if action == .Terminal || action == .Notes { x += divider }
         layout.buttons.push(Button { area: scaled(x, 0, x + launcher, 24, dpi), action })
         x += launcher
     }
@@ -100,7 +100,7 @@ fn rail_buttons(dpi: u32) -> Vec<Button> {
 
 fn icon_id(action: Action, day: u16) -> u32 {
     match action {
-        .Maple => 0, .Assistant => 1, .Palette => 2, .Packages => 3,
+        .Maple => 0, .Assistant => 1, .Terminal => 2, .Models => 3,
         .Apps => 4, .Notes | .NewNote => 5, .Tasks => 6, .Bell => 16,
         .Calendar | .Agenda => 40 + day.to_u32(), .Meter(i) => 10 + i.to_u32()
     }

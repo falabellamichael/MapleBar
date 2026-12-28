@@ -9,6 +9,8 @@ struct Ram {
 struct Counter { status: u32 = 0, value: f64 = 0.0 }
 
 shareable extern service Meters {
+    fn listeners(@ptr mut data: [u8], mut size: Number, sort: i32, family: u32, kind: i32, reserved: u32) -> u32 = "GetExtendedTcpTable";
+    fn working_set(handle: u64, @ptr mut counters: [u8], size: u32) -> i32 = "K32GetProcessMemoryInfo";
     fn times(mut idle: FileTime, mut kernel: FileTime, mut user: FileTime) -> i32 = "GetSystemTimes";
     fn memory(mut ram: Ram) -> i32 = "GlobalMemoryStatusEx";
     fn open(source: u64, context: u64, mut query: Handle) -> u32 = "PdhOpenQueryW";
@@ -132,8 +134,8 @@ priv fn busiest(data: [u8], start: u64, count: u64, engine: bool) -> f64 {
     if engine && peak > 100.0 { 100.0 } else { peak }
 }
 
-priv fn many_counters(h: u64, engine: bool, mut data: Vec<u8>) -> f64 needs { Meters } {
-    if h == 0 { return std.f64.NAN }
+fn counter_rows(h: u64, mut data: Vec<u8>) -> (u64, u64) needs { Meters } {
+    if h == 0 { return (0, 0) }
     for _ in 0..3 {
         let bytes = Number { value: data.len().to_u32() }
         let n = Number {}
@@ -144,10 +146,16 @@ priv fn many_counters(h: u64, engine: bool, mut data: Vec<u8>) -> f64 needs { Me
             continue
         }
         if status != 0 || size > data.len() || size == 0 { break }
-        let start = Meters.address(data, data[0].to_i32(), 1)
-        return busiest(data[..size], start, n.value.to_u64(), engine)
+        return (size, n.value.to_u64())
     }
-    std.f64.NAN
+    (0, 0)
+}
+
+priv fn many_counters(h: u64, engine: bool, mut data: Vec<u8>) -> f64 needs { Meters } {
+    let (size, count) = counter_rows(h, mut data)
+    if size == 0 { return std.f64.NAN }
+    let start = Meters.address(data, data[0].to_i32(), 1)
+    busiest(data[..size], start, count, engine)
 }
 
 priv fn physical(kind: u32, description: str) -> bool {

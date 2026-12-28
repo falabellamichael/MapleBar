@@ -48,14 +48,24 @@ fn Desktop.sampling(mut app: Desktop) -> u8
     let choices = std.sync.Channel.new<Job>(2)
     defer std.sync.Channel.release(move events)
     defer std.sync.Channel.release(move choices)
-    scope(max_concurrency = 6) {
+    let polls = std.sync.Channel.new<u64>(1)
+    let snapshots = std.sync.Channel.new<ModelReport>(1)
+    defer std.sync.Channel.release(move polls)
+    defer std.sync.Channel.release(move snapshots)
+    let settings = if app.isolated { ModelSettings {} } else { model_settings() }
+    defer settings.key.zeroize()
+    scope(max_concurrency = 7) {
+        let monitor = fork { resident_loop(settings, polls, snapshots) }
         let listener = fork { discord_loop(helper, active, events, choices) }
         let task = fork { sample_loop(request, result) }
         let notebook = std.path.join(app.state, "notebook.dpapi")
         let reader = fork { read_loop(requests, replies, notebook, helper.local_app) }
         let sender = fork { provider_loop(jobs, output, cancel, helper.local_app) }
         let appearance = fork { appearance_loop(themes, revision, reports) }
-        let code = app.loop(request, result, requests, replies, jobs, output, cancel, themes, revision, reports, active, events, choices)
+        let code = app.loop(request, result, requests, replies, jobs, output, cancel, themes, revision, reports, active, events, choices, polls, snapshots)
+        polls.close()
+        snapshots.close()
+        std.tasks.Task.join_ok(move monitor)
         active.store(0, .Release)
         events.close()
         choices.close()

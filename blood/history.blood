@@ -89,9 +89,7 @@ fn plot(c: Canvas, history: History, channel: i32, r: Rect, color: u32, large: b
     if count < 2 || history.samples.is_empty() { return }
     let peak = history.peak(channel)
     let limit = if channel < 4 { 100.0 } else if peak > 1024.0 { peak } else { 1024.0 }
-    let pen = Gdi.pen(0, px(if large { 2 } else { 1 }, c.dpi), color)
-    let old = Gdi.select(c.dc, pen)
-    let first = true
+    let xy = Vec.with_capacity<i32>(count * 2)
     let pad = px(if large { 4 } else { 1 }, c.dpi)
     for i in 0..std.num.min(count, history.samples.len()) {
         let value = history.value(channel, i)
@@ -99,14 +97,13 @@ fn plot(c: Canvas, history: History, channel: i32, r: Rect, color: u32, large: b
         let x = r.r - pad - 1 - (r.width() - 2 * pad - 1) * i.to_i32() / (count - 1).to_i32()
         let used = std.num.clamp(value / limit, 0.0, 1.0)
         let y = r.b - pad - 1 - ((r.height() - 2 * pad - 1).to_f64() * used).round().to_i32()
-        if first {
-            let _ = Gdi.point(c.dc, x, y, 0)
+        if xy.is_empty() {
             c.fill(Rect { l: x - pad, t: y - pad, r: x + pad, b: y + pad }, color)
-            first = false
-        } else { let _ = Gdi.line(c.dc, x, y) }
+        }
+        xy.push(x)
+        xy.push(y)
     }
-    let _ = Gdi.select(c.dc, old)
-    let _ = Gdi.delete(pen)
+    c.trace(xy, px(if large { 2 } else { 1 }, c.dpi), color)
 }
 
 test "the history ring ages out old peaks and skips unavailable samples" {
