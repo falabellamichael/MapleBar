@@ -24,14 +24,15 @@ internal static class TaskbarSync
             settings.SetValue(name,value,RegistryValueKind.DWord);
             changed=true;
         }
-        SetMode("SystemUsesLightTheme",0);
-        SetMode("AppsUseLightTheme",Paint.IsNight(theme)?0:1);
+        int mode=Paint.IsNight(theme)?0:1;
+        SetMode("SystemUsesLightTheme",mode);
+        SetMode("AppsUseLightTheme",mode);
         return changed;
     }
 
     internal static bool WindowsMismatch(RegistryKey? settings,BarTheme theme)=>
-        settings?.GetValue("SystemUsesLightTheme") is not 0 ||
-        settings.GetValue("AppsUseLightTheme") is not int light || light!=(Paint.IsNight(theme)?0:1);
+        settings?.GetValue("SystemUsesLightTheme") is not int mode || mode!=(Paint.IsNight(theme)?0:1) ||
+        settings.GetValue("AppsUseLightTheme") is not int apps || apps!=mode;
 
     static bool WindhawkEnabled(RegistryKey? options)
     {

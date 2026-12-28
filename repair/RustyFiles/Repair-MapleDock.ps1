@@ -7,14 +7,19 @@
 [CmdletBinding(DefaultParameterSetName='Repair')]
 param(
     [Parameter(ParameterSetName='Repair')][switch]$Repair,
-    [Parameter(ParameterSetName='Check')][switch]$CheckPatch
+    [Parameter(ParameterSetName='Check',Mandatory)][switch]$CheckPatch,
+    [Parameter(ParameterSetName='Check')][ValidatePattern('^\d+\.\d+\.\d+$')][string]$SourceVersion
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'Programs\RustyFiles'
 $live = Join-Path $root 'current\rustyfiles.exe'
 $state = Join-Path $env:LOCALAPPDATA 'MapleBar\DockRepair'
 $patch = Join-Path $PSScriptRoot 'RustyFiles-Maple-appearance.patch'
-$patchHash = 'B68FC98A38651B11EC565F0522363327165B6201D9FB347815F2D1E5C898AEE2'
+$patchHash = 'BEBD89996453754AC10178236DF34B22BAD8980AF9AE7B808709C7436C77922C'
+$revisions = @{
+    '1.3.4' = '2b7940947639e814be8354182bf47145d4df56d2'
+    '1.3.5' = 'f64254b4266e63ea3f983492613996b239dc37a7'
+}
 $stock134 = 'D9245089D7BD792E18105644F33E765B4066933CC46BEF78004B845292A06CD4'
 $published134 = '459A0FC8CF4598E90D5DC73A1D611788D01A7A2037BE05D0CB093D4E9D9F14EC'
 $releaseUrl = 'https://github.com/falabellamichael/MapleBar/releases/download/v0.3.3/Maple-RustyFiles-1.3.4-Windows-x64.zip'
@@ -75,10 +80,16 @@ function Get-DockHost {
     }
 }
 
+function Test-ManagerCommand([string]$command) {
+    # Thumbnail and sound previews are child processes of the manager.
+    # Keep unknown roles and active conversions in the safety check.
+    return $command -notmatch '\s--(dock|shell|directlook|cursor-blur|snip|shell-probe|shell-restart|thumb-helper|sound-helper)(\s|$)'
+}
+
 function Get-FileManager {
     Get-CimInstance Win32_Process -Filter "Name='rustyfiles.exe'" | Where-Object {
         $_.ExecutablePath -eq $live -and $_.SessionId -eq (Get-Process -Id $PID).SessionId -and
-        $_.CommandLine -notmatch '\s--(dock|shell|directlook|cursor-blur|snip|shell-probe|shell-restart)(\s|$)'
+        (Test-ManagerCommand $_.CommandLine)
     }
 }
 
@@ -135,14 +146,22 @@ function Invoke-BuildStep([string]$program, [string[]]$arguments) {
 function New-PatchedSource {
     $source = Join-Path $state "source-$version-$run"
     Write-Host "Checking the official RustyFiles v$version source and Maple patch..."
-    Invoke-BuildStep git @('clone','-q','-c','core.longpaths=true','-c','core.autocrlf=false','--depth','1','--single-branch',
-        '--branch',"v$version",'https://github.com/gelenmedya/rustyfiles.git',$source)
-    $revision = git -C $source rev-parse HEAD
-    $tag = git -C $source rev-parse --verify "refs/tags/v$version^{commit}"
-    if (!$revision -or $revision -ne $tag -or ($version -eq '1.3.4' -and $revision -ne '2b7940947639e814be8354182bf47145d4df56d2')) {
-        throw 'Source tag mismatch.'
+    # An annotated tag points to a tag object. Resolve it to the commit before checkout.
+    $ref = "refs/tags/v$version"
+    Invoke-BuildStep git @('init','--quiet',$source)
+    Invoke-BuildStep git @('-C',$source,'config','core.longpaths','true')
+    Invoke-BuildStep git @('-C',$source,'config','core.autocrlf','false')
+    Invoke-BuildStep git @('-C',$source,'fetch','--quiet','--depth=1','--no-tags',
+        'https://github.com/gelenmedya/rustyfiles.git',"${ref}:$ref")
+    $revision = git -C $source rev-parse --verify "$ref^{commit}"
+    if ($LASTEXITCODE -ne 0 -or !$revision -or ($revisions.ContainsKey($version) -and $revision -ne $revisions[$version])) {
+        throw "Source tag mismatch for RustyFiles $version. Installed files are unchanged."
     }
-    Invoke-BuildStep git @('-C',$source,'apply','--check',$patch)
+    Invoke-BuildStep git @('-C',$source,'checkout','--quiet','--detach',$revision)
+    & git -C $source apply --check $patch
+    if ($LASTEXITCODE -ne 0) {
+        throw "The Maple patch does not fit RustyFiles $version ($revision). Check for a Maple update before retrying. Installed files are unchanged."
+    }
     Invoke-BuildStep git @('-C',$source,'apply',$patch)
     Invoke-BuildStep git @('-C',$source,'apply','--reverse','--check',$patch)
     Write-Host "Patch verified against $revision."
@@ -156,7 +175,8 @@ function New-TestedDock($source) {
         RUSTYFILES_MULTI_INSTANCE = '1'
         RUSTYFILES_NO_DOCK = '1'
         CARGO_PROFILE_FAST_OPT_LEVEL = '2'
-        CARGO_BUILD_JOBS = '16'
+        CARGO_BUILD_JOBS = '1'
+        CARGO_INCREMENTAL = '0'
         CARGO_TARGET_DIR = "$state\target"
         GIT_CONFIG_COUNT = '1'
         GIT_CONFIG_KEY_0 = 'core.longpaths'
@@ -171,9 +191,11 @@ function New-TestedDock($source) {
         }
         New-Item -ItemType Directory -Path $env:RUSTYFILES_CONFIG_DIR -Force | Out-Null
         $flags = @('--locked','--profile','fast','-p','rf-app')
-        Invoke-BuildStep cargo (@('+1.100.1','build') + $flags + @('--bin','rustyfiles'))
+        $guard = Join-Path $source 'scripts\cargo-guard.cmd'
+        $cargo = if (Test-Path -LiteralPath $guard) { $guard } else { 'cargo' }
+        Invoke-BuildStep $cargo (@('+1.100.1','build') + $flags + @('--bin','rustyfiles'))
         $report = Join-Path $source 'dock-tests.log'
-        & cargo +1.100.1 test @flags --lib -- 'dock::' 'maple_follow_tests::' 'settings::tests::popup_material' 'themes::tests::' 'fluent_menu::tests::' --test-threads=6 | Tee-Object -FilePath $report | Out-Host
+        & $cargo +1.100.1 test @flags --lib -- 'dock::' 'maple_follow_tests::' 'settings::tests::popup_material' 'themes::tests::' 'fluent_menu::tests::' --test-threads=1 | Tee-Object -FilePath $report | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Dock tests failed. See $report" }
         $passed = @(Select-String -LiteralPath $report -Pattern '^(test )?.*(icon_contrast::tests::|tray_alert_replaces_the_cached_light_picture_even_when_hidden).* \.\.\. ok$')
         if ($passed.Count -lt 5) { throw "Missing Maple icon tests. See $report" }
@@ -189,6 +211,13 @@ function New-TestedDock($source) {
     }
 }
 
+function Assert-Idle {
+    $jobs = Join-Path $root 'data\jobs'
+    if ((Test-Path -LiteralPath $jobs) -and @(Get-ChildItem -LiteralPath $jobs -Force -File).Count) {
+        throw 'Finish outstanding RustyFiles jobs before repairing.'
+    }
+}
+
 function Install-VerifiedDock($build, $expected) {
     $previous = @(Get-DockHost)
     $managers = @(Get-FileManager)
@@ -196,9 +225,7 @@ function Install-VerifiedDock($build, $expected) {
     $show = $managers.Count -and [bool](Get-Process -Id $managers[0].ProcessId).MainWindowHandle
     if ($previous.Count -gt 1) { throw 'Multiple dock hosts found.' }
     Test-Desktop $live
-    if (@(Get-ChildItem -LiteralPath "$root\data\jobs" -File -ErrorAction SilentlyContinue).Count) {
-        throw 'Finish outstanding RustyFiles jobs before repairing.'
-    }
+    Assert-Idle
     $backup = Join-Path $state "backup-$version-$run"
     New-Item -ItemType Directory -Path $backup | Out-Null
     $stage = Join-Path $root "current\maple-$run.tmp"
@@ -207,8 +234,10 @@ function Install-VerifiedDock($build, $expected) {
         throw 'Files changed during repair. No replacement was made.'
     }
     $original = Join-Path $backup 'rustyfiles.exe'
+    Assert-Idle
     if ($managers.Count) { Close-FileManager $managers[0] }
     try {
+        Assert-Idle
         if ((Get-HashOfFile $live) -ne $liveHash) { throw 'Update in progress.' }
         Move-Item -LiteralPath $live -Destination $original
         if ((Get-HashOfFile $original) -ne $liveHash) { throw 'Update in progress.' }
@@ -251,6 +280,13 @@ function Install-VerifiedDock($build, $expected) {
     Write-Host "Repaired RustyFiles $version. Original saved in $backup."
 }
 
+if ((Get-HashOfFile $patch) -ne $patchHash) { throw 'The patch has changed. Repair stopped.' }
+if ($CheckPatch -and $SourceVersion) {
+    # CI checks release sources without an installation or permission to run the fetched code.
+    $version = $SourceVersion
+    $null = New-PatchedSource
+    return
+}
 if ($env:RUSTYFILES_CONFIG_DIR -or $env:RUSTYFILES_MULTI_INSTANCE -or $env:RUSTYFILES_NO_DOCK) {
     throw 'Run in a regular desktop session outside the RustyFiles test environment.'
 }
@@ -260,7 +296,6 @@ if (!(Test-Path -LiteralPath "$root\.portable") -or !(Test-Path -LiteralPath $li
 $version = (Get-Item -LiteralPath $live).VersionInfo.ProductVersion
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Unknown RustyFiles version format.' }
 $liveHash = Get-HashOfFile $live
-if ((Get-HashOfFile $patch) -ne $patchHash) { throw 'The patch has changed. Repair stopped.' }
 if ($CheckPatch) {
     $null = New-PatchedSource
     return

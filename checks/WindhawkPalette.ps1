@@ -1,6 +1,6 @@
 # Exercise the compiled helper on a throwaway, non-admin HKCU clone of all six
 # live Windhawk mods (never touches HKLM). Run in 64-bit PowerShell.
-param([Parameter(Mandatory)][string]$Helper)
+param([Parameter(Mandatory)][string]$Helper, [switch]$StartOnly, [string]$Art)
 $ErrorActionPreference='Stop'
 if (![Environment]::Is64BitProcess) { throw 'Run in 64-bit PowerShell.' }
 
@@ -53,7 +53,62 @@ function Measure-Contrast([string]$a, [string]$b) {
     return ([Math]::Max($la,$lb) + 0.05) / ([Math]::Min($la,$lb) + 0.05)
 }
 
+function Assert-StartColors($skStart, $tObj, $name) {
+    if ($skStart.GetValue('controlStyles[17].target') -cne 'FontIcon, SymbolIcon' -or
+        $skStart.GetValue('controlStyles[17].styles[0]') -cne $skStart.GetValue('controlStyles[0].styles[1]') -or
+        $skStart.GetValue('controlStyles[0].target') -cne 'TextBlock' -or
+        $skStart.GetValue('controlStyles[0].styles[1]') -cne 'Foreground:=<SolidColorBrush Color="{ThemeResource MapleShellInk}"/>') {
+        throw "Start labels still inherit the system foreground on $name"
+    }
+    if ($skStart.GetValue('webContentStyles[0].target') -notlike '*#qfContainer*' -or
+        $skStart.GetValue('webContentStyles[0].styles[0]') -cne "color: #$($tObj.Ink) !important" -or
+        $skStart.GetValue('webContentStyles[1].styles[0]') -cne "fill: #$($tObj.Ink) !important" -or
+        $skStart.GetValue('webContentStyles[2].styles[0]') -cne "background-color: #$($tObj.Hover) !important") {
+        throw "Search colors do not match Start on $name"
+    }
+    foreach ($surface in 'Surface','Raised','Hover','Selected') {
+        if ((Measure-Contrast $tObj.Ink $tObj.$surface) -lt 4.5) { throw "Low Start/Search contrast on $name $surface" }
+    }
+}
+
 try {
+    if ($StartOnly) {
+        # CI has no Windhawk installation. Exercise the release helper on a
+        # disposable copy of the pre-upgrade Start profile and compare app art.
+        $path = 'SOFTWARE\Windhawk\Engine\Mods\windows-11-start-menu-styler'
+        $start = $testHive.CreateSubKey($path)
+        $settings = $start.CreateSubKey('Settings')
+        try {
+            $start.SetValue('Disabled',0)
+            $start.SetValue('SettingsChangeTime',1)
+            $profile = Get-Content -Raw -LiteralPath "$PSScriptRoot\..\themes\Windhawk\windows-11-start-menu-styler.json" | ConvertFrom-Json -AsHashtable
+            foreach ($item in $profile.GetEnumerator()) {
+                if ($item.Key -notmatch '^webContentStyles|^controlStyles\[17\]|^controlStyles\[0\]\.styles\[1\]') {
+                    $settings.SetValue($item.Key, $item.Value)
+                }
+            }
+            $apply = $wp.GetMethod('ApplyStartMenuMod', [Reflection.BindingFlags]'NonPublic,Static')
+            foreach ($i in 0..10 + 5,4,5) {
+                $name = $themes[$i]
+                if ($apply.Invoke($null,@($testHive,$name)) -ne 0) { throw "Start upgrade failed on $name" }
+                Assert-StartColors $settings ($getTheme.Invoke($null,@($name))) $name
+                $palette = Get-Content -Raw -LiteralPath "$Art\$i.json" | ConvertFrom-Json -AsHashtable
+                $taskbar = $wp.GetMethod('TaskbarValues',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@($name))
+                $tray = $palette['windows-11-taskbar-styler']
+                foreach ($key in 'controlStyles[15].target','controlStyles[15].styles[0]') {
+                    if ($tray[$key] -cne $taskbar[$key]) { throw "Packaged taskbar icon rule differs at $key" }
+                }
+                $expected = $palette['windows-11-start-menu-styler']
+                if ($palette.key -cne $name -or !$expected.Contains('webContentStyles[0].styles[0]')) { throw "Incomplete Start art for $name" }
+                foreach ($item in $expected.GetEnumerator()) {
+                    if ($settings.GetValue($item.Key) -cne $item.Value) { throw "Desktop and helper differ on $name $($item.Key)" }
+                    if ($i -eq 0 -and $profile[$item.Key] -cne $item.Value) { throw "Start profile mismatch at $($item.Key)" }
+                }
+            }
+        } finally { $settings.Dispose(); $start.Dispose() }
+        'PASS packaged Start and Search colors, 11 palettes and light-dark-light return'
+        return
+    }
     # Snapshot live HKLM keys into throwaway HKCU root.
     $srcMods = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Windhawk\Engine\Mods')
     $srcWritable = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Windhawk\Engine\ModsWritable')
@@ -92,7 +147,7 @@ try {
         'windows-11-taskbar-styler' = '^themeResourceVariables\[(\d|1\d|2[01])\]$|^controlStyles\[(11\]\.styles\[2\]|12\]\.styles\[[234]\]|13\]\.styles\[[01]\]|14\]\.(target|styles\[0\]))$'
         'windows-11-file-explorer-styler' = '^themeResourceVariables\[[0-9]\]$|^controlStyles\[(5\]\.styles\[1\]|6\]\.styles\[4\]|9\]\.styles\[1\]|12\]\.styles\[4\]|14\]\.styles\[4\]|17\]\.styles\[1\]|20\]\.(target|styles\[0\]))$'
         'windows-11-notification-center-styler' = '^themeResourceVariables\[(\d|1[0-7])\]$|^controlStyles\[([35]\]\.styles\[4\]|10\]\.styles\[0\])$'
-        'windows-11-start-menu-styler' = '^themeResourceVariables\[(\d|1[01])\]$|^controlStyles\[(4\]\.styles\[4\]|13\]\.styles\[1\]|16\]\.(target|styles\[0\]))$|^webContentCustomJs$'
+        'windows-11-start-menu-styler' = '^themeResourceVariables\[(\d|1[01])\]$|^controlStyles\[(0\]\.styles\[1\]|4\]\.styles\[4\]|13\]\.styles\[1\]|1[67]\]\.(target|styles\[0\]))$|^webContent(CustomJs|Styles\[[012]\]\.(target|styles\[0\]))$'
         'dynamic-island-for-windows' = '^Themes\.(ThemePreset|AccentColorMode|CustomAccentHex|CalendarAccent|ContourBorderMode|ContourBorderHex|PillBgColor|TextPrimaryColor|TextSecondaryColor|FontFamily)$'
         'mac-island-dock' = '^$'
     }
@@ -148,15 +203,17 @@ try {
 
             # Check Maple Daily JS syntax (node) and SVG XML validity.
             $skStart = $testHive.OpenSubKey('SOFTWARE\Windhawk\Engine\Mods\windows-11-start-menu-styler\Settings')
-            $dailyJs = $skStart.GetValue('webContentCustomJs')
-            $skStart.Dispose()
+            $tObj = $getTheme.Invoke($null, @($name))
+            try {
+                $dailyJs = $skStart.GetValue('webContentCustomJs')
+                Assert-StartColors $skStart $tObj $name
+            } finally { $skStart.Dispose() }
             if ($dailyJs) {
                 $jsFile = Join-Path $jsCheckDir "$name.js"
                 [IO.File]::WriteAllText($jsFile, $dailyJs, [Text.UTF8Encoding]::new($false))
                 node --check $jsFile
                 if ($LASTEXITCODE -ne 0) { throw "Invalid Maple Daily JS syntax for $name" }
             }
-            $tObj = $getTheme.Invoke($null, @($name))
             $tray = $testHive.OpenSubKey('SOFTWARE\Windhawk\Engine\Mods\windows-11-taskbar-styler\Settings')
             try {
                 $targets = $tray.GetValue('controlStyles[15].target')
@@ -307,6 +364,18 @@ try {
     $rcCust = $applyAll.Invoke($null, @($testHive, 'PepsiLight'))
     $afterJs = $smSet.GetValue('webContentCustomJs')
     $smSet.SetValue('webContentCustomJs', $origJs)
+    $origCss = $smSet.GetValue('webContentStyles[0].styles[0]')
+    $smSet.SetValue('webContentStyles[0].styles[0]', 'color: orange')
+    if ($applyAll.Invoke($null, @($testHive, 'TokyoNight')) -ne 3 -or
+        $smSet.GetValue('webContentStyles[0].styles[0]') -cne 'color: orange') {
+        throw 'Custom Search text color was overwritten'
+    }
+    $smSet.SetValue('webContentStyles[0].styles[0]', $origCss)
+    $smSet.SetValue('controlStyles[0].styles[1]', 'Foreground=Orange')
+    if ($applyAll.Invoke($null, @($testHive, 'TokyoNight')) -ne 3 -or
+        $smSet.GetValue('controlStyles[0].styles[1]') -cne 'Foreground=Orange') {
+        throw 'Custom Start label color was overwritten'
+    }
     $smSet.Dispose()
     if ($rcCust -ne 0 -or $afterJs -ne $customJs) { throw "Custom JS was overwritten ($rcCust)" }
 

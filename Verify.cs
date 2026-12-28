@@ -198,12 +198,12 @@ internal sealed partial class Strip
                     toast.GetValueOrDefault("controlStyles[11].styles[0]")?.Contains("MapleShellInk")==true &&
                     toast.GetValueOrDefault("controlStyles[12].styles[0]")?.Contains("MapleShellInk")==true,
                     theme+" tray icons and notification contrast");
-                key.SetValue("SystemUsesLightTheme",1);
+                key.SetValue("SystemUsesLightTheme",1-light);
                 test(TaskbarSync.WindowsMismatch(key,theme)&&TaskbarSync.ApplyWindowsModes(key,theme) &&
                     !TaskbarSync.WindowsMismatch(key,theme)&&
-                    key.GetValue("SystemUsesLightTheme") is 0 && key.GetValue("AppsUseLightTheme") is int apps && apps==light &&
+                    key.GetValue("SystemUsesLightTheme") is int system && system==light && key.GetValue("AppsUseLightTheme") is int apps && apps==light &&
                     key.GetValue("ColorPrevalence") is 1 && !TaskbarSync.ApplyWindowsModes(key,theme),
-                    theme+" Windows dark, apps "+(light==1?"light":"dark")+", repeat unchanged");
+                    theme+" Windows icons and apps "+(light==1?"light":"dark")+", repeat unchanged");
             }
         }finally{Registry.CurrentUser.DeleteSubKey(path);}
     }

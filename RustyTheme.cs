@@ -69,18 +69,29 @@ internal static class RustyTheme
         // Automatic popup material uses the process's previous light/dark mode.
         // Solid popups paint the card colour from the selected theme instead.
         var lines=text.Split('\n');
-        if(lines.TakeWhile(line=>!line.TrimStart().StartsWith('['))
-            .Any(line=>line.Split('=',2)[0].Trim().TrimStart('\ufeff')=="menu_material"))
-            values["menu_material"]="\"solid\"";
         if(lines[0].StartsWith('\ufeff'))lines[0]=lines[0][1..];
         var seen=new HashSet<string>();
+        int history=0;
+        string quote="";
         for(int i=0;i<lines.Length;i++){
             string line=lines[i];
-            if(line.TrimStart().StartsWith('['))break;
+            string row=line.Trim();
+            // Skip RustyFiles' undo tuples, including saved multiline settings.
+            if(history>0){
+                if(quote.Length>0){if(row==quote)quote="";}
+                else if(row is "\"\"\"" or "'''")quote=row+",";
+                else if(row=="[")history++;
+                else if(row is "]" or "],")history--;
+                else if(row.Contains("\"\"\"")||row.Contains("'''"))throw new InvalidDataException("Unknown history layout.");
+                continue;
+            }
+            if(row.StartsWith('['))break;
             if(line.Contains("\"\"\"")||line.Contains("'''"))throw new InvalidDataException("Unexpected multiline TOML.");
             int eq=line.IndexOf('=');
             if(eq<1)continue;
             string key=line[..eq].Trim();
+            if(key=="settings_recent"&&line[(eq+1)..].Trim()=="["){history=1;continue;}
+            if(key=="menu_material")values[key]="\"solid\"";
             if(!values.TryGetValue(key,out var value))continue;
             var m=Regex.Match(line[(eq+1)..],"""^\s*("([^"\\]|\\.)*"|true|false)\s*(?:#.*)?$""");
             if(!m.Success || !seen.Add(key) || m.Groups[1].Value.StartsWith('"')!=value.StartsWith('"'))
@@ -88,7 +99,7 @@ internal static class RustyTheme
             int start=eq+1+m.Groups[1].Index;
             lines[i]=line[..start]+value+line[(start+m.Groups[1].Length)..];
         }
-        if(seen.Count!=values.Count)throw new InvalidDataException("Unrecognized RustyFiles settings layout.");
+        if(history!=0||seen.Count!=values.Count)throw new InvalidDataException("Unrecognized RustyFiles settings layout.");
         return (text.StartsWith('\ufeff')?"\ufeff":"")+string.Join('\n',lines);
     }
 

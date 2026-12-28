@@ -69,7 +69,8 @@ internal static partial class BloodReference
                     stream.Write(ProtectedData.Protect("sample-from-dotnet"u8.ToArray(), null, DataProtectionScope.CurrentUser));
                 }
                 File.WriteAllText(Path.Combine(sample.FullName, "api-url.txt"), "https://old.example.test/v1");
-                const string settings = "theme = \"light\"  # Mode\r\ntheme_folder=\"Initial\"\r\naccent_color = \"#010203\"\r\n" +
+                const string settings = "settings_recent = [\r\n    [\r\n    \"theme\",\r\n    \"\"\"\r\ntheme = \"dark\"\r\n\"\"\",\r\n42,\r\n],\r\n]\r\n" +
+                    "theme = \"light\"  # Mode\r\ntheme_folder=\"Initial\"\r\naccent_color = \"#010203\"\r\n" +
                     "dock_text_color = \"\"\r\ndock_bar_app_theme = false\r\ndock_backdrop_always = false\r\n" +
                     "dock_maximized_backdrop = \"mica\"\r\ndock_backdrop_hide_maximized = true\r\n" +
                     "menu_material = \"auto\"\r\nbackdrop = \"glass\"\r\n[private]\r\ntheme = \"Unrelated\"\r\n";

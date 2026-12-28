@@ -229,9 +229,7 @@ diff --git a/crates/rf-app/src/dock/left.rs b/crates/rf-app/src/dock/left.rs
 index e8d3695..a0eabe4 100644
 --- a/crates/rf-app/src/dock/left.rs
 +++ b/crates/rf-app/src/dock/left.rs
-@@ -820,7 +820,7 @@ impl Render for LeftIsland {
-         // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
-         // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
+@@ -822,5 +822,5 @@ impl Render for LeftIsland {
          let launchers = (self.pins_n > 0)
 -            .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
 +            .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor, super::icon_contrast::light(pal))))

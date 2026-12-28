@@ -6,10 +6,10 @@ const KIT_LAUNCHER: str = "Repair Maple Dock.cmd"
 const KIT_FILES: [str; 5] = [KIT_LAUNCHER, "Repair-MapleDock.ps1", "RustyFiles-Maple-appearance.patch", "RustyFiles-LICENSE.txt", "README.txt"]
 const KIT_DIGESTS: [str; 5] = [
     "4c98abe3cd7b765215ce34ff69c55fc5962a4045ad9f723f77255efa2ed5979b",
-    "022dd83609b50c3b8dfe0f52238fc4c25035784c5edfd71e0979747ac738734f",
-    "b68fc98a38651b11ec565f0522363327165b6201d9fb347815f2d1e5c898aee2",
+    "071f979f9dd19f8e3bdf1e7e8acb63ce7570c2735c6a0c632d87eaa7d56d1803",
+    "bebd89996453754ac10178236df34b22bad8980af9ae7b808709c7436c77922c",
     "38d886dd688e01bb99f248997323abeac0643f801de267d841d019d1b9741179",
-    "d02067bc59ccb98e383d91724d44155ecbfa223f8a3713438b127bf8c29991bc"
+    "1ff3d2076904df5914cbab83ab05b624dac1bb12a8baec74fd05c0709018f3b1"
 ]
 
 fn verified_kit(folder: str) -> bool needs { std.sys.Fs, Devices } {

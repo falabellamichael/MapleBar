@@ -52,13 +52,13 @@ Check CPU and GPU activity, jump into your calendar, or ask an assistant about t
 3. Extract the entire ZIP. Keep `Files` beside `Install Maple Bar.exe`. Open the installer as your usual Windows user and choose **Install and open**. Keep the installer for removal. The desktop and installer run without .NET or the Blood compiler.
 4. Use the maple leaf for themes and the sparkle for Maple AI. Maple can change Windows colors and reserve desktop space. See [Fonts and color modes](#fonts-and-color-modes) for opt-out instructions.
 
-The [native guide](blood/README.md) covers the new shortcuts, connector locations, setup and removal. Optional integrations require their own services. The Windhawk helper and integration kits described below are available separately in the repository and the earlier .NET packages.
+The [native guide](blood/README.md) covers the new shortcuts, connector locations, setup and removal. Optional integrations require their own services. If you already use Maple's Windhawk sync, open **Update Maple colors.cmd** in the extracted ZIP and approve the Windows prompt. Select your theme again to refresh Start and Windows Search. The regular installer runs per user. First-time Windhawk setup is separate.
 
 ### Classic .NET edition · v0.3.3
 
 1. Open the [v0.3.3 release](https://github.com/falabellamichael/MapleBar/releases/tag/v0.3.3). Download **Maple-Bar-Offline-Windows-x64.zip** for a bundled runtime or **Maple-Bar-Compact-Windows-x64.zip** if you already have the [Microsoft .NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Both contain the same theme and connection kit.
 2. Compare `Get-FileHash .\Maple-Bar-Offline-Windows-x64.zip -Algorithm SHA256` with the corresponding line of `SHA256SUMS.txt`. Adjust the name for Compact. The packages are unsigned. Inspect the [setup source](https://github.com/falabellamichael/MapleBar/tree/main/packaging) or [build locally](#build-from-source) if you prefer.
-3. Extract the whole ZIP. Keep `Files` beside `Install Maple Bar.exe`. **Before the first launch**, note your current Windows and app colors in **Settings → Personalization → Colors**. Maple normally sets Windows mode to dark and matches app mode to its current theme. To keep both unchanged, use the opt-out below first.
+3. Extract the whole ZIP. Keep `Files` beside `Install Maple Bar.exe`. **Before the first launch**, note your current Windows and app colors in **Settings → Personalization → Colors**. Maple normally matches both modes to its theme so Windows can select matching icons for Start and the taskbar. To keep both unchanged, use the opt-out below first.
 4. Open **Install Maple Bar.exe** as your usual Windows user. Review the sign-in and Windhawk options. **Leave the Windhawk box clear to keep existing profiles and sync preferences.** If you want the bundled styles, back up your Windhawk settings first. Choose **Install and open**. Keep the installer for removal. If an older build is installed, use [the update steps](#restore-or-remove).
 5. Open the maple leaf at top left → **Theme**. Select **Lemonade Light**. Click the sparkle on the left rail to open Maple AI. Try the calendar and pencil without signing in to any AI service.
 
@@ -102,7 +102,9 @@ The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and c
 
 Maple includes [Maple Mono](https://github.com/subframe7536/maple-font) Regular and Bold as private app resources. To match the shell, open [Fonts](Fonts) and install both TTFs for your Windows user **before** applying the Windhawk presets. Restart the affected application if it still shows the old font. You can leave Windows’ default UI font alone.
 
-At launch and when you select a theme, Maple sets `SystemUsesLightTheme` to `0` and `AppsUseLightTheme` to `1` for light themes or `0` for dark themes under the current user's Windows Personalize key. Windows displays the light combination as **Custom**. Apps with explicit overrides can keep them.
+At launch and when you select a theme, Maple sets both `SystemUsesLightTheme` and `AppsUseLightTheme` under the current user's Windows Personalize key to `1` for light themes or `0` for dark themes. This lets Windows choose a dark icon on a light surface and a light icon on a dark surface when an app supplies both. This works with or without Windhawk. Apps with explicit overrides can keep them.
+
+Windhawk users can check **Start → Pinned**, **Search → Recent searches** and the taskbar clock, volume and network icons after switching between Pepsi Light and Tokyo Night. Apps can supply a separate, fixed image for the notification area. These images may stay white on light backgrounds. Maple leaves them unchanged to preserve app artwork and notification badges.
 
 To leave Windows colors alone, run this before launch or before changing themes.
 
@@ -202,7 +204,7 @@ This optional panel shows public GitHub projects and Hugging Face models on the 
 
 ## RustyFiles One bar
 
-This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The live theme repair is tested with [RustyFiles 1.3.4 for Windows x64](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.4).
+This path uses RustyFiles’ own TOML palettes, landscape artwork and folder icons. It does not require Windhawk. The Windows x64 repair supports a [1.3.4 download](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.4) and a [1.3.5 local build](https://github.com/gelenmedya/rustyfiles/releases/tag/v1.3.5).
 
 1. If you already use RustyFiles, locate your profile before proceeding. For a new portable installation, extract **rustyfiles-win-Portable.zip** so that `rustyfiles.exe`, `.portable`, `current` and `data` are directly inside `%LOCALAPPDATA%\Programs\RustyFiles` after the first run. Launch the portable app once. Do not move an existing install or add a fake marker to a nonportable install.
 2. Use **RustyFiles → Settings → Dock** to select **One bar**. Keep your chosen edge, size and auto-hide. A file manager window alone does not replace the Windows taskbar. Use [RustyFiles’ own setup and recovery instructions](https://github.com/gelenmedya/rustyfiles/tree/v1.3.2) if you choose to make it your shell. Maple does not change your shell or configure its recovery mechanism.
@@ -261,7 +263,7 @@ If the dock changes color but an open file window stays on its previous theme, c
 2. For supported 1.3.4 installations, Maple can download an unsigned custom build from MapleBar on GitHub and verify its SHA-256. For offline use, download the [separate repair ZIP](https://github.com/falabellamichael/MapleBar/releases/download/v0.3.3/Maple-RustyFiles-1.3.4-Windows-x64.zip), compare its checksum with `SHA256SUMS.txt`, extract the whole archive and open **Repair Maple Dock.cmd**. No Rust toolchain is needed for this build.
 3. Finish file transfers. Type **YES** to back up and replace `current\rustyfiles.exe` and restart the running file manager and dock. Maple keeps running. Switch from Tokyo Night to Pepsi Light and right-click an empty area in an open folder to check the menu contrast.
 
-Automatic updates stay enabled. Newer releases may require an updated patch. For a version without a matching download, **BUILD** opts into compiling and testing that version’s source locally. Changes to the source or missing build tools can prevent repair. You can keep the stock version and reopen file windows instead. The [repair guide](https://github.com/falabellamichael/MapleBar/blob/main/repair/RustyFiles/README.txt) covers prerequisites, backup and recovery.
+Automatic updates stay enabled. An update can replace the modified executable. For 1.3.5, **BUILD** downloads the matching source and runs a local build and tests. A repeat repair of the same stock build can reuse the tested copy. If a later release changes the source layout, check for a Maple update. The daily compatibility check tests whether the patch still applies. It never installs software. The [repair guide](repair/RustyFiles/README.txt) covers prerequisites, backup and recovery.
 
 ### Reserve space for a pinned panel
 
@@ -372,7 +374,7 @@ In Maple AI, **run a PC benchmark** requests the same short Vulkan test on a sup
 | Symptom | Check first |
 | --- | --- |
 | Maple opens but there is no side panel | Enable **Sidebar**. Click the sparkle and pin it. For sign-in, check **Win + R → shell:startup** for one Maple Bar shortcut only. |
-| Windows remains dark with a light Maple theme | Default Windows mode stays dark by design. Check **Default app mode** or disable `SyncWindowsColors` and set both manually. |
+| Windows remains dark with a light Maple theme | Check whether `SyncWindowsColors` is disabled. With sync enabled, select the theme again and check **Settings → Personalization → Colors**. Both modes should be light. |
 | Windhawk stays on sunset | Check the installed helper, **enabled** Taskbar Styler, Blob selection, the full preset and the task result. Reselect the theme. Stock Blob and portable Windhawk need extra attention. |
 | Only one surface fails to match | Check whether that mod is enabled, whether a custom slot conflicts and whether the running Windows version still exposes that control. Restart only the affected application first. |
 | RustyFiles stays unchanged | Verify the portable marker, exact profile layout, the DWORD and theme folder. An existing edited `theme.toml` is preserved. Check `session.log` for a skipped layout or competing writer. |

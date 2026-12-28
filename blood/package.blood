@@ -1,6 +1,6 @@
 Package {
     name: "maple"
-    version: "0.13.1"
+    version: "0.13.2"
     toolchain: "0.0.23"
     entry: "maple.main"
     ffi: Ffi {

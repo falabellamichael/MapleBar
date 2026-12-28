@@ -53,12 +53,17 @@ namespace MapleBar
         const string NotifContentTarget = "ActionCenter.ToastCenterView, ActionCenter.FlexibleToastView, ActionCenter.ToastContentView, ActionCenter.NotificationContentView, Grid#ToastPeekRegion, Grid#ToastContentGrid, Grid#ToastTitleBar";
         const string NotifTextTarget = "TextBlock#SenderName, StackPanel#MainContent > TextBlock#Title2, StackPanel#MainContent > TextBlock#MessageText, StackPanel#MainContent > TextBlock#MessageText2, TextBlock#Attribution, TextBlock#SubgroupTitleText, StackPanel#TextContentPanel > TextBlock";
         const string NotifGlyphTarget = "Button#SettingsButton > Grid > Border#Border > ContentPresenter#ContentPresenter > TextBlock, Button#DismissButton > Grid > Border#Border > ContentPresenter#ContentPresenter > TextBlock, TextBlock#ExpandGlyph";
-        const string NotifInk = "Foreground:=<SolidColorBrush Color=\"{ThemeResource MapleShellInk}\"/>";
+        const string ShellInk = "Foreground:=<SolidColorBrush Color=\"{ThemeResource MapleShellInk}\"/>";
         const string NotifIconFont = "FontFamily=Segoe Fluent Icons";
 
         // Start Menu Styler targets
         const string StartBorderTarget = "Border#AcrylicBorder, Border#AppBorder, Border#AccentAppBorder";
         const string StartRootTarget = "StartDocked.StartSizingFrame, StartMenu.StartInnerFrame, StartDocked.LauncherFrame, Cortana.UI.Views.TaskbarSearchPage, Grid#RootGrid";
+        // Search renders its list and toolbar in WebView2, outside Start's XAML
+        // and outside the Maple Daily shadow root. Leave app artwork untouched.
+        const string SearchText = "#root:not(.fileExplorer) :is(#qfContainer, #groups, #scopesHeader, .groupHeader, .suggestion, .suggContainer, .cortanaFontIcon, button, [role=button], [role=tab]), #root:not(.fileExplorer) :is(#qfContainer, #groups, #scopesHeader, .suggestion, .suggContainer, button, [role=button], [role=tab]) :not(img, svg, path), #root.zeroInput19H1 :is(.title, .details, .metadata, .iconContent, .groupTitle)";
+        const string SearchGlyph = "#root:not(.fileExplorer) :is(.cortanaFontIcon, .iconContent, button, [role=button]) svg:not([fill=none])";
+        const string SearchHover = "#root:not(.fileExplorer) :is(.suggContainer, .suggestion, button, [role=button]):is(:hover, :focus-visible, [aria-selected=true])";
 
         // Maple Daily (Windows Search WebView2) markers
         const string DailySignature = "var me=\"maple-daily-v1:\",P=\"maple-daily-search\"";
@@ -359,9 +364,9 @@ namespace MapleBar
             v["controlStyles[10].target"] = NotifContentTarget;
             v["controlStyles[10].styles[0]"] = rt;
             v["controlStyles[11].target"] = NotifTextTarget;
-            v["controlStyles[11].styles[0]"] = NotifInk;
+            v["controlStyles[11].styles[0]"] = ShellInk;
             v["controlStyles[12].target"] = NotifGlyphTarget;
-            v["controlStyles[12].styles[0]"] = NotifInk;
+            v["controlStyles[12].styles[0]"] = ShellInk;
             v["controlStyles[12].styles[1]"] = NotifIconFont;
             return v;
         }
@@ -377,6 +382,17 @@ namespace MapleBar
             AddPair(v, 3, "MapleShellHover", t.Hover);
             AddPair(v, 4, "MapleShellSelected", t.Selected);
             AddPair(v, 5, "MapleShellInk", t.Ink);
+            // Start may inherit white system text even after RequestedTheme changes.
+            // Bind the existing TextBlock rule to the same color as the headings.
+            v["controlStyles[0].styles[1]"] = ShellInk;
+            v["controlStyles[17].target"] = "FontIcon, SymbolIcon";
+            v["controlStyles[17].styles[0]"] = ShellInk;
+            v["webContentStyles[0].target"] = SearchText;
+            v["webContentStyles[0].styles[0]"] = "color: #" + t.Ink + " !important";
+            v["webContentStyles[1].target"] = SearchGlyph;
+            v["webContentStyles[1].styles[0]"] = "fill: #" + t.Ink + " !important";
+            v["webContentStyles[2].target"] = SearchHover;
+            v["webContentStyles[2].styles[0]"] = "background-color: #" + t.Hover + " !important";
             v["controlStyles[4].styles[4]"] = rt;
             v["controlStyles[13].styles[1]"] = rt;
             v["controlStyles[16].target"] = StartRootTarget;
@@ -756,14 +772,24 @@ namespace MapleBar
             if (!AllowMissingOrReqTheme(settings, "controlStyles[5].styles[4]")) return false;
             if (!AllowMissingOrRule(settings, "controlStyles[10].target", NotifContentTarget, "controlStyles[10].styles[0]")) return false;
             if (!AllowMissingOrMatch(settings, "controlStyles[11].target", NotifTextTarget, false)) return false;
-            if (!AllowMissingOrMatch(settings, "controlStyles[11].styles[0]", NotifInk, false)) return false;
+            if (!AllowMissingOrMatch(settings, "controlStyles[11].styles[0]", ShellInk, false)) return false;
             if (!AllowMissingOrMatch(settings, "controlStyles[12].target", NotifGlyphTarget, false)) return false;
-            if (!AllowMissingOrMatch(settings, "controlStyles[12].styles[0]", NotifInk, false)) return false;
+            if (!AllowMissingOrMatch(settings, "controlStyles[12].styles[0]", ShellInk, false)) return false;
             if (!AllowMissingOrMatch(settings, "controlStyles[12].styles[1]", NotifIconFont, false)) return false;
             if (settings.GetValue("controlStyles[10].styles[1]") != null ||
                 settings.GetValue("controlStyles[11].styles[1]") != null ||
                 settings.GetValue("controlStyles[12].styles[2]") != null) return false;
             return true;
+        }
+
+        static bool SearchStyleCompatible(RegistryKey settings, int index, string target, string property)
+        {
+            string key = "webContentStyles[" + index + "]";
+            string selector = settings.GetValue(key + ".target", "") as string;
+            string style = settings.GetValue(key + ".styles[0]", "") as string;
+            if (selector == "" && style == "") return true;
+            if (selector != target || style == null) return false;
+            return System.Text.RegularExpressions.Regex.IsMatch(style, "^" + property + ": #[0-9A-F]{6} !important$");
         }
 
         static bool IsStartMenuCompatible(RegistryKey settings)
@@ -780,6 +806,14 @@ namespace MapleBar
                 if (!RequirePrefix(settings, "themeResourceVariables[" + (2 * i) + "]", roles[i] + "@Light=#")) return false;
                 if (!RequirePrefix(settings, "themeResourceVariables[" + (2 * i + 1) + "]", roles[i] + "@Dark=#")) return false;
             }
+            if ((settings.GetValue("controlStyles[0].target") as string) != "TextBlock") return false;
+            if (!RequirePrefix(settings, "controlStyles[0].styles[0]", "FontFamily=")) return false;
+            if (!AllowMissingOrMatch(settings, "controlStyles[0].styles[1]", ShellInk, false)) return false;
+            if (!AllowMissingOrMatch(settings, "controlStyles[17].target", "FontIcon, SymbolIcon", false)) return false;
+            if (!AllowMissingOrMatch(settings, "controlStyles[17].styles[0]", ShellInk, false)) return false;
+            if (!SearchStyleCompatible(settings, 0, SearchText, "color") ||
+                !SearchStyleCompatible(settings, 1, SearchGlyph, "fill") ||
+                !SearchStyleCompatible(settings, 2, SearchHover, "background-color")) return false;
             if ((settings.GetValue("controlStyles[4].target") as string) != StartBorderTarget) return false;
             if ((settings.GetValue("controlStyles[13].target") as string) != MenuFlyoutTarget) return false;
             if (!AllowMissingOrReqTheme(settings, "controlStyles[4].styles[4]")) return false;

@@ -41,6 +41,18 @@ jobs:
         run: |
           gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name, .assets[].name' > "$env:RUNNER_TEMP\releases.txt"
           if ($LASTEXITCODE) { throw 'Release lookup failed' }
+      - name: Check RustyFiles dock patch against both supported releases
+        shell: powershell
+        run: |
+          foreach ($version in '1.3.4','1.3.5') {
+            . .\repair\RustyFiles\Repair-MapleDock.ps1 -CheckPatch -SourceVersion $version
+          }
+          foreach ($role in 'thumb-helper','sound-helper','dock','shell','directlook','cursor-blur') {
+            if (Test-ManagerCommand "rustyfiles.exe --$role") { throw "Mistook $role for another manager" }
+          }
+          foreach ($argsText in '',' --no-window',' --convert-video-helper',' --audio-helper',' --unknown') {
+            if (!(Test-ManagerCommand "rustyfiles.exe$argsText")) { throw "Skipped a possible manager or conversion" }
+          }
       - name: Build and test the desktop and installer
         id: package
         shell: pwsh
