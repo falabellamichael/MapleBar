@@ -1,0 +1,265 @@
+namespace maple
+
+struct Job {
+    native: NativeRoute = NativeRoute {}, catalog_tools: Vec<ToolSpec> = [],
+    ticket: u64, provider: i32, model: str, messages: str, isolated: bool = false, discord: bool = false,
+    program_files: str, http: Request, catalog: bool = false, tools_token: str = "", tool: str = "", link: LinkCheck = .None,
+    helper: Helper = Helper {}
+}
+struct Delivery {
+    attempts: Vec<ProviderLeg> = [],
+    native: NativeRoute = NativeRoute {},
+    ticket: u64, provider: i32, delta: str = "", issue: str = "", final: bool = false,
+    model: str = "", timing: ReplyTiming = ReplyTiming {}, ended_ns: u64 = 0, catalog: bool = false,
+    tools: Vec<ToolSpec> = [], bridge_issue: str = "", tool: str = "", link: LinkCheck = .None, verified: Catalog = Catalog {}, hardware: HardwareReport = HardwareReport {}
+}
+
+priv fn config_value(path: str, section: str, key: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(path, 4194304) ?? std.bytes.Bytes.new()
+    defer data.zeroize()
+    let doc = std.json.Cursor.new(data.view_of())
+    if section.is_empty() { return text_field(doc, key) }
+    let sub = doc.field(section) ?? std.json.Cursor.new("{}")
+    text_field(sub, key)
+}
+
+fn bridge_key() -> str needs { std.sys.Fs, std.sys.Env } {
+    let root = std.os.env("APPDATA") ?? ""
+    if root.is_empty() { return "" }
+    config_value(std.path.join(root, "vivaldi-ai-panel/bridge-store.json"), "", "bridgeToken")
+}
+
+fn connection(provider: i32, state: str) -> Request needs { std.sys.Fs, std.sys.Env, Vault, Meters } {
+    if provider == API || provider == COHERE {
+        let files = connection_files(state, provider)
+        let path = if provider == API { "/chat/completions" } else { "/v2/chat" }
+        return Request { root: files.root(), path, token: usable_key(files), stream: true }
+    }
+    let home = std.os.env("USERPROFILE") ?? ""
+    let reach = if home.is_empty() || provider != REACH { "" } else {
+        config_value(std.path.join(home, ".local/share/opencode/auth.json"), "reach-subscription", "key")
+    }
+    Request { root: BRIDGE, path: "/api/reach/chat", token: bridge_key(), reach: move reach, local: true, stream: true }
+}
+
+fn status_issue(code: i32, name: str) -> str {
+    if code == 401 || code == 403 { return "$name needs a valid sign-in or key." }
+    if code == 429 { return "$name is rate limited. Try again later." }
+    if code == -1 { return "Check the API address and sign-in settings." }
+    if code <= 0 { return "Connection failed. Check the network and try again." }
+    "$name returned HTTP $code. Try refreshing its models."
+}
+
+priv fn pipe_chat(node: str, script: str, cwd: str, body: str, stopped: () -> bool,
+    receive: ([u8]) -> bool) -> str needs { std.sys.Process } {
+    if body.len() > 512000 { return "The chat is too long for the local adapter." }
+    let command = std.sys.argv_command([node.clone(), script.clone(), "--maple-chat", "--loopback"])
+    command.cwd = cwd.clone()
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(command, opts) else { return "Could not start the local chat adapter." }
+    let pipe = move child
+    if (try pipe.write_all(body)) is .Err {
+        std.sys.IoChild.abort(move pipe)
+        return "The local chat adapter could not receive this turn."
+    }
+    pipe.close_stdin()
+    let buffer = std.bytes.Bytes.new()
+    let started = std.perf.now_ns()
+    loop {
+        if stopped() || std.perf.now_ns() - started > 300000000000 {
+            std.sys.IoChild.abort(move pipe)
+            return "Request stopped or timed out."
+        }
+        buffer.clear()
+        let result = try pipe.read_stdout_within(mut buffer, 200000000)
+        if result is .Err(problem) {
+            if problem.kind is .TimedOut { continue }
+            std.sys.IoChild.abort(move pipe)
+            return "The local chat adapter ended unexpectedly."
+        }
+        if buffer.is_empty() { break }
+        if !receive(buffer.view_of()) { break }
+    }
+    if (pipe.wait_within(3000000000) ?? .None) is .None {
+        std.sys.IoChild.abort(move pipe)
+        return "The local chat adapter did not exit."
+    }
+    let code = std.sys.IoChild.close_exit(move pipe) ?? std.sys.Exit.Unknown
+    if code == (std.sys.Exit.Code { code: 0 }) { "" } else { "The local chat adapter ended unexpectedly." }
+}
+
+fn adapter_check(script: str) -> u8 needs { std.sys.Process, std.sys.Env } {
+    let dir = std.os.env("ProgramFiles") ?? ""
+    if dir.is_empty() { return 41 }
+    let node = std.path.join(dir, "nodejs/node.exe")
+    let body = chat_payload(CODEX, "test", "[{\"role\":\"user\",\"content\":\"synthetic 🍁\"}]")
+    let r = Reply {}
+    let error = pipe_chat(node, script, std.path.parent(script.replace("\\", "/")) ?? "", body, || { false }) { data =>
+        r.feed(data)
+        !r.ended
+    }
+    r.end()
+    if !error.is_empty() { return 42 }
+    if r.content != "reply 🍁" || !r.issue.is_empty() { return 43 }
+    if r.timing.input != 7 || r.timing.output != 2 || r.timing.chars != 8 ||
+        r.timing.sample().display() != "25.0 t/s" || r.timing.visible().ms != 0.0 { return 44 }
+    0
+}
+
+// Exercise the same stream, tool parser and continuation queue in the
+// isolated preview. Only these sample prompts have scripted actions.
+fn preview_reply(messages: str) -> str {
+    let rows = std.json.Cursor.new(messages)
+    let writing = false
+    let prompt = ""
+    let last = ""
+    while (rows.next_elem() ?? .None) is .Some(row) {
+        if text_field(row, "role") == "system" && text_field(row, "content").starts_with("You are a text and code editor.") {
+            writing = true
+        }
+        if text_field(row, "role") != "user" { continue }
+        last = text_field(row, "content")
+        if !last.starts_with("Maple tool result for ") { prompt = last.clone() }
+    }
+    if writing {
+        if last.ends_with("\nMaple 🍁") { return "Blood 🍁" }
+        return "Sample edit from the offline preview."
+    }
+    let multi = prompt == "Compare PC status and running apps"
+    if multi || prompt == "Check my PC status" {
+        if last == prompt { return "~~~maple_tool\n{\"name\":\"pc_status\",\"arguments\":{}}\n~~~" }
+        if multi && last.starts_with("Maple tool result for pc_status.") && last.contains("Synthetic PC readings") {
+            return "~~~maple_tool\n{\"name\":\"pc_apps\",\"arguments\":{}}\n~~~"
+        }
+        if multi && last.starts_with("Maple tool result for pc_apps.") && last.contains("PID 123") {
+            return "The sample PC check found one app running."
+        }
+    }
+    if last.starts_with("Maple tool result for pc_status.") && last.contains("Synthetic PC readings") {
+        return "The sample PC check completed."
+    }
+    if last.starts_with("Maple tool result for pc_notes.") { return "Your sample notebook contains Sketchbook." }
+    if last.starts_with("Maple tool result for vivaldi_list_events.") { return "The sample calendar has a design review at 10 AM." }
+    if last.starts_with("Maple tool result for vivaldi_mail_recent.") { return "One sample message asks for feedback on the design." }
+    "Synthetic reply"
+}
+
+fn provider_run(job: Job, stopped: () -> bool, receive: ([u8]) -> bool, native_body: str = "") -> str
+    needs { std.sys.Fs, Http, std.sys.Process } {
+    if job.isolated {
+        let line = std.json.encode(if job.discord { discord_fixture_reply(job.messages) } else { preview_reply(job.messages) })
+        let _ = receive("{\"type\":\"delta\",\"delta\":$line}\n{\"type\":\"done\"}\n")
+        return ""
+    }
+    let body = if !native_body.is_empty() && cascade(job.provider, job.model) && !job.discord { native_body.clone() }
+        else { chat_payload(job.provider, job.model, job.messages) }
+    if job.provider == CODEX || job.provider == DEVIN {
+        let root = job.program_files
+        let node = std.path.join(root, "nodejs/node.exe")
+        if root.is_empty() || !(std.sys.Fs.exists(node) ?? false) { return "Install Node.js in Program Files to use the Vivaldi chat adapter." }
+        let script = vivaldi_adapter(job.helper.local_app)
+        if script.is_empty() { return "The Vivaldi chat adapter is missing. Check %LOCALAPPDATA%/Vivaldi-AI-Chat/bridge/server.js." }
+        return pipe_chat(node, script, std.path.parent(script.replace("\\", "/")) ?? "", body, stopped, receive)
+    }
+    let req = Request { root: job.http.root.clone(), path: job.http.path.clone(), stream: true,
+        token: job.http.token.clone(), reach: job.http.reach.clone(), local: job.http.local }
+    defer req.token.zeroize()
+    defer req.reach.zeroize()
+    if req.token.is_empty() { return "Connect the selected provider before sending." }
+    if job.provider == REACH && req.reach.is_empty() { return "Sign in to REACH Subscription in OpenCode." }
+    req.body = move body
+    if stopped() { return "Request stopped." }
+    let code = exchange(req) { data => !stopped() && receive(data) }
+    if code >= 200 && code < 300 { "" } else { status_issue(code, provider_name(job.provider)) }
+}
+
+fn deliver(job: Job, output: std.sync.Channel<Delivery>, stop: std.sync.Atomic<u64>)
+    needs { std.sys.Fs, Http, std.sys.Process } {
+    if job.native.step != .Off {
+        let value = native_delivery(job, output, stop)
+        let _ = output.send(move value)
+        return
+    }
+    let reply = Reply {}
+    let prior: u64 = 0
+    let error = provider_run(job, || { stop.load(.Acquire) == job.ticket || output.is_closed() }) { bytes =>
+        if stop.load(.Acquire) == job.ticket || output.is_closed() { return false }
+        reply.feed(bytes)
+        if reply.content.len() > prior {
+            let delta = reply.content[prior..].clone()
+            prior = reply.content.len()
+            let next = Delivery { ticket: job.ticket, provider: job.provider, delta: move delta }
+            if output.send(move next) is .Err { return false }
+        }
+        !reply.ended && reply.issue.is_empty()
+    }
+    reply.end()
+    if stop.load(.Acquire) == job.ticket || output.is_closed() { reply.issue = "Request stopped." }
+    else if !error.is_empty() { reply.issue = error.clone() }
+    let tail = reply.content[prior..].clone()
+    let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, delta: move tail,
+        issue: reply.issue.clone(), model: reply.model.clone(), final: true, timing: reply.timing.clone(), ended_ns: std.perf.now_ns() })
+}
+
+fn provider_loop(jobs: std.sync.Channel<Job>, output: std.sync.Channel<Delivery>, stop: std.sync.Atomic<u64>, local_app: str)
+    needs { std.sys.Fs, Http, Appearance, Mixer, Devices, std.sys.Clock, std.sys.Process } {
+    while (try jobs.recv()) is .Ok(item) {
+        let job = move item
+        if !output.is_closed() {
+            let local = job.http.local && !job.http.token.is_empty()
+            let need_bridge = !job.isolated && (local || !job.tools_token.is_empty())
+            if !job.isolated && job.helper.local_app.is_empty() { job.helper.local_app = local_app.clone() }
+            let offline = need_bridge && stop.load(.Acquire) != job.ticket && !ready_bridge(local_app)
+            if offline { job.tools_token.zeroize(); job.tools_token = "" }
+            if stop.load(.Acquire) == job.ticket || output.is_closed() {
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, issue: "Request stopped.",
+                    tool: job.tool.clone(), catalog: job.catalog, link: job.link, bridge_issue: "Refresh stopped.", final: true })
+            } else if offline && local {
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, issue: BRIDGE_OFFLINE,
+                    tool: job.tool.clone(), catalog: job.catalog, link: job.link, tools: pc_tools(), bridge_issue: BRIDGE_OFFLINE, final: true })
+            } else if job.link != .None {
+                let _ = output.send(check_connection(job))
+            } else if job.catalog { list_models(job, output, offline) }
+            else if job.tool == "_hardware" {
+                let panel = read_panel(job) { stop.load(.Acquire) == job.ticket || output.is_closed() }
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, tool: job.tool.clone(),
+                    hardware: move panel, final: true })
+            } else if job.tool == "weather_now" || job.tool == "pc_powershell" {
+                let (value, issue) = if job.tool == "weather_now" {
+                    weather_now(job) { stop.load(.Acquire) == job.ticket || output.is_closed() }
+                } else {
+                    run_script(job.helper, job.messages, job.isolated) { stop.load(.Acquire) == job.ticket || output.is_closed() }
+                }
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, tool: job.tool.clone(),
+                    delta: move value, issue: move issue, final: true })
+            } else if job.tool == "pc_gpu" || job.tool == "pc_ram" {
+                let (value, issue) = hardware_action(job) { stop.load(.Acquire) == job.ticket || output.is_closed() }
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, tool: job.tool.clone(),
+                    delta: move value, issue: move issue, final: true })
+            } else if job.tool == "pc_audio" || job.tool.starts_with("spotify_") {
+                let (value, issue) = if job.tool == "pc_audio" {
+                    audio_tool(job.messages, job.isolated) { stop.load(.Acquire) == job.ticket || output.is_closed() }
+                } else { spotify_action(job) { stop.load(.Acquire) == job.ticket || output.is_closed() } }
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, tool: job.tool.clone(),
+                    delta: move value, issue: move issue, final: true })
+            } else if job.tool == "discord" || job.tool == "discord_resolve" || job.tool == "web_search" || job.tool == "web_fetch" {
+                let (value, issue) = helper_action(job) { stop.load(.Acquire) == job.ticket || output.is_closed() }
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, tool: job.tool.clone(),
+                    delta: move value, issue: move issue, final: true })
+            } else if !job.tool.is_empty() {
+                let (value, issue) = if job.isolated {
+                    match job.tool {
+                        "vivaldi_list_events" => ("Sample event · Design review at 10 AM", ""),
+                        "vivaldi_mail_recent" => ("Sample message · Can you share feedback on the design?", ""),
+                        _ => ("Synthetic result", "")
+                    }
+                } else { bridge_action(job.http) }
+                let _ = output.send(Delivery { ticket: job.ticket, provider: job.provider, tool: job.tool.clone(),
+                    delta: move value, issue: move issue, final: true })
+            } else { deliver(job, output, stop) }
+        }
+        job.tools_token.zeroize()
+        job.http.token.zeroize()
+        job.http.reach.zeroize()
+    }
+}

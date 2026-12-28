@@ -1,0 +1,187 @@
+namespace maple
+
+priv fn native_stop(text: str) -> Reply {
+    let r = Reply { native: true }
+    r.feed("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":${std.json.encode(text)}},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n")
+    r.end()
+    move r
+}
+
+priv fn sample_call(name: str, args: str) -> str {
+    let call = "{\"index\":0,\"type\":\"function\",\"id\":\"call_1\",\"function\":{\"name\":${std.json.encode(name)},\"arguments\":${std.json.encode(args)}}}"
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[$call]},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n"
+}
+
+priv fn native_sample(text: str) -> Reply {
+    let r = Reply { native: true }
+    r.feed(text)
+    r.end()
+    move r
+}
+
+test "fragmented native calls require a complete unambiguous stream and matching schema" {
+    let text = sample_call("pc_copy", "{\"text\":\"abc🍁\"}")
+    let tools = pc_tools()
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        let r = Reply { native: true }
+        r.feed(bytes[..i])
+        r.feed(bytes[i..])
+        r.end()
+        assert r.issue.is_empty() && r.call.parse(tools)?.name == "pc_copy"
+    }
+    let split = text.replace("pc_copy\",\"arguments\":", "pc_\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"copy\",\"arguments\":")
+    assert native_sample(split).call.parse(tools)?.name == "pc_copy"
+    for malformed in [text.replace("[DONE]", ""), text.replace("\"tool_calls\"}", "\"stop\"}"), text.replace("\"index\":0", "\"index\":1"),
+        text.replace("\"id\":\"call_1\",", ""), text.replace("\"id\":", "\"id\":\"other\",\"id\":"),
+        text.replace("\"role\":", "\"refusal\":\"no\",\"role\":"), text.replace("assistant", "user"),
+        text.replace("function\"", "other\""), text.replace("}]}", "},{}]}"), text.replace("data: [DONE]", "data: {bad}\ndata: [DONE]")] {
+        assert !native_sample(malformed).issue.is_empty()
+    }
+    for args in ["{}", "{\"text\":5}", "{\"text\":\" \"}", "{\"text\":\"a\",\"text\":\"b\"}", "{\"text\":\"ok\",\"other\":false}", "{\"text\":\"ok\"} {}"] {
+        let attempt = native_sample(sample_call("pc_copy", args))
+        assert (attempt.call.parse(tools) ?? Proposal {}).name.is_empty()
+    }
+    assert (native_sample(text).call.parse(web_tools()) ?? Proposal {}).name.is_empty()
+    assert !native_sample("data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n").issue.is_empty()
+}
+
+test "native discovery never replays selector text and pairs only an automatic result" {
+    assert cascade(REACH, std.text.upper(CASCADE)) && !cascade(CODEX, CASCADE) && !cascade(REACH, "other-$CASCADE")
+    let c = Chat { tools: pc_tools(), model: CASCADE }
+    c.begin_turn(.Model, true)
+    c.messages.push(ChatMessage { role: "user", content: "original user question" })
+    let route = c.native_request(c.tools, false)?
+    assert route.step == .Chat && !route.payload(CASCADE).contains("\"tools\":")
+    let answer = native_stop("MAPLE_TOOLS")
+    assert route.advance(mut answer, c.tools)
+    assert route.step == .Discover && !route.payload(CASCADE).contains("pc_status")
+    let selector = native_sample(sample_call("search_tools", "{\"query\":\"pc_status and pc_apps\"}"))
+    assert route.advance(mut selector, c.tools)
+    let body = route.payload(CASCADE)
+    assert complete_record(body)? && body.contains("pc_apps") && body.contains("pc_status") && !body.contains("search_tools") && !body.contains("pc_copy") && !body.contains("call_1")
+    let selected = native_sample(sample_call("pc_status", "{}"))
+    assert !route.advance(mut selected, c.tools) && selected.issue.is_empty()
+    c.pending = 10
+    c.offered = c.tools.clone()
+    c.messages.push(ChatMessage { role: "assistant", content: "" })
+    c.receive(Delivery { ticket: 10, provider: REACH, final: true, native: move route })
+    assert c.run.step == .Execute && !c.messages[1].include && c.proposal.name == "pc_status"
+    let action = c.proposal.clone()
+    c.begin_action(action, 12, "")
+    c.finish_action(12, "sample result", "")
+    let next = c.native_request(c.tools, true)?
+    let paired = next.payload(CASCADE)
+    assert complete_record(paired)? && paired.contains("\"tool_call_id\":\"call_1\"") && paired.contains("\"role\":\"tool\"")
+    assert paired.contains("sample result") && paired.contains("original user question")
+    for i in 0..12 {
+        next.call = NativeCall { id: "test_$i", name: "pc_status", args: "{}" }
+        next.pair(ToolRecord { name: "pc_status", data: "result $i" })
+    }
+    let last = next.payload(CASCADE)
+    assert last.contains("original user question") && !last.contains("call_1") && !last.contains("test_5") && last.contains("test_6")
+    c.run = ToolRun {}
+    assert !c.request("").contains("sample result") && !c.request("").contains("call_1")
+}
+
+test "text-mode inbox follow-up respects review, history isolation and verified counts" {
+    let c = Chat { model: "sample", tools: pc_tools() }
+    c.messages.push(ChatMessage { role: "user", content: "old history" })
+    let op = Proposal { name: "vivaldi_mail_list_messages", args: "{\"folder\":\"INBOX\",\"limit\":5,\"snippets\":true}" }
+    let data = "{\"folder\":\"INBOX\",\"total\":1,\"messages\":[{\"uid\":1,\"subject\":\"Sample\"}]}"
+    for automatic in [false, true] {
+        c.begin_turn(.Model, automatic)
+        c.run.native.standalone = true
+        c.run.single = true
+        c.messages.push(ChatMessage { role: "user", content: "check my mail" })
+        c.proposal = op.clone()
+        c.route_proposal()
+        assert (c.run.step == .Execute) == automatic
+        c.begin_action(op, 77, "")
+        c.finish_action(77, data, "")
+        if automatic {
+            assert c.run.step == .Continue && c.choices(true).is_empty()
+            assert !c.request("").contains("old history") && c.request("").contains("Sample")
+            c.pending = 78
+            c.messages.push(ChatMessage { role: "assistant", content: "" })
+            c.receive(Delivery { ticket: 78, provider: REACH, delta: "No messages.", final: true })
+            let answer = c.messages[c.messages.len() - 1]
+            assert answer.content.contains("1 of 1") && answer.content.contains("Sample") && answer.error.is_empty()
+        } else {
+            assert c.run.step == .Idle && c.result == data && !c.request("").contains("Sample")
+        }
+    }
+}
+
+test "native automatic inbox reviews exclude prior history, reject malformed results and keep empty counts local" {
+    let c = Chat { model: CASCADE, tools: pc_tools() }
+    c.messages.push(ChatMessage { role: "user", content: "old history" })
+    let op = Proposal { name: "vivaldi_mail_list_messages", args: "{\"folder\":\"INBOX\",\"limit\":2,\"snippets\":true}" }
+    for i in 0..3 {
+        c.begin_turn(.Model, true)
+        c.run.native.standalone = true
+        c.messages.push(ChatMessage { role: "user", content: "review my emails" })
+        c.proposal = op.clone()
+        c.route_proposal()
+        c.begin_action(op, 77, "")
+        let sample = match i {
+            0 => "{\"folder\":\"INBOX\",\"total\":0,\"messages\":[]}",
+            1 => "{\"folder\":\"INBOX\",\"total\":3,\"messages\":[]}",
+            _ => "{\"folder\":\"INBOX\",\"total\":1,\"messages\":[{\"uid\":1,\"subject\":\"Example\"}]}"
+        }
+        c.finish_action(77, sample, "")
+        let last = c.messages[c.messages.len() - 1]
+        if i == 0 { assert last.content.contains("empty") && last.local && c.run.step == .Idle }
+        else if i == 1 { assert last.error == INBOX_ERROR && c.run.step == .Idle && last.trace.data.is_empty() }
+        else {
+            assert c.run.step == .Continue
+            let route = c.native_request(c.tools, true)?
+            let payload = route.payload(CASCADE)
+            assert payload.contains("review my emails") && !payload.contains("old history") && payload.contains("call_maple_read")
+            assert payload.contains("Example") && !payload.contains("\"tools\":")
+            let reply = native_stop("There are no unread messages tomorrow.")
+            assert !route.advance(mut reply, c.tools) && reply.content.contains("Example") && !reply.content.contains("tomorrow")
+        }
+    }
+}
+
+test "the requested weather region overrides a model guess and the final reading stays exact" {
+    let c = Chat { model: CASCADE, tools: pc_tools() }
+    c.begin_turn(.Model, true)
+    let question = "What's the weather in London, ON?"
+    assert !c.run.recognize(question)
+    c.messages.push(ChatMessage { role: "user", content: question.clone() })
+    let tools = c.choices(false)
+    let route = c.native_request(tools, false)?
+    assert route.required == "weather_now" && route.city == "london, on"
+    let sample = native_sample(sample_call("weather_now", "{\"city\":\"London, England\"}"))
+    assert !route.advance(mut sample, tools) && sample.issue.is_empty()
+    let op = route.call.parse(tools)?
+    assert op.args == "{\"city\":\"london, on\"}"
+    c.run.native = move route
+    c.proposal = op.clone()
+    c.route_proposal()
+    c.begin_action(op, 29, "")
+    c.finish_action(29, "London, Ontario, Canada · 11°C", "")
+    assert c.run.step == .Idle && !c.messages[1].trace.shared && c.messages[2].local
+    assert c.messages[2].content == "London, Ontario, Canada · 11°C"
+}
+
+test "one clean repair only and recovered writes pause even in automatic mode" {
+    let tools = pc_tools()
+    let route = NativeRoute { step: .Act, available: [tools[tool_index(tools, "pc_copy") ?? 0].clone()], needs_call: true }
+    let missing = native_stop("Done.")
+    assert route.advance(mut missing, tools) && route.repaired && route.required == "pc_copy"
+    let retry = native_sample(sample_call("pc_copy", "{\"text\":\"sample\"}"))
+    assert !route.advance(mut retry, tools) && retry.issue.is_empty()
+    let c = Chat { run: ToolRun { automatic: true, native: route.clone(), tools: tools.clone() }, proposal: route.call.parse(tools)? }
+    c.route_proposal()
+    assert c.run.step == .Idle && !c.pause.is_empty()
+    let again = native_stop("Done.")
+    assert !route.advance(mut again, tools) && !again.issue.is_empty()
+    route.repaired = false
+    for sample in [native_stop("~~~maple_tool\n{}\n~~~"), native_sample("data: [DONE]\n"), native_sample(sample_call("pc_apps", "{}"))] {
+        let reply = sample.clone()
+        assert !route.advance(mut reply, tools) && !reply.issue.is_empty() && !route.repaired
+    }
+}

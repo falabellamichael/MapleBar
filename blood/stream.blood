@@ -1,0 +1,147 @@
+namespace maple
+
+struct Reply {
+    native: bool = false, call: NativeCall = NativeCall {},
+    content: str = "", model: str = "", finish: str = "", issue: str = "",
+    complete: bool = false, ended: bool = false, frames: u64 = 0,
+    timing: ReplyTiming = ReplyTiming {}, pending: Vec<u8> = []
+}
+
+priv fn provider_issue(code: str) -> str {
+    match code {
+        "provider_stream_error" | "stream_interrupted" | "invalid_provider_stream" | "empty_stream" =>
+            "The provider could not finish the stream ($code). Check usage before retrying.",
+        "codegpt_unavailable" | "model_unavailable" | "provider_unavailable" | "upstream_error" |
+            "upstream_unavailable" | "provider_error" =>
+            "The selected model is unavailable ($code). Retry later or select another model.",
+        "rate_limit" | "rate_limited" | "rate_limit_exceeded" => "The model reached a rate limit. Try again later.",
+        _ => "The provider rejected this turn. Check the model, sign-in and usage limits."
+    }
+}
+
+priv fn chunk(node: std.json.Cursor) -> str fails { std.json.Bad } {
+    if node.kind()? == .Str { return node.as_str()? }
+    if node.kind()? != .Array { return "" }
+    let parts = node
+    let s = ""
+    while parts.next_elem()? is .Some(part) {
+        let name = text_field(part, "type")
+        if name == "text" || name == "output_text" { s.push(text_field(part, "text")) }
+    }
+    move s
+}
+
+fn Reply.line(mut r: Reply, raw: str) fails { std.json.Bad } {
+    let line = std.text.trim(raw)
+    if line.starts_with("data:") { line = std.text.trim(line[5..]).clone() }
+    if line == "[DONE]" { r.complete = true; r.ended = true; return }
+    if !line.starts_with("{") {
+        if r.native && !line.is_empty() && !line.starts_with(":") { r.issue = CALL_ERROR }
+        return
+    }
+    let root = std.json.Cursor.new(line)
+    let doc = root.next_doc()?
+    // Finish reading the borrowed document before checking its cursor.
+    let .Some(item) = doc else { return }
+    let kind = text_field(item, "type")
+    r.frames += 1
+    let model = text_field(item, "model")
+    if safe_label(model) { r.model = model.clone() }
+    r.timing.observe(item)
+    if item.opt_field("error")? is .Some(problem) {
+        r.issue = provider_issue(text_field(problem, "code"))
+        return
+    }
+    if kind == "error" { r.issue = provider_issue(""); return }
+    if r.native {
+        if item.opt_field("choices")? is .None && item.opt_field("usage")? is .Some {
+            if !unique_fields(item, 0)? || !root.at_end() { r.issue = CALL_ERROR }
+            return
+        }
+        if !r.native_frame(item)? || !root.at_end() { r.issue = CALL_ERROR }
+        return
+    }
+    if kind == "done" || kind == "message-end" { r.complete = true; r.ended = true; return }
+    let part = ""
+    if kind == "delta" { part = text_field(item, "delta") }
+    else if kind == "content-delta" {
+        let content = item.field("delta")?.field("message")?.field("content")?
+        part = text_field(content, "text")
+    } else if item.opt_field("choices")? is .Some(choices) {
+        let array = choices
+        if array.next_elem()? is .Some(first) {
+            let delta = first.field("delta") ?? std.json.Cursor.new("{}")
+            let message = first.field("message") ?? std.json.Cursor.new("{}")
+            if delta.opt_field("content")? is .Some(content) { part = chunk(content)? }
+            else if message.opt_field("content")? is .Some(content) { part = chunk(content)? }
+            else { part = text_field(delta, "refusal") }
+            if first.opt_field("finish_reason")? is .Some(reason) && reason.kind()? != .Null {
+                r.complete = true
+                r.finish = reason.as_str() ?? ""
+            }
+            if first.opt_field("message")? is .Some { r.complete = true }
+        }
+    }
+    if !root.at_end() { r.issue = "Invalid provider response."; return }
+    if !part.is_empty() {
+        r.timing.arrival(std.perf.now_ns(), wide(part).len() - 1)
+        r.content.push(part)
+    }
+}
+
+fn Reply.feed(mut r: Reply, data: [u8]) {
+    for byte in data {
+        if r.ended || !r.issue.is_empty() { return }
+        if byte == 10 {
+            let .Ok(line) = try std.text.from_utf8_slice(r.pending) else { r.issue = "Invalid provider encoding."; return }
+            if (try r.line(line)) is .Err { r.issue = "Invalid provider response." }
+            r.pending.clear()
+        } else {
+            if r.pending.len() >= 8388608 || r.content.len() >= 33554432 {
+                r.issue = "The response exceeded the display limit."
+                return
+            }
+            r.pending.push(byte)
+        }
+    }
+}
+
+fn Reply.end(mut r: Reply) {
+    if !r.pending.is_empty() { r.feed("\n") }
+    if !r.issue.is_empty() { return }
+    if r.native {
+        if !r.ended || r.finish != (if r.call.seen { "tool_calls" } else { "stop" }) ||
+            r.call.seen && (r.call.id.is_empty() || !safe_identifier(r.call.name)) { r.issue = CALL_ERROR }
+        return
+    }
+    if r.content.is_empty() { r.issue = "The model did not return text. Choose another model or reconnect." }
+    else if !r.complete { r.issue = "The response ended early. The partial text was kept." }
+}
+
+test "streaming handles split Unicode, finish events, usage and multiple content formats" {
+    let s = "data: {\"choices\":[{\"delta\":{\"content\":\"🍁\"}}]}\r\ndata: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\" maple\"}]},\"finish_reason\":\"stop\"}]}\ndata: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":2},\"choices\":[]}\ndata: [DONE]"
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let reply = Reply {}
+        reply.feed(bytes[..i])
+        reply.feed(bytes[i..])
+        reply.end()
+        assert reply.content == "🍁 maple" && reply.complete && reply.issue.is_empty()
+        assert reply.timing.input == 13 && reply.timing.output == 2 && reply.timing.chars == 8
+    }
+    let cohere = Reply {}
+    cohere.feed("{\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"text\":\"A\"}}}}\n{\"type\":\"message-end\"}\n")
+    cohere.end()
+    assert cohere.content == "A" && cohere.issue.is_empty()
+}
+
+test "interrupted replies keep partial text and strip private provider diagnostics" {
+    let r = Reply {}
+    r.feed("{\"type\":\"delta\",\"delta\":\"Part\"}\n")
+    r.end()
+    assert r.content == "Part" && !r.issue.is_empty()
+    let failed = Reply {}
+    failed.feed("data: {\"error\":{\"code\":\"provider_stream_error\",\"message\":\"sensitive\"}}\n")
+    failed.end()
+    assert failed.issue.contains("provider_stream_error") && !failed.issue.contains("sensitive")
+}

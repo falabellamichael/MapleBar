@@ -1,0 +1,157 @@
+namespace maple
+
+// Native rendering of the command palette, Kbd and Badge patterns from
+// SerumUI (Rishabh Tripathi and contributors, MIT, https://serumui.pages.dev/).
+// Keep Maple's palette, DPI mapping and HWND-backed controls in one coordinate space.
+fn Canvas.rounded(c: Canvas, l: i32, t: i32, r: i32, b: i32, radius: i32, color: u32) needs { Gdi } {
+    let d = c.dpi
+    let diameter = px(radius * 2, d)
+    if c.smooth_round(scaled(l, t, r, b, d), diameter, color) { return }
+    let old_pen = Gdi.select(c.dc, Gdi.stock(8))
+    let old_brush = Gdi.select(c.dc, Gdi.stock(18))
+    let prior = Gdi.brush_color(c.dc, color)
+    let ok = Gdi.round_rect(c.dc, px(l, d), px(t, d), px(r, d) + 1, px(b, d) + 1, diameter, diameter)
+    let _ = Gdi.brush_color(c.dc, prior)
+    let _ = Gdi.select(c.dc, old_brush)
+    let _ = Gdi.select(c.dc, old_pen)
+    if ok == 0 { c.fill(scaled(l, t, r, b, d), color) }
+}
+
+fn Canvas.keycap(c: Canvas, p: Palette, l: i32, t: i32, w: i32, key: str) needs { Gdi } {
+    c.rounded(l, t, l + w, t + 21, 4, p.stroke)
+    c.rounded(l + 1, t + 1, l + w - 1, t + 19, 3, p.well)
+    c.label(scaled(l, t, l + w, t + 19, c.dpi), key, p.text, 11, 1, true, false)
+}
+
+fn Canvas.badge(c: Canvas, p: Palette, right: i32, t: i32, value: str, active: bool) needs { Gdi } {
+    let left = right - 16 - value.len().to_i32() * 7
+    c.rounded(left, t, right, t + 21, 10, if active { p.accent } else { p.well })
+    c.label(scaled(left, t, right, t + 21, c.dpi), value, if active { p.panel } else { p.soft }, 11, 1)
+}
+
+struct SlashPalette {
+    opened: bool = false, catalog: Commands = Commands {}, query: str = "", rows: Vec<u64> = [],
+    selected: i32 = 0, first: i32 = 0, navigated: bool = false
+}
+
+fn SlashPalette.filter(mut menu: SlashPalette, query: str) {
+    menu.query = query.clone()
+    let (entry, arg) = menu.catalog.resolve(query)
+    if !arg.is_empty() && !entry.path.is_empty() && entry.section != "Group" {
+        menu.rows = [menu.catalog.by_path.get(entry.path) ?? 0]
+    } else { menu.rows = menu.catalog.search(query) }
+    menu.first = 0
+    menu.selected = 0
+    menu.navigated = false
+}
+
+fn slash_palette(tools: Vec<ToolSpec>, query: str) -> SlashPalette {
+    let menu = SlashPalette { opened: true, catalog: command_catalog(tools) }
+    menu.filter(query)
+    move menu
+}
+
+fn SlashPalette.navigate(mut menu: SlashPalette, delta: i32, visible: i32) {
+    let count = menu.rows.len().to_i32()
+    if count == 0 { return }
+    if delta == 1 || delta == -1 { menu.selected = (menu.selected + delta + count) % count }
+    else { menu.selected = std.num.clamp(menu.selected + delta, 0, count - 1) }
+    menu.first = std.num.clamp(menu.first, std.num.max(0i32, menu.selected - visible + 1), menu.selected)
+    menu.first = std.num.min(menu.first, std.num.max(0i32, count - visible))
+    menu.navigated = true
+}
+
+struct CommandLayout { l: i32, t: i32, r: i32, b: i32, start: i32, rows: i32, query: Rect }
+
+fn command_layout(width: i32, height: i32, modal: bool) -> CommandLayout {
+    let left = std.num.max(19i32, (width - 520) / 2)
+    let right = width - left
+    let bottom = if modal { height - 20 } else { height - 174 }
+    let top = if modal { 64i32 } else { std.num.max(132i32, bottom - 304) }
+    let start = if modal { top + 104 } else { top + 12 }
+    let count = std.num.max(0i32, (bottom - 47 - start) / 48)
+    CommandLayout { l: left, t: top, r: right, b: bottom, start, rows: count,
+        query: Rect { l: left + 22, t: top + 54, r: right - 83, b: top + 79 } }
+}
+
+fn CommandLayout.hit(box: CommandLayout, x: i32, y: i32) -> i32 {
+    if x < box.l + 9 || x >= box.r - 9 || y < box.start || y >= box.start + box.rows * 48 { return -1 }
+    (y - box.start) / 48
+}
+
+fn draw_commands(c: Canvas, p: Palette, menu: SlashPalette, modal: bool) needs { Gdi } {
+    let d = c.dpi
+    let box = command_layout(logical(c.width, d), logical(c.height, d), modal)
+    let l = box.l
+    let r = box.r
+    let t = box.t
+    let b = box.b
+    if box.rows < 1 { return }
+    c.rounded(l, t, r, b, 12, p.stroke)
+    c.rounded(l + 1, t + 1, r - 1, b - 1, 11, p.panel)
+    if modal {
+        c.label(scaled(l + 17, t + 5, r - 86, t + 42, d), "Commands", p.text, 17, 0)
+        c.label(scaled(r - 76, t + 6, r - 15, t + 42, d), "Close", p.accent, 12, 2)
+        c.rounded(l + 14, t + 46, r - 14, t + 87, 8, p.accent)
+        c.rounded(l + 15, t + 47, r - 15, t + 86, 7, p.well)
+        c.keycap(p, r - 76, t + 56, 52, "Ctrl K")
+        c.fill(scaled(l + 14, t + 96, r - 14, t + 97, d), p.stroke)
+    }
+    let total = menu.rows.len().to_i32()
+    let count = std.num.min(box.rows, total - menu.first)
+    for i in 0..count.to_u64() {
+        let pos = menu.first + i.to_i32()
+        let y = box.start + i.to_i32() * 48
+        let entry = menu.catalog.items[menu.rows[pos.to_u64()]]
+        let active = pos == menu.selected
+        if active {
+            c.rounded(l + 10, y, r - 10, y + 46, 6, p.tint)
+            c.rounded(l + 15, y + 14, l + 18, y + 32, 2, p.accent)
+        }
+        let name = if entry.section == "Group" { "/${entry.path}  ›" } else { "/${entry.path}" }
+        c.label(scaled(l + 26, y + 2, r - 104, y + 25, d), name, if active { p.accent } else { p.text }, 13, 0, true)
+        let hint = if entry.hint.is_empty() { entry.tool.clone() } else { entry.hint.clone() }
+        c.label(scaled(l + 26, y + 23, r - 23, y + 43, d), hint, p.soft, 12, 0, false, false)
+        c.badge(p, r - 20, y + 3, entry.section, active)
+    }
+    if count == 0 {
+        c.label(scaled(l + 12, box.start, r - 12, box.start + 27, d), "No matching commands", p.text, 13, 1)
+        c.label(scaled(l + 12, box.start + 24, r - 12, box.start + 48, d), "Try /tools to browse connected actions", p.soft, 12, 1, false, false)
+    }
+    if total > box.rows {
+        let length = box.rows * 48
+        let thumb = std.num.max(12i32, length * box.rows / total)
+        let y = box.start + (length - thumb) * menu.first / (total - box.rows)
+        c.rounded(r - 7, y, r - 4, y + thumb, 2, p.stroke)
+    }
+    let n = if total == 0 { 0i32 } else { menu.selected + 1 }
+    c.fill(scaled(l + 14, b - 44, r - 14, b - 43, d), p.stroke)
+    c.keycap(p, l + 15, b - 33, 34, "↑↓")
+    c.keycap(p, l + 54, b - 33, 35, "Tab")
+    c.label(scaled(l + 94, b - 36, l + 124, b - 11, d), "Fill", p.soft, 11, 0)
+    c.keycap(p, l + 123, b - 33, 47, "Enter")
+    c.label(scaled(l + 176, b - 36, l + 215, b - 11, d), "Open", p.soft, 11, 0)
+    if r - l >= 377 { c.keycap(p, l + 218, b - 33, 35, "Esc") }
+    c.label(scaled(l + 217, b - 37, r - 16, b - 10, d), "$n / $total", p.soft, 11, 2, true, false)
+}
+
+test "palette navigation wraps and keeps hit testing aligned at three panel widths" {
+    let menu = slash_palette(quick_tools(), "/")
+    for width in [360i32, 426, 620] {
+        for modal in [false, true] {
+            let box = command_layout(width, 750, modal)
+            assert box.rows >= 4 && box.r - box.l <= 520
+            assert box.hit(box.l + 30, box.start + 49) == 1
+            assert box.hit(box.l + 15, box.start + box.rows * 48) == -1
+            menu.navigate(-1, box.rows)
+            let count = menu.rows.len().to_i32()
+            assert menu.selected == count - 1 && menu.first == count - box.rows
+            menu.navigate(1, box.rows)
+            assert menu.first == 0 && menu.selected == 0
+        }
+    }
+    menu.filter("/mail recent")
+    assert menu.rows.len() == 1 && !menu.navigated
+    menu.filter("/window minimize 123")
+    assert menu.rows.len() == 1 && menu.catalog.items[menu.rows[0]].operation == "minimize"
+}

@@ -1,0 +1,175 @@
+namespace maple
+
+// Use native EDIT controls inside rounded input borders. Start and end
+// dates have independent calendar buttons as well as direct text entry.
+priv fn event_box(index: u64) -> Rect {
+    match index {
+        0 => Rect { l: 22, t: 91, r: 366, b: 113 },
+        1 => Rect { l: 22, t: 148, r: 366, b: 187 },
+        2 => Rect { l: 22, t: 222, r: 366, b: 244 },
+        3 => Rect { l: 22, t: 281, r: 150, b: 303 },
+        4 => Rect { l: 206, t: 281, r: 334, b: 303 },
+        5 => Rect { l: 22, t: 339, r: 182, b: 361 },
+        _ => Rect { l: 206, t: 339, r: 366, b: 361 }
+    }
+}
+
+fn date_button(index: u64) -> Rect {
+    let field = event_box(index)
+    Rect { l: field.r, t: field.t - 5, r: field.r + 37, b: field.b + 5 }
+}
+
+fn duration_box(i: u64) -> Rect {
+    let x = 17 + 90 * i.to_i32()
+    Rect { l: x, t: 377, r: x + 84, b: 408 }
+}
+
+const DURATIONS: [i64; 4] = [15, 30, 60, 90]
+
+priv fn event_toggle(c: Canvas, p: Palette, area: Rect, title: str, enabled: bool) needs { Gdi } {
+    c.rounded(area.l, area.t, area.r, area.b, 10, p.well)
+    c.label(scaled(area.l + 11, area.t, area.r - 47, area.b, c.dpi), title, p.text, 13, 0)
+    let x = area.r - 43
+    let y = area.t + 8
+    c.rounded(x, y, x + 33, y + 18, 9, if enabled { p.accent } else { p.soft })
+    let knob = if enabled { x + 17 } else { x + 2 }
+    c.rounded(knob, y + 2, knob + 14, y + 16, 7, p.panel)
+}
+
+fn Editor.draw_event(edit: Editor, p: Palette) needs { Gdi, Win } {
+    let c = edit.surface
+    let dpi = c.dpi
+    c.label(scaled(19, 41, 370, 61, dpi), "Primary Google calendar   ·   Vivaldi", p.soft, 12, 0, false, false)
+    let labels = ["Title", "Description", "Location", "Starts", "Ends", "Start time   ·   24h", "End time   ·   24h"]
+    for i in 0..labels.len() {
+        if edit.all_day && i >= 5 { break }
+        let r = event_box(i)
+        let right = if i == 3 || i == 4 { date_button(i).r } else { r.r + 5 }
+        c.label(scaled(r.l - 3, r.t - 28, right, r.t - 8, dpi), labels[i], p.text, 12, 0)
+        c.rounded(r.l - 5, r.t - 6, right, r.b + 5, 8, p.stroke)
+        c.rounded(r.l - 4, r.t - 5, right - 1, r.b + 4, 8, p.well)
+        if i == 3 || i == 4 { c.chat_icon(date_button(i), 0xe787, p.accent, 15) }
+    }
+    if edit.all_day {
+        c.rounded(17, 332, 371, 400, 12, p.well)
+        c.chat_icon(Rect { l: 29, t: 343, r: 61, b: 389 }, 0xe787, p.accent, 19)
+        c.label(scaled(69, 343, 361, 366, dpi), "All-day event", p.text, 14, 0)
+        c.label(scaled(69, 366, 361, 389, dpi), "Includes both dates.", p.soft, 12, 0)
+    } else {
+        let start = wall_time(read_field(edit.fields[3]), read_field(edit.fields[5]))
+        let end = wall_time(read_field(edit.fields[4]), read_field(edit.fields[6]))
+        for i in 0..4 {
+            let r = duration_box(i)
+            let chosen = start != 0 && end - start == DURATIONS[i] * 60000000
+            c.rounded(r.l, r.t, r.r, r.b, 11, if chosen { p.accent } else { p.well })
+            c.label(r.pixels(dpi), "${DURATIONS[i]} min", if chosen { p.panel } else { p.accent }, 12, 1)
+        }
+    }
+    event_toggle(c, p, Rect { l: 17, t: 422, r: 170, b: 456 }, "All day", edit.all_day)
+    event_toggle(c, p, Rect { l: 180, t: 422, r: 371, b: 456 }, "Allow overlap", edit.overlap)
+    if !edit.error.is_empty() { c.paragraph(scaled(18, 461, 370, 503, dpi), edit.error, p.accent, 12) }
+    else { c.label(scaled(18, 461, 370, 503, dpi), "Local time   ·   Dates use YYYY-MM-DD", p.soft, 12, 0, false, false) }
+    c.label(scaled(18, 505, 229, 539, dpi), "Ctrl + Enter to save", p.soft, 12, 0)
+    let save = scaled(242, 505, 371, 539, dpi)
+    c.rounded(242, 502, 371, 542, 11, p.accent)
+    c.label(save, if edit.ticket == 0 { "Save to Google" } else { "Saving…" }, p.panel, 13, 1)
+}
+
+fn Desktop.compose_event(mut app: Desktop, side: bool, slot: i64 = 0) needs { Win, Shell, Gdi } {
+    let .Some(r) = app.begin_editor(side, true) else { return }
+    let h = app.editor.window
+    let t = LocalTime {}
+    Win.clock(mut t)
+    let now = local_stamp(t)
+    let day = if side { app.panel.view.data.anchor_day() } else if app.menu.page == .Personal(.Events) && app.personal.data.month > 0 { app.personal.data.anchor_day() } else { 0 }
+    let hour: i64 = 3600000000
+    let start = if slot > 0 { slot } else if day == 0 || day == now / DAY_US { (now / hour + 1) * hour } else { day * DAY_US + 9 * hour }
+    let end = start + hour
+    app.editor.prior_date = std.time.format_date(civil(start / DAY_US))
+    let defaults = ["", "", "", app.editor.prior_date.clone(), std.time.format_date(civil(end / DAY_US)),
+        event_time(start, true), event_time(end, true)]
+    let limits = [200u64, 3500, 500, 10, 10, 5, 5]
+    for i in 0..defaults.len() {
+        let field = edit_field(h, app.editor.font, app.bar.dpi, event_box(i), limits[i], i == 1)
+        if field == 0 { app.editor.clear(); return }
+        app.editor.fields.push(field)
+        let _ = Win.set_text(field, wide(defaults[i]))
+    }
+    app.editor.title = "New event"
+    app.show_editor(r)
+}
+
+fn Editor.event_value(edit: Editor) -> Entry needs { Win } {
+    let start = wall_time(read_field(edit.fields[3]), if edit.all_day { "00:00" } else { read_field(edit.fields[5]) })
+    let end = wall_time(read_field(edit.fields[4]), if edit.all_day { "00:00" } else { read_field(edit.fields[6]) })
+    if edit.all_day && end > 0 { end += DAY_US }
+    Entry { title: std.text.trim(read_field(edit.fields[0])), body: std.text.trim(read_field(edit.fields[1])),
+        place: std.text.trim(read_field(edit.fields[2])), start, end, all_day: edit.all_day }
+}
+
+fn Editor.save(mut edit: Editor, requests: std.sync.Channel<ReadRequest>) needs { Win, Sources, std.sys.Env, std.sys.Fs } {
+    if edit.ticket != 0 || !edit.opened { return }
+    let ticket = std.sync.next_unique_id()
+    let job = ReadRequest { ticket, save: true }
+    if edit.calendar {
+        let value = edit.event_value()
+        let (args, issue) = create_event_args(value, edit.overlap)
+        if !issue.is_empty() { edit.error = move issue; return }
+        edit.saved_day = value.start / DAY_US
+        job.page = .Events
+        job.body = move args
+        job.event = move value
+        job.token = bridge_key()
+    } else {
+        job.id = edit.id.clone()
+        job.title = read_field(edit.fields[0])
+        job.body = read_field(edit.fields[1])
+    }
+    if requests.try_send(move job) is .Ok {
+        edit.error = ""
+        edit.ticket = ticket
+        let _ = Win.enable(edit.window, 0)
+    } else { edit.error = "Maple Bar is busy. Try again." }
+}
+
+fn Planner.saved(mut v: Planner, day: i64, isolated: bool) {
+    v.data.month = month_start(day)
+    v.data.selected = day
+    v.data.detail = -1
+    v.data.offset = 0
+    v.focus = -1
+    v.refresh(isolated)
+}
+
+fn Desktop.saved(mut app: Desktop) needs { Win, Gdi, std.sys.Fs, std.sys.Env } {
+    let day = app.editor.saved_day
+    let side = app.editor.from_side
+    app.editor.clear()
+    if day == 0 {
+        let anchor = app.layout.buttons[4].area
+        app.open(.Personal(.Notes), anchor)
+        return
+    }
+    if app.panel.page == 1 { app.panel.view.saved(day, app.isolated) }
+    if !side || app.panel.page != 1 {
+        let anchor = app.layout.buttons[app.layout.buttons.len() - 1].area
+        app.open(.Personal(.Events), anchor)
+        app.personal.saved(day, app.isolated)
+    }
+}
+
+test "new events stay visible while syncing, deduplicate, then expire" {
+    let e = Entry { title: "Walk", start: 5 * DAY_US }
+    let v = Planner {}
+    v.saved(5, false)
+    assert v.waiting && v.data.selected == 5
+    let recent: Vec<RecentEvent> = [RecentEvent { item: e.clone(), saved: 2 }]
+    merge_recent(mut v.data, mut recent, 100)
+    assert v.data.items.len() == 1 && recent.len() == 1
+    merge_recent(mut v.data, mut recent, 101)
+    assert v.data.items.len() == 1 && recent.is_empty()
+    recent.push(RecentEvent { item: e.clone(), saved: 2 })
+    v.data.items.clear()
+    merge_recent(mut v.data, mut recent, 1800000000003)
+    assert v.data.items.is_empty() && recent.is_empty()
+}

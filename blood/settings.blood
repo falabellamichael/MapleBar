@@ -1,0 +1,94 @@
+namespace maple
+
+// Keep every unrelated preference as its original JSON value, including future
+// provider settings. An unparseable file must never be replaced by defaults.
+struct Options {
+    fields: Map<str, str> = [], path: str = "", original: str = "",
+    valid: bool = true, present: bool = false,
+    dusk: bool = false, sakura: bool = false, tokyo: bool = false, family: str = "",
+    graphs: bool = true, seconds: bool = false, clock24: bool = false, yolo: bool = false,
+    bits: bool = true, date: bool = true, art: bool = true,
+    sidebar: bool = true, right: bool = false, pinned: bool = false, width: i32 = 426
+}
+
+fn Options.theme(o: Options) -> i32 {
+    theme_number(o.dusk, o.sakura, o.tokyo, o.family)
+}
+
+fn Options.choose(mut o: Options, theme: i32) {
+    o.family = match theme { 5 | 6 => "Soda", 7 | 8 => "Coffee", 9 | 10 => "Nature", _ => "" }
+    o.tokyo = theme == 4
+    if !o.tokyo {
+        o.sakura = theme == 2 || theme == 3
+        o.dusk = night(theme)
+    }
+}
+
+fn parse_options(text: str) -> Options fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let o = Options { original: text.clone(), present: true }
+    while c.next_field()? is .Some(field) {
+        let k = field.key_str()?
+        let v = field.value
+        if k == "Dusk" { o.dusk = v.as_bool()? }
+        else if k == "CherryBlossom" { o.sakura = v.as_bool()? }
+        else if k == "TokyoNight" { o.tokyo = v.as_bool()? }
+        else if k == "DrinkFamily" { o.family = v.as_str() ?? "" }
+        else if k == "YoloMode" { o.yolo = v.as_bool()? }
+        else if k == "Graphs" { o.graphs = v.as_bool()? }
+        else if k == "Seconds" { o.seconds = v.as_bool()? }
+        else if k == "Clock24" { o.clock24 = v.as_bool()? }
+        else if k == "Bits" { o.bits = v.as_bool()? }
+        else if k == "ShowDate" { o.date = v.as_bool()? }
+        else if k == "Artwork" { o.art = v.as_bool()? }
+        else if k == "Sidebar" { o.sidebar = v.as_bool()? }
+        else if k == "SidebarRight" { o.right = v.as_bool()? }
+        else if k == "Pinned" { o.pinned = v.as_bool()? }
+        else if k == "SidePanelWidth" { o.width = v.decode<i32>()? }
+        else { o.fields.insert(k, std.text.from_utf8_slice(v.raw()?) ?? "null") }
+    }
+    if !c.at_end() { o.valid = false }
+    move o
+}
+
+fn encode_options(o: Options) -> str {
+    let parts: Vec<str> = []
+    for k in o.fields.keys_view() {
+        let key = std.json.encode(k)
+        let value = o.fields.get(k) ?? "null"
+        parts.push("$key: $value")
+    }
+    let flags = [
+        ("Dusk", o.dusk), ("CherryBlossom", o.sakura), ("TokyoNight", o.tokyo),
+        ("Graphs", o.graphs), ("Seconds", o.seconds), ("Clock24", o.clock24),
+        ("Bits", o.bits), ("ShowDate", o.date), ("Artwork", o.art),
+        ("Sidebar", o.sidebar), ("SidebarRight", o.right), ("Pinned", o.pinned), ("YoloMode", o.yolo)
+    ]
+    for item in flags {
+        parts.push("\"${item.0}\": ${item.1}")
+    }
+    if !o.family.is_empty() { parts.push("\"DrinkFamily\": ${std.json.encode(o.family)}") }
+    parts.push("\"SidePanelWidth\": ${o.width}")
+    let content = std.text.join(parts, ",\n  ")
+    "{\n  $content\n}\n"
+}
+
+fn load_options(path: str) -> Options needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? true) { return Options { path: path.clone() } }
+    let original = std.sys.Fs.read_text(path) ?? ""
+    let o = parse_options(original) ?? Options { valid: false }
+    o.path = path.clone()
+    move o
+}
+
+fn save_options(mut o: Options) -> bool needs { std.sys.Fs } {
+    if !o.valid || o.path.is_empty() { return false }
+    if o.present {
+        if (std.sys.Fs.read_text(o.path) ?? "") != o.original { return false }
+    } else if std.sys.Fs.exists(o.path) ?? true { return false }
+    let next = encode_options(o)
+    if (try std.sys.Fs.write_atomic(o.path, next)) is .Err { return false }
+    o.present = true
+    o.original = move next
+    true
+}

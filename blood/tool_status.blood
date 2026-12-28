@@ -1,0 +1,79 @@
+namespace maple
+
+// The only persistent tool record is a short status line. Keep text from
+// users, providers, arguments, return values and exceptions out of this file.
+priv fn shell_status(problem: str) -> str {
+    if problem.starts_with("PowerShell exited with ") { return "shell-exit" }
+    if problem.starts_with("Check Windows PowerShell and the working directory.") { return "shell-start" }
+    match problem {
+        "Windows PowerShell is unavailable." => "shell-missing",
+        "Check the script length and hidden control characters." => "shell-input",
+        "PowerShell exceeded two minutes. Check the outcome before retrying." | "PowerShell did not finish." => "shell-timeout",
+        "PowerShell could not read the command." | "PowerShell output was interrupted." => "shell-pipe",
+        "PowerShell exited unexpectedly." => "shell-exit",
+        "PowerShell returned invalid text." => "shell-encoding",
+        _ => "failed"
+    }
+}
+
+priv fn status_line(name: str, status: str, automatic: bool, ms: u64, problem: str, cached: bool) -> str {
+    let tool = if safe_identifier(name) { name.clone() } else { "unknown" }
+    let mode = if automatic { "auto" } else { "review" }
+    let reason = if cached { "local-calendar" } else if status == "Completed" { "ok" }
+        else if status == "Stopped" { "stopped" } else if status == "No result" { "empty" }
+        else if problem == TABS_LINK { "panel-unavailable" } else if problem == MAIL_LINK { "check-mail-bridge" }
+        else if problem == CALENDAR_LINK { "calendar-sign-in" } else if problem == INBOX_ERROR { "incomplete-inbox" }
+        else if tool == "pc_powershell" { shell_status(problem) }
+        else if problem == BRIDGE_OFFLINE { "bridge-offline" } else if problem == BRIDGE_FAILURE { "bridge-unconfirmed" }
+        else if problem == PLAYER_MISSING { "spotify-missing" } else if problem == SPOTIFY_FAILED { "spotify-unconfirmed" }
+        else { "failed" }
+    "$tool $mode ${ms}ms $reason"
+}
+
+priv fn save_status(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let prior = ""
+    if std.sys.Fs.exists(path)? {
+        let bytes = std.sys.Fs.read_regular_bounded(path, 65536)?
+        prior = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    }
+    if prior.len() + line.len() > 65536 { prior = "" }
+    prior.push(line)
+    std.sys.Fs.write_atomic(path, prior)?
+}
+
+fn Desktop.log_tools(mut app: Desktop) needs { Win, std.sys.Fs } {
+    for i in 0..app.chats.threads.len() {
+        if app.chats.threads[i].tool_event.is_empty() { continue }
+        if !app.isolated && !app.state.is_empty() {
+            let line = "${sent_at()} ${provider_name(i.to_i32())} ${app.chats.threads[i].tool_event}\n"
+            if (try save_status(std.path.join(app.state, "tool-status.log"), line)) is .Err && app.chats.notice.is_empty() {
+                app.chats.notice = "Could not save the tool log. Details are still available in this chat."
+            }
+        }
+        app.chats.threads[i].tool_event = ""
+    }
+}
+
+test "status log is bounded and never copies raw output or exceptions" {
+    provide { std.sys.MemFs } {
+        let event = status_line("vivaldi_mail_recent", "Failed", false, 175, "private@example.invalid", false)
+        assert event == "vivaldi_mail_recent review 175ms failed"
+        assert status_line("pc_powershell", "Failed", false, 17, "PowerShell exited with 1. private@example.invalid", false) ==
+            "pc_powershell review 17ms shell-exit"
+        assert status_line("pc_powershell", "Failed", false, 26, "Check Windows PowerShell and the working directory. private", false) ==
+            "pc_powershell review 26ms shell-start"
+        assert status_line("pc_powershell", "Failed", false, 30, "unknown private message", false) == "pc_powershell review 30ms failed"
+        assert status_line("spotify_play", "Failed", true, 2, PLAYER_MISSING, false) == "spotify_play auto 2ms spotify-missing"
+        assert status_line("vivaldi_tabs", "Failed", true, 3, BRIDGE_OFFLINE, false) == "vivaldi_tabs auto 3ms bridge-offline"
+        let path = "/tools.log"
+        save_status(path, "$event\n")?
+        save_status(path, "next\n")?
+        assert std.sys.Fs.read_text(path)? == "$event\nnext\n"
+        assert status_line("private\nmessage", "Failed", true, 1, TABS_LINK, false) == "unknown auto 1ms panel-unavailable"
+        let full = "a"
+        for _ in 0..16 { full = "$full$full" }
+        std.sys.Fs.write_atomic(path, full)?
+        save_status(path, "next\n")?
+        assert std.sys.Fs.read_text(path)? == "next\n"
+    }
+}

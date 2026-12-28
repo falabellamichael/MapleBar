@@ -1,0 +1,213 @@
+namespace maple
+
+fn connection_row(index: i32, w: i32, h: i32) -> Rect {
+    let gap = std.num.clamp((h - 270) / 8, 22i32, 62i32)
+    let y = 138 + index * gap + (if index >= 5 { 25i32 } else { 0i32 })
+    if index == 8 { return Rect { l: w - 188, t: h - 58, r: w - 19, b: h - 19 } }
+    Rect { l: 19, t: y, r: w - 19, b: y + gap - 5 }
+}
+
+fn link_field(w: i32, password: bool) -> Rect {
+    let y = if password { 270i32 } else { 183i32 }
+    Rect { l: 31, t: y, r: w - 31, b: y + 24 }
+}
+
+fn Desktop.show_key(mut app: Desktop, dpi: u32) needs { Win } {
+    let p = palette(app.options.theme())
+    for password in [false, true] {
+        if !password && app.chats.links.provider != API { continue }
+        let area = link_field(app.panel.width, password)
+        let h = if password { app.chats.links.password } else { app.chats.links.url }
+        if h == 0 {
+            h = edit_field(app.panel.window, app.chats.font, dpi, area, if password { 500u64 } else { 2000u64 }, false, true, password)
+            if h == 0 || password && Win.send(h, 0x00d2, 0, 0) == 0 {
+                if h != 0 { let _ = Win.destroy(h) }
+                app.connection_page("Could not create a protected key field.")
+                return
+            }
+            if password {
+                app.chats.links.password = h
+                if app.isolated { let _ = Win.set_text(h, wide("sample-only")) }
+            } else {
+                app.chats.links.url = h
+                let _ = Win.set_text(h, wide(app.chats.links.root))
+            }
+        }
+        let locked = app.isolated || app.chats.links.ticket != 0
+        let _ = Win.send(h, 0x00cf, if locked { 1u64 } else { 0u64 }, 0)
+        position_input(h, area, p, dpi)
+    }
+}
+
+fn Desktop.connection_key(mut app: Desktop, m: Message) -> bool needs { Win, Shell, std.sys.Fs } {
+    let page = app.chats.sheet.kind
+    if page != .Connections && page != .Connect { return false }
+    let panel = m.window == app.panel.window
+    if !panel && (m.window == 0 || m.window != app.chats.links.url && m.window != app.chats.links.password) { return false }
+    if m.id == 0x100 {
+        if m.w == 27 {
+            if page == .Connect { app.connection_page() } else { app.close_sheet() }
+            return true
+        }
+        if page == .Connections {
+            if m.w == 13 || m.w == 32 {
+                let i = app.chats.links.selected
+                app.pick_connection(i)
+            } else if m.w == 38 || m.w == 40 || m.w == 9 {
+                let back = m.w == 38 || m.w == 9 && Shell.key_state(16) < 0
+                app.chats.links.selected = cycle(app.chats.links.selected, 9, back)
+                app.dirty = true
+            }
+            return true
+        }
+        let address = app.chats.links.url
+        if m.w == 9 || m.w == 13 && m.window == address {
+            let _ = Shell.focus(if address != 0 && m.window != address { address } else { app.chats.links.password })
+            return true
+        }
+        if m.w == 13 { app.chats.links.request = .Verify; return true }
+        if m.w == 65 && Shell.key_state(17) < 0 { let _ = Win.send(m.window, 0xb1, 0, 0xffffffff); return true }
+    }
+    if panel { return false }
+    if !app.isolated && app.chats.links.ticket == 0 && query_changed(m) {
+        app.chats.links.confirm_forget = false
+        app.chats.links.http_warning = ""
+        app.chats.links.notice = ""
+        app.dirty = true
+    }
+    let _ = Win.translate(m)
+    let _ = Win.dispatch(m)
+    true
+}
+
+fn Desktop.connection_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, h: i32) needs { Win, std.sys.Fs } {
+    let w = app.panel.width
+    let setup = app.chats.sheet.kind == .Connect
+    if msg == 0x202 && (y >= 64 && y < 102 && x >= w - 85 && x < w - 19 ||
+        y >= h - 58 && y < h - 19 && x >= 19 && x < w - 200) {
+        if setup { app.connection_page() } else { app.close_sheet() }
+        return
+    }
+    if app.chats.links.ticket != 0 { return }
+    if setup {
+        if msg == 0x202 && y >= h - 58 && y < h - 19 && x >= w - 188 && x < w - 19 { app.chats.links.request = .Verify }
+        if msg == 0x202 && app.chats.links.saved && y >= h - 151 && y < h - 115 && x >= 19 && x < w - 19 {
+            app.chats.links.request = .Forget
+        }
+        return
+    }
+    for i in 0..9 {
+        let index = i.to_i32()
+        if connection_row(index, w, h).contains(x, y) {
+            if app.chats.links.selected != index { app.chats.links.selected = index; app.dirty = true }
+            if msg == 0x202 { app.pick_connection(index) }
+            return
+        }
+    }
+}
+
+priv fn link_title(c: Canvas, p: Palette, w: i32, title: str, sample: bool) needs { Gdi } {
+    c.label(scaled(21, 64, w - 88, 101, c.dpi), title, p.text, 18, 0)
+    c.label(scaled(w - 85, 64, w - 20, 101, c.dpi), "Back", p.accent, 13, 2)
+    if sample { c.badge(p, 98, 104, "Preview", true) }
+}
+
+priv fn link_footer(c: Canvas, p: Palette, view: ConnectionView, label: str, back: str) needs { Gdi } {
+    let w = logical(c.width, c.dpi)
+    let h = logical(c.height, c.dpi)
+    let primary = connection_row(8, w, h)
+    let waiting = view.ticket != 0
+    c.paragraph(scaled(22, h - 108, w - 22, h - 61, c.dpi), view.notice, p.soft, 13)
+    c.rounded(19, primary.t, w - 200, primary.b, 8, p.well)
+    c.label(scaled(19, primary.t, w - 200, primary.b, c.dpi), back, p.text, 13, 1)
+    c.rounded(primary.l, primary.t, primary.r, primary.b, 8, if waiting { p.tint } else { p.accent })
+    c.label(scaled(primary.l, primary.t, primary.r, primary.b, c.dpi), if waiting { "Checking…" } else { label.clone() },
+        if waiting { p.soft } else { p.panel }, 13, 1)
+}
+
+fn draw_connections(c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let w = logical(c.width, c.dpi)
+    let h = logical(c.height, c.dpi)
+    let demo = chats.sheet.attached
+    let view = chats.links
+    link_title(c, p, w, "Connections", demo)
+    let ids = ["REACH", "Codex", "Devin", "Cohere", "API", "Vivaldi tabs", "Refit Maple", "Discord replies"]
+    let hints = ["OpenCode subscription", "Vivaldi chat adapter", "Devin CLI via Vivaldi", "Cohere API key",
+        "OpenAI-compatible service", "Check access to browser tabs", "Realign the bars and panel", chats.discord.status.clone()]
+    c.label(scaled(if demo { 110i32 } else { 22i32 }, 102, w - 20, 128, c.dpi),
+        if demo { "Sample providers only" } else { "Select a provider to refresh or set it up" }, p.soft, 12, 0, false, false)
+    for i in 0..8 {
+        let index = i.to_i32()
+        let r = connection_row(index, w, h)
+        let active = view.selected == index
+        if i == 5 {
+            let n = chats.threads[chats.active.to_u64()].tools.len()
+            c.label(scaled(21, r.t - 28, w - 22, r.t - 4, c.dpi), "THIS PC     ·     $n tools", p.soft, 11, 0)
+        }
+        let hint = hints[i].clone()
+        if i < 5 {
+            let chat = chats.threads[i]
+            if chat.loading != 0 { hint = "Loading models…" }
+            else if !chat.catalog.issue.is_empty() { hint = chat.catalog.issue.clone() }
+            else if !chat.catalog.ids.is_empty() {
+                hint = if demo { "${chat.catalog.ids.len()} sample models" } else { "${chat.catalog.ids.len()} chat models" }
+            }
+        }
+        let button = match index { 3 | 4 => "Set up", 5 => "Reconnect", 6 => "Refit",
+            7 => if demo { "Preview" } else if chats.discord.enabled { "Turn off" } else if chats.discord.paired { "Turn on" } else { "Unpaired" },
+            _ => "Refresh" }
+        c.rounded(r.l, r.t, r.r, r.b, 8, if active { p.tint } else { p.well })
+        let detail = r.height() >= 43
+        let mid = if detail { r.t + r.height() / 2 + 2 } else { r.b }
+        let title = if index == chats.active { "${ids[i]}    ·    Current" } else if index == 7 && !detail { "Discord · $hint" } else { ids[i].clone() }
+        c.label(scaled(r.l + 12, r.t + 1, r.r - 104, mid, c.dpi), title, if active { p.accent } else { p.text }, 13, 0)
+        if detail { c.label(scaled(r.l + 12, mid - 3, r.r - 91, r.b - 1, c.dpi), hint, p.soft, 12, 0, false, false) }
+        c.label(scaled(r.r - 99, r.t, r.r - 12, r.b, c.dpi), button, p.accent, 12, 2)
+    }
+    link_footer(c, p, view, "Refresh current", "Back to chat")
+}
+
+fn draw_key(c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let w = logical(c.width, c.dpi)
+    let h = logical(c.height, c.dpi)
+    let demo = chats.sheet.attached
+    let view = chats.links
+    let api = view.provider == API
+    link_title(c, p, w, if api { "API connection" } else { "Cohere connection" }, demo)
+    let status = if demo { "Read-only sample credentials" } else if view.saved { "Saved locally. Enter a replacement key." }
+        else { "Connect with your provider key." }
+    c.label(scaled(if demo { 110i32 } else { 22i32 }, 101, w - 19, 129, c.dpi), status, p.soft, 12, 0, false, false)
+    for password in [false, true] {
+        let r = link_field(w, password)
+        let name = if password { "API key" } else if api { "Base URL" } else { "Provider" }
+        c.label(scaled(22, r.t - 39, w - 22, r.t - 11, c.dpi), name, p.text, 13, 0)
+        c.rounded(21, r.t - 8, w - 21, r.b + 8, 8, p.stroke)
+        c.rounded(22, r.t - 7, w - 22, r.b + 7, 7, p.well)
+        if !password && !api { c.label(scaled(r.l, r.t, r.r, r.b, c.dpi), COHERE_ROOT, p.soft, 13, 0) }
+    }
+    let help = if demo { "Try the connection flow with a sample model. No network request or saved key." }
+        else if api { "Use the service base URL, including /v1 if required. Maple checks /models and protects the key with your Windows account. The URL is stored locally." }
+        else { "Maple checks available chat models with Cohere before protecting the key with your Windows account." }
+    let end = if view.saved { h - 155 } else { h - 110 }
+    if end >= 348 { c.paragraph(scaled(22, 319, w - 22, std.num.min(420i32, end), c.dpi), help, p.soft, 13) }
+    if view.saved {
+        c.rounded(19, h - 151, w - 19, h - 115, 7, p.well)
+        c.label(scaled(20, h - 151, w - 20, h - 115, c.dpi),
+            if view.confirm_forget { "Confirm forget" } else { "Forget connection" }, p.accent, 13, 1)
+    }
+    let button = if demo { "Test sample" } else if view.http_warning.is_empty() { "Verify and save" } else { "Confirm HTTP" }
+    link_footer(c, p, view, button, "Cancel")
+}
+
+test "connection navigation stays inside narrow panels and clears both footers" {
+    for height in [480i32, 600, 750, 1080] {
+        let previous = 130i32
+        for i in 0..9 {
+            let r = connection_row(i.to_i32(), 360, height)
+            assert r.t >= previous && r.l >= 19 && r.r <= 341 && r.b <= height - 19
+            if i != 8 { assert r.b <= height - 110 }
+            previous = r.b
+        }
+        assert link_field(360, true).b < height - 151
+    }
+}

@@ -1,0 +1,23 @@
+namespace maple
+
+// The portable GUI has a separate entry point. Arguments cannot opt it into
+// the installed user's profile, stop event, settings or shell integrations.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    if false { let _ = window_proc(0, 0, 0, 0) }
+    provide { Win, Gdi, Shell, Meters, Sources, Vault, Http, Appearance, Devices, std.tasks.PoolTasks } {
+        let _ = Win.dpi_mode(-4)
+        let graphics = start_graphics()
+        defer { if graphics != 0 { Gdi.shutdown(graphics) } }
+        let directory = app_dir()
+        if directory.is_empty() { return 2 }
+        let regular = wide(std.path.join(directory, "MapleMono-Regular.ttf"))
+        let face = Gdi.load_font(regular, 16, 0)
+        defer { if face != 0 { let _ = Gdi.unload_font(regular, 16, 0) } }
+        let font = wide(std.path.join(directory, "MapleMono-Bold.ttf"))
+        let added = Gdi.load_font(font, 16, 0)
+        defer { if added != 0 { let _ = Gdi.unload_font(font, 16, 0) } }
+        let code = provide { std.Unsafe } { provide { Mixer } { desktop(directory, .Preview)? } }
+        if code != 0 { alert(0, "The preview could not start. Extract the entire folder, including Art, and try again.") }
+        code
+    }
+}

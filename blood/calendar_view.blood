@@ -1,0 +1,126 @@
+namespace maple
+
+@derive(Copy, Eq)
+enum Nav { Day(i32), Shift(i32), View(bool), DetailScroll(i32), Slot(i64), Refresh, Previous, Next, Toggle, Item(i32), Back, Browser, Notifications, Time, Compose(i32) }
+@derive(Copy)
+struct Target { r: Rect, action: Nav }
+struct Planner {
+    data: Agenda = Agenda {}, buttons: Vec<Target> = [], focus: i32 = -1, limit: u64 = 3, height: i32 = 0,
+    ticket: u64 = 0, waiting: bool = false, week: bool = false, picking: bool = false,
+    detail_scroll: i32 = 0, detail_limit: i32 = 0, schedule: WeekMap = WeekMap {},
+    agenda_top: i32 = 0, wheel: i32 = 0, slot_hint: i64 = 0
+}
+
+fn Planner.hit(v: Planner, x: i32, y: i32) -> i32 {
+    for i in 0..v.buttons.len() { if v.buttons[i].r.contains(x, y) { return i.to_i32() } }
+    -1
+}
+
+fn Planner.navigate(mut v: Planner, action: Nav) {
+    v.focus = -1
+    v.slot_hint = 0
+    if !(action is .DetailScroll) { v.detail_scroll = 0; v.detail_limit = 0 }
+    match action {
+        .Day(i) => {
+            if v.week {
+                if i >= 0 && i < 7 { v.choose_day(v.data.selected - v.data.selected % 7 + i.to_i64()) }
+            } else { v.data.pick(i) }
+        },
+        .Shift(i) => {
+            if v.week { v.choose_day(if i == 0 { v.data.today } else { v.data.selected + i.to_i64() * 7 }) }
+            else { v.data.shift(i) }
+        },
+        .View(week) => {
+            if week { v.choose_day(v.data.anchor_day()) }
+            else { v.data.detail = -1; v.data.offset = 0 }
+            v.week = week
+        },
+        .DetailScroll(amount) => { v.detail_scroll = std.num.clamp(v.detail_scroll + amount, 0, v.detail_limit) },
+        .Toggle => { v.data.done = !v.data.done; v.data.offset = 0 },
+        .Previous => { v.data.offset = v.data.offset.saturating_sub(v.limit) },
+        .Next => { if v.data.offset + v.limit < v.data.rows().len() { v.data.offset += v.limit } },
+        .Item(index) => { v.data.detail = index },
+        .Back => { v.data.detail = -1 },
+        .Refresh => { v.data.offset = 0; v.data.detail = -1 },
+        _ => {}
+    }
+}
+
+priv fn target(mut v: Planner, c: Canvas, p: Palette, rect: Rect, name: str, action: Nav, align: u32) needs { Gdi } {
+    if v.buttons.len().to_i32() == v.focus { c.fill(rect, p.tint) }
+    v.buttons.push(Target { r: rect, action })
+    c.label(rect, name, p.accent, 12, align)
+}
+
+fn paint_planner(mut v: Planner, c: Canvas, o: Options, start: i32, docked: bool) needs { Gdi } {
+    let width = logical(c.width, c.dpi)
+    let height = logical(c.height, c.dpi)
+    let p = palette(o.theme())
+    let dpi = c.dpi
+    let page = v.data.page
+    let y = start
+    v.buttons.clear()
+    if page == .Events { paint_calendar(mut v, c, o, start); return }
+    v.limit = if docked { std.num.clamp((height - 640) / 54, 2, 24).to_u64() } else { 5 }
+    let detail = v.data.detail
+    if detail >= 0 && detail.to_u64() < v.data.items.len() {
+        target(mut v, c, p, scaled(20, y, 123, y + 32, dpi), "‹ Back", .Back, 0)
+        if page == .Notes && !v.data.items[detail.to_u64()].local_id.is_empty() {
+            target(mut v, c, p, scaled(width - 112, y, width - 20, y + 32, dpi), "Edit note", .Compose(detail), 2)
+        }
+        let e = v.data.items[detail.to_u64()]
+        c.label(scaled(20, y + 35, width - 20, y + 65, dpi), e.title, p.text, 16, 0)
+        c.label(scaled(20, y + 67, width - 20, y + 92, dpi), e.when(page, o.clock24), p.accent, 12, 0)
+        if !e.place.is_empty() { c.label(scaled(20, y + 95, width - 20, y + 122, dpi), e.place, p.soft, 12, 0) }
+        c.paragraph(scaled(20, y + 125, width - 20, height - 112, dpi), e.body, p.text, 13)
+        y = height - 108
+    } else {
+        c.label(scaled(19, y, width - 19, y + 35, dpi), if page == .Tasks { "Tasks" } else { "Notes" }, p.text, 18, 0)
+        if page == .Notes { target(mut v, c, p, scaled(width - 109, y, width - 18, y + 35, dpi), "+ Note", .Compose(-1), 2) }
+        y += 40
+        let rows = v.data.rows()
+        let section = if page == .Notes { "Recently edited" }
+            else if v.data.done { "Completed" } else { "Open tasks" }
+        c.label(scaled(19, y, width - 143, y + 28, dpi), section, p.accent, 12, 0)
+        if v.data.offset >= rows.len() { v.data.offset = 0 }
+        let first = v.data.offset
+        let last = std.num.min(first + v.limit, rows.len())
+        if rows.len() > v.limit {
+            c.label(scaled(width - 166, y, width - 106, y + 28, dpi), "${first + 1}–$last / ${rows.len()}", p.soft, 11, 2)
+            target(mut v, c, p, scaled(width - 105, y, width - 76, y + 28, dpi), "‹", .Previous, 1)
+            target(mut v, c, p, scaled(width - 76, y, width - 47, y + 28, dpi), "›", .Next, 1)
+        }
+        target(mut v, c, p, scaled(width - 47, y, width - 18, y + 28, dpi), "↻", .Refresh, 1)
+        y += 32
+        if rows.is_empty() {
+            let message = if !v.data.error.is_empty() { v.data.error.clone() }
+                else if page == .Notes { "No saved notes" }
+                else if v.data.done { "No completed tasks" } else { "All caught up" }
+            let box = scaled(18, y, width - 18, y + 50, dpi)
+            c.fill(box, p.well)
+            c.label(box, message, p.soft, 13, 1, false, false)
+            y += 58
+        }
+        for i in first..last {
+            let index = rows[i]
+            let entry = v.data.items[index]
+            let r = scaled(17, y, width - 17, y + 44, dpi)
+            if v.focus == v.buttons.len().to_i32() { c.fill(r, p.tint) }
+            v.buttons.push(Target { r, action: .Item(index.to_i32()) })
+            c.fill(scaled(20, y + 7, 23, y + 36, dpi), p.accent)
+            c.label(scaled(32, y + 2, width - 35, y + 23, dpi), entry.title, p.text, 13, 0)
+            c.label(scaled(32, y + 22, width - 35, y + 40, dpi), entry.when(page, o.clock24), p.soft, 11, 0, false, false)
+            y += 46
+        }
+        if page == .Tasks {
+            let label = if v.data.done { "Show open tasks" } else { "Show completed" }
+            target(mut v, c, p, scaled(18, y, width - 18, y + 29, dpi), label, .Toggle, 1)
+            y += 32
+        }
+    }
+    if docked { y = std.num.max(y, height - 106) }
+    let title = if page == .Notes { "Open Vivaldi Notes  ↗" } else { "Open Vivaldi Calendar  ↗" }
+    target(mut v, c, p, scaled(20, y, width - 20, y + 30, dpi), title, .Browser, 0)
+
+    v.height = y + 40
+}

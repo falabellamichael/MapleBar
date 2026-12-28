@@ -1,0 +1,274 @@
+namespace maple
+
+struct FieldRule {
+    name: str, kind: str = "string", required: bool = false, description: str = "",
+    choices: Vec<str> = [], min: Option<f64> = .None, max: Option<f64> = .None,
+    min_size: u64 = 0, max_size: u64 = 11000, positive: bool = false
+}
+
+struct ArgumentForm {
+    entry: SlashEntry = SlashEntry {}, rules: Vec<FieldRule> = [], values: Map<str, str> = [],
+    confirm: bool = false, revision: u64 = 0, inline: bool = false, error: str = "", first: u64 = 0,
+    boxes: Vec<u64> = []
+}
+
+fn ToolSpec.schema_valid(spec: ToolSpec) -> bool fails { std.json.Bad } {
+    if spec.schema.is_empty() { return true }
+    let schema = std.json.Cursor.new(spec.schema)
+    let kind = text_field(schema, "type")
+    if !kind.is_empty() && kind != "object" { return false }
+    if schema.opt_field("required")? is .Some(required) {
+        let keys = required
+        if keys.kind()? != .Array { return false }
+        while keys.next_elem()? is .Some(item) {
+            if item.kind()? != .Str || !spec.fields.contains(item.as_str()?) { return false }
+        }
+    }
+    true
+}
+
+fn ToolSpec.field_rules(spec: ToolSpec, op: str) -> Vec<FieldRule> fails { std.json.Bad } {
+    if spec.name == "pc_gpu" || spec.name == "pc_ram" { return hardware_rules(op) }
+    if spec.name == "pc_audio" || spec.name.starts_with("spotify_") { return media_rules(spec.name, op) }
+    let schema = if spec.schema.is_empty() { std.json.Cursor.new("{}") } else { std.json.Cursor.new(spec.schema) }
+    let props = schema.field("properties") ?? std.json.Cursor.new("{}")
+    let required: Vec<str> = match spec.name {
+        "pc_event" => ["title", "start", "end"], "pc_note" => ["title", "body"],
+        "pc_save" => ["name", "text"], "pc_copy" => ["text"], "pc_launch" => ["app"],
+        "pc_powershell" => ["command"], "web_search" | "spotify_search" => ["query"],
+        "web_fetch" => ["url"], "weather_now" => ["city"], _ => []
+    }
+    if schema.opt_field("required")? is .Some(names) { required = names.decode<Vec<str>>()? }
+    let rules: Vec<FieldRule> = []
+    for field in spec.fields {
+        if !op.is_empty() && field == "action" { continue }
+        if spec.name == "discord" && !op.is_empty() {
+            if op == "status" || op == "servers" || op == "channels" && field != "guild" ||
+                field == "limit" && op != "read" || field == "content" && op != "send" { continue }
+        }
+        let data = props.field(field) ?? std.json.Cursor.new("{}")
+        let kind = text_field(data, "type")
+        if kind.is_empty() {
+            kind = match field {
+                "n" | "pid" | "level" | "limit" | "mhz" | "queue_position" | "destination_position" => "integer",
+                "enabled" => "boolean", _ => "string"
+            }
+        }
+        let row = FieldRule { name: field.clone(), kind: move kind, required: required.contains(field),
+            description: preview_limit(text_field(data, "description"), 180) }
+        row.min = data.opt_f64("minimum")?
+        row.max = data.opt_f64("maximum")?
+        if spec.name == "pc_powershell" && field == "directory" { row.description = "Optional · defaults to your Windows profile" }
+        if field == "pid" && spec.name == "pc_window" { row.min = .Some(1.0); row.max = .Some(4294967295.0) }
+        if spec.name == "pc_event" && (field == "start" || field == "end") { row.description = "YYYY-MM-DDTHH:mm" }
+        if spec.name == "discord" {
+            if field == "guild" { row.description = "Server name or ID" }
+            if field == "channel" { row.required = true; row.description = "Exact channel name or ID" }
+            if field == "content" { row.required = true; row.max_size = 1900 }
+            if field == "limit" { row.min = .Some(1.0); row.max = .Some(20.0) }
+        }
+        if data.opt_u64("minLength")? is .Some(n) { row.min_size = n }
+        if data.opt_u64("maxLength")? is .Some(n) { row.max_size = std.num.min(n, 11000u64) }
+        if data.opt_field("enum")? is .Some(set) {
+            let values = set
+            while values.next_elem()? is .Some(choice) {
+                row.choices.push(std.text.from_utf8_slice(choice.raw()?) ?? "")
+            }
+        }
+        rules.push(move row)
+    }
+    move rules
+}
+
+fn FieldRule.help(rule: FieldRule) -> str {
+    let names: Vec<str> = []
+    for raw in rule.choices {
+        let name = std.json.Cursor.new(raw).as_str() ?? raw.clone()
+        names.push(move name)
+    }
+    if !names.is_empty() { return std.text.join(names, " / ") }
+    if rule.kind == "boolean" { return "on / off" }
+    if rule.min is .Some(lo) && rule.max is .Some(hi) {
+        if rule.kind == "integer" && lo.abs() <= 9007199254740991.0 && hi.abs() <= 9007199254740991.0 &&
+            lo == lo.to_i64().to_f64() && hi == hi.to_i64().to_f64() {
+            return "${lo.to_i64()} to ${hi.to_i64()}"
+        }
+        return "${std.json.encode(lo)} to ${std.json.encode(hi)}"
+    }
+    if !rule.description.is_empty() { return rule.description.clone() }
+    rule.kind.clone()
+}
+
+// Turn form text into a single typed JSON value. Preserve spaces in strings.
+// Empty output signals invalid input and never represents the JSON null value.
+fn FieldRule.coerce(rule: FieldRule, raw: str) -> str {
+    if raw.contains("\0") || raw.len() > 44000 { return "" }
+    let input = std.text.trim(raw)
+    if input.is_empty() { return "" }
+    let value = ""
+    if rule.kind == "string" {
+        let n = std.text.char_count(raw)
+        if n < rule.min_size || n > rule.max_size { return "" }
+        value = std.json.encode(raw)
+    } else if rule.kind == "boolean" {
+        value = match std.text.ascii_lower_str(input) {
+            "on" | "true" | "yes" | "1" => "true", "off" | "false" | "no" | "0" => "false", _ => ""
+        }
+    } else if rule.kind == "integer" || rule.kind == "number" {
+        if rule.kind == "integer" {
+            let parsed: Option<i64> = try std.num.parse_i64(input)
+            let .Some(n) = parsed else { return "" }
+            value = "$n"
+        } else {
+            let parsed: Option<f64> = try std.num.parse_f64(input)
+            let .Some(n) = parsed else { return "" }
+            if !n.is_finite() || rule.positive && n <= 0.0 { return "" }
+            value = std.json.encode(n)
+        }
+        let parsed: Option<f64> = try std.num.parse_f64(value)
+        let .Some(n) = parsed else { return "" }
+        if rule.min is .Some(lo) && n < lo { return "" }
+        if rule.max is .Some(hi) && n > hi { return "" }
+    } else if rule.kind == "array" || rule.kind == "object" {
+        let kind = std.json.Cursor.new(input).kind() ?? .Null
+        if rule.kind == "array" && kind != .Array || rule.kind == "object" && kind != .Object { return "" }
+        value = edit_json(input, false) ?? ""
+        if value.is_empty() || (argument_key(std.json.Cursor.new(value), 16) ?? "").is_empty() { return "" }
+    }
+    if !rule.choices.is_empty() {
+        let key = argument_key(std.json.Cursor.new(value), 0) ?? ""
+        for choice in rule.choices {
+            if !key.is_empty() && (argument_key(std.json.Cursor.new(choice), 0) ?? "") == key { return move value }
+        }
+        return ""
+    }
+    move value
+}
+
+fn ArgumentForm.index(form: ArgumentForm, name: str) -> Option<u64> {
+    for i in 0..form.rules.len() { if form.rules[i].name == name { return .Some(i) } }
+    .None
+}
+
+fn ArgumentForm.prefill(mut form: ArgumentForm, argument: str) -> str fails { std.json.Bad } {
+    if std.text.trim(argument).is_empty() { return "" }
+    if argument.starts_with("{") && form.entry.tool != "pc_powershell" {
+        let data = std.json.Cursor.new(argument)
+        while data.next_field()? is .Some(field) {
+            let name = field.key_str()?
+            let .Some(i) = form.index(name) else { return "Unknown field. Check the action's inputs." }
+            if form.values.contains(name) || !safe_identifier(name) { return "Duplicate or invalid field." }
+            let kind = field.value.kind()?
+            if kind == .Null || kind != .Str && form.rules[i].kind == "string" { return "Expected ${form.rules[i].kind} for $name." }
+            let raw = if kind == .Str { field.value.as_str()? } else { std.text.from_utf8_slice(field.value.raw()?) ?? "" }
+            if raw.contains("\0") || wide(raw).len() > 11001 { return "Invalid or oversized field." }
+            form.values.insert(move name, move raw)
+        }
+        if !data.at_end() { return "Unexpected text after the JSON object." }
+        return ""
+    }
+    if form.rules.is_empty() { return "This action takes no arguments." }
+    if wide(argument).len() > 11001 { return "Use up to 11,000 characters." }
+    if form.entry.tool == "spotify_playback" && form.entry.operation == "queue_move" {
+        let parts = std.text.split_whitespace(argument)
+        if parts.len() != 2 { return "Supply the current and destination positions." }
+        form.values.insert("queue_position", parts[0].clone())
+        form.values.insert("destination_position", parts[1].clone())
+        return ""
+    }
+    if form.entry.tool == "discord" && (form.entry.operation == "read" || form.entry.operation == "send") {
+        if (try std.text.split_once(argument, " ")) is .Ok(parts) {
+            form.values.insert("channel", std.text.trim(parts.before))
+            form.values.insert(if form.entry.operation == "read" { "limit" } else { "content" }, std.text.trim(parts.after))
+            return ""
+        }
+    }
+    let primary = form.rules[0].name.clone()
+    for rule in form.rules { if rule.required { primary = rule.name.clone(); break } }
+    let pid: Option<i64> = try std.num.parse_i64(argument)
+    if form.entry.tool == "pc_window" && pid is .Some { primary = "pid" }
+    form.values.insert(move primary, argument.clone())
+    ""
+}
+
+fn ArgumentForm.incomplete(form: ArgumentForm) -> bool {
+    for rule in form.rules {
+        if rule.required && std.text.trim(form.values.get(rule.name) ?? "").is_empty() { return true }
+    }
+    form.entry.tool == "pc_window" && form.entry.operation != "list" &&
+        std.text.trim(form.values.get("app") ?? "").is_empty() && std.text.trim(form.values.get("pid") ?? "").is_empty()
+}
+
+fn ArgumentForm.bind(form: ArgumentForm, tools: Vec<ToolSpec>) -> (Proposal, str) {
+    if !form.error.is_empty() { return (Proposal {}, form.error.clone()) }
+    if form.incomplete() { return (Proposal {}, "Fill in the required fields.") }
+    let fields: Vec<str> = []
+    if !form.entry.operation.is_empty() { fields.push("\"action\":${std.json.encode(form.entry.operation)}") }
+    for rule in form.rules {
+        let input = form.values.get(rule.name) ?? ""
+        if std.text.trim(input).is_empty() { continue }
+        let value = rule.coerce(input)
+        if value.is_empty() { return (Proposal {}, "Check ${rule.name}. Expected ${rule.help()}.") }
+        fields.push("${std.json.encode(rule.name)}:$value")
+    }
+    if form.entry.tool == "pc_window" && fields.len() > 2 { return (Proposal {}, "Choose an app or a PID, not both.") }
+    let args = std.text.join(fields, ",")
+    let raw = "{\"name\":${std.json.encode(form.entry.tool)},\"arguments\":{$args}}"
+    let action = proposal(raw, tools) ?? Proposal {}
+    if action.name.is_empty() { return (Proposal {}, "Invalid arguments or unavailable tool.") }
+    (move action, "")
+}
+
+fn tool_form(entry: SlashEntry, spec: ToolSpec, arg: str) -> ArgumentForm {
+    let review = !spec.local && !spec.read_only || spec.name == "pc_window" && entry.operation == "close" ||
+        spec.name == "pc_powershell" || spec.name == "discord" && entry.operation == "send" ||
+        spec.name == "pc_gpu" && (entry.operation.starts_with("set_") || entry.operation == "benchmark") ||
+        spec.name == "pc_ram" && entry.operation == "open"
+    let form = ArgumentForm { entry: entry.clone(), confirm: review }
+    let .Ok(rules) = try spec.field_rules(entry.operation) else { form.error = "Invalid tool schema."; return move form }
+    form.rules = move rules
+    form.error = form.prefill(arg) ?? "Check the JSON arguments."
+    move form
+}
+
+test "forms enforce required names, choices, bounds, nested JSON and typed values" {
+    let raw = "{\"result\":{\"tools\":[{\"name\":\"edge_test\",\"inputSchema\":{\"required\":[\"title\",\"yes\"],\"properties\":{\"title\":{\"type\":\"string\",\"enum\":[\"Local\",\"Test\"]},\"yes\":{\"type\":\"boolean\"},\"data\":{\"type\":\"object\"},\"n\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":5}}}},{\"name\":\"edge_skip\",\"inputSchema\":{\"required\":[\"unknown\"]}}]}}"
+    let tools = bridge_catalog(raw)?
+    assert tools.len() == pc_tools().len() + 1
+    let spec = tools[tools.len() - 1]
+    let (entry, arg) = command_catalog(tools).resolve("/edge test Local")
+    let form = tool_form(entry, spec, arg)
+    assert form.incomplete() && form.confirm
+    form.values.insert("yes", "on")
+    form.values.insert("n", "5")
+    form.values.insert("data", "{\"x\":[0,true]}")
+    let (plan, error) = form.bind(tools)
+    assert error.is_empty() && plan.name == "edge_test"
+    assert plan.args.contains("\"yes\":true") && plan.args.contains("\"n\":5") && plan.args.contains("\"data\":{")
+    for invalid in ["0", "6", "1.5", "abc"] {
+        form.values.insert("n", invalid.clone())
+        let (bad, _) = form.bind(tools)
+        assert bad.name.is_empty()
+    }
+    assert form.rules[0].coerce("other").is_empty() && form.rules[1].coerce("maybe").is_empty()
+    assert form.rules[2].coerce("{\"x\":1,\"x\":2}").is_empty()
+    assert form.rules[2].coerce("{\"__proto__\":{}}").is_empty()
+    assert !tool_form(entry, spec, "{\"title\":\"Test\",\"title\":\"Test\"}").error.is_empty()
+    assert !tool_form(entry, spec, "{\"yes\":true} extra").error.is_empty()
+}
+
+test "window commands bind one target and never allow changing the selected operation" {
+    let tools = pc_tools()
+    let list = command_catalog(tools)
+    let (entry, arg) = list.resolve("/window close 420")
+    let .Some(i) = tool_index(tools, entry.tool) else { assert false; return }
+    let form = tool_form(entry, tools[i], arg)
+    let (plan, error) = form.bind(tools)
+    assert error.is_empty() && form.confirm && plan.args == "{\"action\":\"close\",\"pid\":420}"
+    assert !tool_form(entry, tools[i], "{\"action\":\"focus\"}").error.is_empty()
+    form.values.insert("app", "notepad")
+    let (bad, _) = form.bind(tools)
+    assert bad.name.is_empty()
+    let (group, _) = list.resolve("/window /close")
+    assert group.tool.is_empty()
+}

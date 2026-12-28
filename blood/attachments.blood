@@ -1,0 +1,101 @@
+namespace maple
+
+// OPENFILENAMEW, x64. Never change the process working directory on selection.
+@repr(C)
+struct FileDialog {
+    size: u32 = 152, owner: u64, instance: u64 = 0, filters: u64, custom: u64 = 0,
+    custom_length: u32 = 0, filter: u32 = 1, path: u64, capacity: u32,
+    title_buffer: u64 = 0, title_length: u32 = 0, folder: u64 = 0, title: u64,
+    flags: u32 = 0x0008180c, filename_offset: u16 = 0, extension_offset: u16 = 0,
+    extension: u64 = 0, data: u64 = 0, hook: u64 = 0, template: u64 = 0,
+    reserved: u64 = 0, reserved_word: u32 = 0, extra_flags: u32 = 0
+}
+
+fn nul_text(data: [u16]) -> str {
+    for i in 0..data.len() {
+        if data[i] == 0 { return std.sys.utf16_slice_to_utf8(data[..i]) ?? "" }
+    }
+    ""
+}
+
+fn choose_text(owner: u64) -> str needs { Win } {
+    let path = Vec.filled<u16>(32768, 0)
+    let name = wide("Review a text file in Maple")
+    let extensions = wide("Text and source\0*.txt;*.blood;*.md;*.csv;*.log;*.cs;*.lua;*.py;*.html;*.css;*.js;*.ts;*.json;*.xml;*.yaml\0All files\0*.*\0")
+    let dialog = FileDialog { owner, capacity: path.len().to_u32(), path: Win.find_char(path, 0),
+        title: Win.find_char(name, name[0]), filters: Win.find_char(extensions, extensions[0]) }
+    let ok = Win.pick_file(mut dialog)
+    keep_name(name)
+    keep_name(extensions)
+    if ok == 0 { return "" }
+    nul_text(path)
+}
+
+fn allowed_text(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(std.text.trim(name))
+    if lower.is_empty() || lower.starts_with(".env") || lower.contains(":") { return false }
+    for ext in [".pem", ".key", ".pfx", ".dpapi"] { if lower.ends_with(ext) { return false } }
+    true
+}
+
+fn file_preview(path: str) -> (str, str) needs { std.sys.Fs } {
+    let name = std.path.file_name(path.replace("\\", "/")) ?? ""
+    if !allowed_text(name) { return ("", "Choose a file without keys or credentials.") }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, 1048576) else {
+        return ("", "Choose a readable text file up to 1 MiB.")
+    }
+    let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    if text.is_empty() || text.contains("\0") { return ("", "Choose a nonempty UTF-8 text file.") }
+    ("$name\n$text", "")
+}
+
+// CF_UNICODETEXT is a moveable global allocation. Ownership transfers only
+// after SetClipboardData succeeds. Do not leave the clipboard locked on error.
+fn copy_text(owner: u64, value: str) -> bool needs { Win } {
+    if owner == 0 || value.is_empty() || value.contains("\0") { return false }
+    let text = wide(value.replace("\r\n", "\n").replace("\n", "\r\n"))
+    let n = text.len() * 2
+    let mem = Win.allocate(2, n)
+    if mem == 0 { return false }
+    let sent = false
+    defer { if !sent { let _ = Win.free(mem) } }
+    let address = Win.lock(mem)
+    if address == 0 { return false }
+    let _ = Win.put_wide(address, text, n)
+    let _ = Win.unlock(mem)
+    if Win.clip_open(owner) == 0 { return false }
+    defer { let _ = Win.clip_close() }
+    sent = Win.clip_empty() != 0 && Win.clip_set(13, mem) != 0
+    sent
+}
+
+fn clipboard_text(owner: u64) -> str needs { Win } {
+    if Win.clip_open(owner) == 0 { return "" }
+    defer { let _ = Win.clip_close() }
+    let mem = Win.clip_get(13)
+    if mem == 0 { return "" }
+    let n = Win.block_size(mem) / 2
+    if n < 2 || n > 1048576 { return "" }
+    let address = Win.lock(mem)
+    if address == 0 { return "" }
+    defer { let _ = Win.unlock(mem) }
+    let units = Vec.filled<u16>(n, 0)
+    Win.copy_wide(mut units, address, n * 2)
+    nul_text(units)
+}
+
+fn preview_limit(value: str, limit: u64) -> str {
+    let text = wide(value)
+    if text.len() <= limit + 1 { return value.clone() }
+    let n = limit
+    if n > 0 && text[n - 1] >= 0xd800 && text[n - 1] <= 0xdbff { n -= 1 }
+    std.sys.utf16_slice_to_utf8(text[..n]) ?? ""
+}
+
+test "preview refuses private files and truncates without splitting surrogate pairs" {
+    assert std.mem.size_of<FileDialog>() == 152
+    for path in [".ENV.local", "x.pem", "x.KEY", "x.pfx", "chat.dpapi", "file:stream"] { assert !allowed_text(path) }
+    assert allowed_text("automation.blood")
+    assert preview_limit("A🍁Z", 2) == "A" && preview_limit("A🍁Z", 3) == "A🍁"
+    assert nul_text(wide("日本語 🍁")) == "日本語 🍁"
+}

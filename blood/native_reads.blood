@@ -1,0 +1,166 @@
+namespace maple
+
+priv fn drop_prefix(text: str, choices: Vec<str>) -> str {
+    for word in choices { if text.starts_with("$word ") { return text[word.len() + 1..].clone() } }
+    text.clone()
+}
+
+// Only whole requests with a bounded count may become a preselected read.
+// The caller excludes attachments. Every bridge read needs an explicit read-only annotation.
+fn standalone_read(raw: str, tools: Vec<ToolSpec>) -> Proposal {
+    if raw.len() > 200 { return Proposal {} }
+    let text = clean_request(raw)
+    for suffix in [" please", " right now", " now", " for me"] {
+        if text.ends_with(suffix) { text = text[..text.len() - suffix.len()].clone() }
+    }
+    let verbs: Vec<str> = ["check", "review", "read", "summarize", "summarise", "scan", "show me", "show", "list",
+        "go through", "look at", "look through", "look over", "what's new in", "what is new in", "what is in", "what's in"]
+    let rest = drop_prefix(text, verbs)
+    if rest == text { return Proposal {} }
+    if begins(rest, ["and", "&"]) {
+        let tail = drop_prefix(rest, ["and", "&"])
+        rest = drop_prefix(tail, verbs)
+        if tail == rest { return Proposal {} }
+    }
+    rest = drop_prefix(rest, ["my", "the"])
+    if rest == "notes" || rest == "recent notes" {
+        return proposal("{\"name\":\"pc_notes\",\"arguments\":{}}", tools) ?? Proposal {}
+    }
+    rest = drop_prefix(rest, ["last", "latest", "recent", "newest"])
+    let (word, tail) = command_parts(rest)
+    let parsed: Option<u64> = try std.num.parse_u64(word)
+    let count: u64 = 5
+    if parsed is .Some(n) {
+        if n < 1 || n > 20 || "$n" != word { return Proposal {} }
+        count = n
+        rest = drop_prefix(tail, ["latest", "recent", "newest"])
+    }
+    let unread = rest.starts_with("unread ")
+    if unread { rest = rest[7..].clone() }
+    if !one_of(["email", "emails", "e-mail", "e-mails", "mail", "inbox", "inbox messages", "mailbox", "mailbox messages"], rest) {
+        return Proposal {}
+    }
+    let name = if unread { "vivaldi_mail_search_server" } else { "vivaldi_mail_list_messages" }
+    let .Some(i) = tool_index(tools, name) else { return Proposal {} }
+    if !tools[i].read_only { return Proposal {} }
+    let key = if unread { "unread" } else { "snippets" }
+    let call = NativeCall { seen: true, name: move name, id: "call_maple_read",
+        args: "{\"folder\":\"INBOX\",\"$key\":true,\"limit\":$count}" }
+    call.parse(tools) ?? Proposal {}
+}
+
+// Match only whole single-day requests. The local bridge reads a wall-clock
+// ISO time without an offset in the PC's zone, including across DST changes.
+fn agenda_read(raw: str, tools: Vec<ToolSpec>, today: i64) -> Proposal {
+    let text = clean_request(raw)
+    if text.is_empty() { return Proposal {} }
+    let .Some(i) = tool_index(tools, "vivaldi_list_events") else { return Proposal {} }
+    if !tools[i].read_only { return Proposal {} }
+    for when in ["today", "tomorrow"] {
+        let match_day = one_of(["what is on my calendar $when", "what's on my calendar $when", "what's on my schedule $when",
+            "what is on my schedule $when", "show my calendar $when", "show me my calendar $when", "check my calendar $when",
+            "check my calendar for $when", "show my calendar for $when", "list my events $when", "list my events for $when",
+            "what's on my calendar for $when", "what is on my calendar for $when", "show me $when's calendar"], text)
+        if !match_day { continue }
+        let day = if when == "today" { today } else { today + 1 }
+        let a = std.time.format_date(civil(day))
+        let b = std.time.format_date(civil(day + 1))
+        let call = NativeCall { name: "vivaldi_list_events", seen: true, id: "call_maple_read",
+            args: "{\"since\":\"${a}T00:00:00\",\"until\":\"${b}T00:00:00\",\"limit\":50}" }
+        return call.parse(tools) ?? Proposal {}
+    }
+    Proposal {}
+}
+
+fn local_agenda(text: str) -> bool {
+    let result = std.json.Cursor.new(text)
+    let .Ok(flag) = try result.field("primary_live") else { return text_field(result, "source") == "vivaldi_calendar" }
+    !(flag.as_bool() ?? true)
+}
+
+test "single-day questions use local midnights and require a read-only calendar" {
+    assert local_agenda("{\"primary_live\":false}") && !local_agenda("{\"primary_live\":true}")
+    let today = day_number(std.time.Date { year: 2026, month: 12, day: 31 })
+    let tools = quick_tools()
+    let p = agenda_read("What is on my calendar today?", tools, today)
+    assert p.name == "vivaldi_list_events" && p.args.contains("2026-12-31T00:00:00") && p.args.contains("2027-01-01T00:00:00")
+    assert agenda_read("Check my calendar for tomorrow", tools, today).args.contains("2027-01-02T00:00:00")
+    for bad in ["Don't check my calendar today", "Check my calendar today and send an email", "Explain what's on my calendar today"] {
+        assert agenda_read(bad, tools, today).name.is_empty()
+    }
+    tools[tools.len() - 2].read_only = false
+    assert agenda_read("Check my calendar today", tools, today).name.is_empty()
+}
+
+const INBOX_ERROR: str = "The inbox returned an incomplete listing. Try fewer messages."
+struct InboxPage { scope: str = "", excerpt: str = "", empty: str = "" }
+
+fn inbox_page(call: NativeCall, text: str) -> InboxPage fails { std.json.Bad } {
+    if text.len() > 36000 || wide(text).len() > 9001 || !complete_record(text)? { return InboxPage {} }
+    let page = std.json.Cursor.new(text)
+    if page.opt_field("error")? is .Some || text_field(page, "folder") != "INBOX" { return InboxPage {} }
+    let unread = call.name == "vivaldi_mail_search_server"
+    let total = page.field(if unread { "matches" } else { "total" })?.as_u64()?
+    let limit = std.json.Cursor.new(call.args).field("limit")?.as_u64()?
+    if limit < 1 || limit > 20 { return InboxPage {} }
+    let seen: Vec<u64> = []
+    let rows = page.field("messages")?
+    let items: Vec<str> = []
+    while rows.next_elem()? is .Some(message) {
+        let id = message.field("uid")?.as_u64()?
+        if id == 0 || seen.contains(id) || seen.len() >= limit { return InboxPage {} }
+        seen.push(id)
+        let parts: Vec<str> = []
+        for key in ["subject", "from", "snippet"] {
+            let value = std.text.trim(text_field(message, key))
+            if !value.is_empty() { parts.push(move value) }
+        }
+        if parts.is_empty() { return InboxPage {} }
+        items.push("• ${std.text.join(parts, "\n")}")
+    }
+    if items.len() != std.num.min(limit, total) { return InboxPage {} }
+    if total == 0 {
+        return InboxPage { empty: if unread { "No unread messages were found in the linked inbox." } else { "The linked inbox is empty." } }
+    }
+    let scope = if unread { "Unread inbox" } else { "Recent inbox" }
+    scope.push(" · ${items.len()} of $total")
+    if !unread && page.opt_u64("unseen")? is .Some(n) && n <= total { scope.push(" · $n unread in inbox") }
+    InboxPage { scope: move scope, excerpt: std.text.join(items, "\n\n") }
+}
+
+fn InboxPage.review(page: InboxPage, text: str) -> str {
+    let words = search_terms(text)
+    let excerpt = search_terms(page.excerpt)
+    let use_source = promise_only(text) || has_tool_markup(text) || std.text.trim(text).is_empty()
+    for word in words {
+        if one_of(["unread", "unseen", "empty", "marked", "no"], word) { use_source = true }
+        if one_of(["today", "tomorrow", "yesterday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"], word) &&
+            !excerpt.contains(word) { use_source = true }
+    }
+    let summary = if use_source { page.excerpt.clone() } else { text.clone() }
+    "${page.scope}\n\n$summary"
+}
+
+test "only exact notes or inbox reads qualify and incomplete listings never count as empty" {
+    let tools = pc_tools()
+    tools.push(ToolSpec { name: "vivaldi_mail_list_messages", read_only: true, fields: ["folder","limit","snippets"],
+        schema: "{\"properties\":{\"folder\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"snippets\":{\"type\":\"boolean\"}}}" })
+    tools.push(ToolSpec { name: "vivaldi_mail_search_server", read_only: true, fields: ["folder","limit","unread"],
+        schema: "{\"properties\":{\"folder\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"unread\":{\"type\":\"boolean\"}}}" })
+    let read = standalone_read("Could you please check and summarize my latest 2 emails?", tools)
+    assert read.name == "vivaldi_mail_list_messages" && read.args.contains("\"snippets\":true")
+    assert standalone_read("Show me my unread mail", tools).name == "vivaldi_mail_search_server"
+    assert standalone_read("Review my recent notes", tools).name == "pc_notes"
+    for bad in ["check 21 emails", "write notes", "don't check my mail", "list emails and send mail", "check my notes\nthen close"] {
+        assert standalone_read(bad, tools).name.is_empty()
+    }
+    let call = NativeCall { args: read.args.clone(), name: read.name.clone() }
+    let text = "{\"folder\":\"INBOX\",\"total\":3,\"messages\":[{\"uid\":1,\"subject\":\"Sample\"},{\"uid\":2,\"snippet\":\"Hello\"}]}"
+    let page = inbox_page(call, text)?
+    assert page.scope.contains("2 of 3") && page.review("Tomorrow").contains("Sample")
+    assert page.review("Summary").ends_with("Summary")
+    for bad in [text.replace("INBOX", "Other"), text.replace(":2,", ":1,"), text.replace(":3,", ":1,"), text.replace("Sample", "")] {
+        assert inbox_page(call, bad)?.scope.is_empty()
+    }
+    assert !inbox_page(call, "{\"folder\":\"INBOX\",\"total\":0,\"messages\":[]}")?.empty.is_empty()
+}

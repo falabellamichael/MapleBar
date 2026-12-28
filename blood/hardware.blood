@@ -1,0 +1,60 @@
+namespace maple
+
+const SAMPLE_GPU: str = "GPU AMD Radeon RX 6750 XT\nLive core clock 780 MHz\nTemperature 43 C\nLoad 16%\nLive VRAM clock unavailable\nHotspot 51 C\nFan 0 RPM\nGPU power 24 W\nMinimum setting 500 MHz, driver range 500 to 2950 MHz, step 1\nMaximum setting 2614 MHz, driver range 500 to 2950 MHz, step 1\nFactory tuning yes\nVoltage setting 1200 mV, driver range 881 to 1200 mV, step 1\nMaximum VRAM 2248 MHz, driver range 2248 to 2312 MHz, step 2\nVRAM timing default, options default fast\nPower limit 0 %, driver range -6 to 15 %, step 1\nZero RPM on\nFan curve 30:35,50:44,65:53,80:62,89:83 (C:%). Range 25 to 100 C, 35 to 100%\nPreset quiet\nPreset balanced\nAuto tuning undervolt\nAuto tuning gpu\nAuto tuning vram"
+const SAMPLE_RAM: str = "AMD Ryzen 9 5900X\nSample motherboard\n32 GB across 2 modules\nDIMM A2  16 GB DDR4  3200 MT/s\nExample 16G\nDIMM B2  16 GB DDR4  3200 MT/s\nExample 16G"
+const NO_SCORES: str = "No complete Maple GPU benchmark saved yet."
+
+fn gpu_history(folder: str, op: str) -> str needs { std.sys.Fs } {
+    let runs = recent_scores(folder, if op == "compare_benchmarks" { 24u64 } else { 1u64 })
+    if op == "compare_benchmarks" { return compare_scores(runs) }
+    if runs.is_empty() { return NO_SCORES }
+    runs[0].report()
+}
+
+fn hardware_action(job: Job, stopped: () -> bool) -> (str, str) needs { std.sys.Fs, std.sys.Process, Appearance, Devices } {
+    let action = hardware_plan(job.tool, job.messages) ?? Proposal {}
+    if action.name.is_empty() { return ("", "Invalid hardware request.") }
+    let args = std.json.Cursor.new(action.args)
+    let op = text_field(args, "action")
+    let value = text_field(args, "value")
+    if value.is_empty() { value = text_field(args, "mhz") }
+    if stopped() { return ("", "Request stopped.") }
+    if job.isolated {
+        if op == "status" { return (if job.tool == "pc_ram" { SAMPLE_RAM } else { SAMPLE_GPU }, "") }
+        if op == "last_benchmark" || op == "compare_benchmarks" { return ("Sample GPU · 12.46 TFLOPS   ·   395.1 GB/s", "") }
+        return ("Preview · $op $value · No hardware action ran.", "")
+    }
+    if job.tool == "pc_ram" {
+        if op == "open" { return open_master(job.program_files) }
+        return system_memory()
+    }
+    let h = job.helper
+    let folder = std.path.join(h.local_app, "MapleBar/Benchmarks")
+    if op == "last_benchmark" || op == "compare_benchmarks" {
+        if h.local_app.is_empty() { return ("", "Local benchmark folder unavailable.") }
+        return (gpu_history(folder, op), "")
+    }
+    if h.dir.is_empty() || !verified_binary(std.path.join(h.dir, "MapleGpu.exe"), GPU_DIGEST) { return ("", GPU_UNAVAILABLE) }
+    if op == "benchmark" {
+        if h.local_app.is_empty() { return ("", "Local benchmark folder unavailable.") }
+        return peak_run(h, folder, stopped)
+    }
+    driver_request(h, op, value, stopped)
+}
+
+// Diagnostic has no free-form operations or values and can only read or check.
+fn read_hardware() -> u8 needs { Gdi, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Devices, Appearance }
+    fails { std.sys.IoError } {
+    let h = maple_helper(app_dir(), Options {})
+    for text in ["System RAM", "GPU status", "check max GPU clock 2614 MHz", "check VRAM clock 2248 MHz", "Last GPU benchmark", "Compare GPU benchmarks"] {
+        let p = hardware_command(text)
+        let op = text_field(std.json.Cursor.new(p.args), "action")
+        if !one_of(["status", "check_max", "check_vram", "last_benchmark", "compare_benchmarks"], op) { return 91 }
+        let job = Job { ticket: 0, provider: 0, model: "", program_files: "", tool: p.name.clone(), messages: p.args.clone(),
+            helper: h.clone(), http: Request { root: "", path: "" } }
+        let (data, issue) = hardware_action(job) { false }
+        if !issue.is_empty() { std.sys.Stdio.write_out("$issue\n")?; return 92 }
+        std.sys.Stdio.write_out("$data\n\n")?
+    }
+    0
+}

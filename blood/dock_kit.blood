@@ -1,0 +1,60 @@
+namespace maple
+
+// Ship the project’s existing RustyFiles repair kit. Pin every file and
+// extract into a fresh directory only after the user requests a repair.
+const KIT_LAUNCHER: str = "Repair Maple Dock.cmd"
+const KIT_FILES: [str; 5] = [KIT_LAUNCHER, "Repair-MapleDock.ps1", "RustyFiles-Maple-appearance.patch", "RustyFiles-LICENSE.txt", "README.txt"]
+const KIT_DIGESTS: [str; 5] = [
+    "4c98abe3cd7b765215ce34ff69c55fc5962a4045ad9f723f77255efa2ed5979b",
+    "022dd83609b50c3b8dfe0f52238fc4c25035784c5edfd71e0979747ac738734f",
+    "b68fc98a38651b11ec565f0522363327165b6201d9fb347815f2d1e5c898aee2",
+    "38d886dd688e01bb99f248997323abeac0643f801de267d841d019d1b9741179",
+    "d02067bc59ccb98e383d91724d44155ecbfa223f8a3713438b127bf8c29991bc"
+]
+
+fn verified_kit(folder: str) -> bool needs { std.sys.Fs, Devices } {
+    if folder.is_empty() { return false }
+    for i in 0..KIT_FILES.len() {
+        if !verified_binary(std.path.join(folder, KIT_FILES[i]), KIT_DIGESTS[i]) { return false }
+    }
+    true
+}
+
+fn extract_kit(dir: str, parent: str) -> str needs { std.sys.Fs, Devices, Vault } {
+    if dir.is_empty() || parent.is_empty() { return "" }
+    let source = std.path.join(dir, "DockRepair")
+    if !verified_kit(source) { return "" }
+    let id = fresh_id()
+    if id.is_empty() || (try std.sys.Fs.make_dir_all(parent)) is .Err { return "" }
+    let root = std.path.join(parent, id)
+    if (try std.sys.Fs.create_dir_mode(root, 0o700)) is .Err { return "" }
+    for name in KIT_FILES {
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(source, name), 1048576) else { return "" }
+        let .Ok(file) = try std.sys.Fs.open(std.path.join(root, name), .CreateNew) else { return "" }
+        let wrote = (try std.sys.Fs.write_all(file, bytes.view_of())) is .Ok
+        if (try std.sys.Fs.close(move file)) is .Err || !wrote { return "" }
+    }
+    if !verified_kit(root) { return "" }
+    std.path.join(root, KIT_LAUNCHER)
+}
+
+fn check_repair(dir: str, fixture: str) -> bool needs { std.sys.Fs, Devices, Vault } {
+    let tools = std.path.join(fixture, "Repair test")
+    let launcher = extract_kit(dir, tools)
+    if launcher.is_empty() { return false }
+    let root = std.path.parent(launcher.replace("\\", "/")) ?? ""
+    if !verified_kit(root) { return false }
+    let file = std.path.join(root, "Repair-MapleDock.ps1")
+    if (try std.sys.write_text(file, "changed")) is .Err || verified_kit(root) { return false }
+    let second = extract_kit(dir, tools)
+    if second.is_empty() || second == launcher || (std.sys.Fs.read_text(file) ?? "") != "changed" { return false }
+    let sample = std.path.join(fixture, "marker.bin")
+    let bytes = Vec.filled<u8>(65530, 65)
+    let cache = RefreshCache {}
+    if (try std.sys.Fs.write(sample, bytes)) is .Err || cache.check(sample) != .Different { return false }
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(bytes.view_of())
+    data.push_str("MapleLiveTheme-v2")
+    if (try std.sys.Fs.write(sample, data.into_vec())) is .Err { return false }
+    cache.check(sample) == .Match && cache.check(sample) == .Match
+}

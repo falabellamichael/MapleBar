@@ -1,0 +1,130 @@
+namespace maple
+
+// Windows x64 Core Audio. Only fixed COM interfaces and method slots from
+// mmdeviceapi.h, endpointvolume.h, audiopolicy.h and audioclient.h are used.
+// A worker creates and releases all COM references on the same thread.
+@repr(C)
+struct Scalar { value: f32 = 0.0 }
+
+shareable extern service Mixer {
+    fn init(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";
+    fn done() = "CoUninitialize";
+    fn guid(@ptr text: [u16], mut id: Guid) -> i32 = "IIDFromString";
+    fn create(cls: Guid, outer: u64, flags: u32, iid: Guid, mut object: Handle) -> i32 = "CoCreateInstance";
+    fn load(mut dest: Handle, source: u64, bytes: u64) = "RtlMoveMemory";
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn image(h: u64, flags: u32, @ptr mut data: [u16], mut size: Number) -> i32 = "QueryFullProcessImageNameW";
+    fn close(h: u64) -> i32 = "CloseHandle";
+    @indirect fn release(fp: u64, object: u64) -> u32;
+    @indirect fn query(fp: u64, object: u64, iid: Guid, mut out: Handle) -> i32;
+    @indirect fn endpoint(fp: u64, devices: u64, flow: i32, role: i32, mut out: Handle) -> i32;
+    @indirect fn activate(fp: u64, endpoint: u64, iid: Guid, context: u32, args: u64, mut out: Handle) -> i32;
+    @indirect fn sessions(fp: u64, manager: u64, mut out: Handle) -> i32;
+    @indirect fn session(fp: u64, list: u64, index: i32, mut out: Handle) -> i32;
+    @indirect fn number(fp: u64, object: u64, mut value: Number) -> i32;
+    @indirect fn scalar(fp: u64, object: u64, mut value: Scalar) -> i32;
+    @indirect fn set_level(fp: u64, object: u64, value: f32, context: u64) -> i32;
+    @indirect fn set_mute(fp: u64, object: u64, value: i32, context: u64) -> i32;
+}
+
+priv fn audio_method(object: u64, slot: u64) -> u64 needs { Mixer } {
+    let table = Handle {}
+    let method = Handle {}
+    Mixer.load(mut table, object, 8)
+    Mixer.load(mut method, table.value + slot * 8, 8)
+    method.value
+}
+
+priv fn audio_release(object: u64) needs { Mixer } {
+    if object != 0 { let _ = Mixer.release(audio_method(object, 2), object) }
+}
+
+priv fn audio_guid(value: str) -> Guid needs { Mixer } {
+    let guid = Guid {}
+    let _ = Mixer.guid(wide("{$value}"), mut guid)
+    move guid
+}
+
+priv fn audio_query(object: u64, id: str) -> u64 needs { Mixer } {
+    let handle = Handle {}
+    if Mixer.query(audio_method(object, 0), object, audio_guid(id), mut handle) < 0 { return 0 }
+    handle.value
+}
+
+priv fn audio_device(per_app: bool) -> u64 needs { Mixer } {
+    let cls = audio_guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
+    let iid = audio_guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
+    let devices = Handle {}
+    if Mixer.create(cls, 0, 23, iid, mut devices) < 0 || devices.value == 0 { return 0 }
+    defer audio_release(devices.value)
+    let endpoint = Handle {}
+    if Mixer.endpoint(audio_method(devices.value, 4), devices.value, 0, 1, mut endpoint) < 0 || endpoint.value == 0 { return 0 }
+    defer audio_release(endpoint.value)
+    let service = audio_guid(if per_app { "77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F" }
+        else { "5CDF2C82-841E-4546-9722-0CF74078229A" })
+    let handle = Handle {}
+    if Mixer.activate(audio_method(endpoint.value, 3), endpoint.value, service, 23, 0, mut handle) < 0 { return 0 }
+    handle.value
+}
+
+fn process_image_path(pid: u32) -> str needs { Mixer } {
+    if pid == 0 { return "" }
+    let h = Mixer.open(0x1000, 0, pid)
+    if h == 0 { return "" }
+    defer { let _ = Mixer.close(h) }
+    let buf = Vec.filled<u16>(2048, 0)
+    let size = Number { value: 2048 }
+    if Mixer.image(h, 0, mut buf, mut size) == 0 { return "" }
+    std.sys.utf16_slice_to_utf8(buf[..size.value.to_u64()]) ?? ""
+}
+
+priv fn audio_process(pid: u32) -> str needs { Mixer } {
+    process_key(std.path.file_name(process_image_path(pid).replace("\\", "/")) ?? "")
+}
+
+struct AudioChoice { index: i32 = -1, active: bool = false, ambiguous: bool = false }
+
+fn AudioChoice.consider(mut c: AudioChoice, i: i32, state: u32) {
+    if state > 1 || c.active && state == 0 { return }
+    if c.index < 0 || state == 1 && !c.active {
+        c.index = i
+        c.active = state == 1
+        c.ambiguous = false
+    } else { c.ambiguous = true }
+}
+
+priv fn audio_session(manager: u64, name: str, only_pid: u32) -> (u64, str) needs { Mixer } {
+    let error = "The Windows mixer could not access that audio session."
+    let list = Handle {}
+    if Mixer.sessions(audio_method(manager, 5), manager, mut list) < 0 || list.value == 0 { return (0, error) }
+    defer audio_release(list.value)
+    let count = Number {}
+    if Mixer.number(audio_method(list.value, 3), list.value, mut count) < 0 || count.value > 4096 { return (0, error) }
+    let choice = AudioChoice {}
+    let selected: u64 = 0
+    defer audio_release(selected)
+    for i in 0..count.value.to_u64() {
+        let item = Handle {}
+        if Mixer.session(audio_method(list.value, 4), list.value, i.to_i32(), mut item) < 0 || item.value == 0 { return (0, error) }
+        defer audio_release(item.value)
+        let control = audio_query(item.value, "BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+        if control == 0 { return (0, error) }
+        defer audio_release(control)
+        let pid = Number {}
+        let state = Number {}
+        if Mixer.number(audio_method(control, 14), control, mut pid) < 0 ||
+            Mixer.number(audio_method(control, 3), control, mut state) < 0 { return (0, error) }
+        if state.value > 1 || only_pid != 0 && pid.value != only_pid || audio_process(pid.value) != process_key(name) { continue }
+        choice.consider(i.to_i32(), state.value)
+        if choice.index == i.to_i32() {
+            audio_release(selected)
+            selected = audio_query(control, "87CE5498-68D6-44E5-9215-6DA47EF883D8")
+            if selected == 0 { return (0, error) }
+        }
+    }
+    if selected == 0 { return (0, "No audio session for $name on the default Windows output. Start playback on this PC first.") }
+    if choice.ambiguous { return (0, "More than one audio session for $name. Check Windows Volume mixer.") }
+    let result = selected
+    selected = 0
+    (result, "")
+}

@@ -1,0 +1,216 @@
+namespace maple
+
+fn editor_command(name: str) -> bool {
+    match name {
+        "editor" | "open" | "blank" | "save" | "saveas" | "revert" | "undo" | "redo" | "find" | "findnext" |
+        "findprev" | "replace" | "replaceall" | "goto" | "selectall" | "selectline" | "duplicate" | "deleteline" |
+        "moveup" | "movedown" | "indent" | "outdent" | "comment" | "uncomment" | "uppercase" | "lowercase" |
+        "titlecase" | "sort" | "sortdesc" | "unique" | "trim" | "unblank" | "join" | "split" | "json" | "minify" |
+        "wrap" | "stats" | "insert" | "append" | "share" => true,
+        _ => false
+    }
+}
+
+priv fn comment_prefix(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    for ext in [".py", ".ps1", ".sh", ".yaml", ".yml", ".rb"] { if lower.ends_with(ext) { return "#" } }
+    if lower.ends_with(".sql") || lower.ends_with(".lua") { "--" } else { "//" }
+}
+
+priv fn edit_indent(line: str, cmd: str, prefix: str) -> str {
+    if cmd == "indent" { return "    $line" }
+    if cmd == "outdent" {
+        if line.starts_with("\t") { return line[1..].clone() }
+        let n: u64 = 0
+        while n < 4 && n < line.len() && line.byte(n) == 32 { n += 1 }
+        return line[n..].clone()
+    }
+    let body = std.text.trim_start(line)
+    let pad = line[..line.len() - body.len()]
+    if cmd == "comment" { return "$pad$prefix $body" }
+    if !body.starts_with(prefix) { return line.clone() }
+    let i = prefix.len()
+    if i < body.len() && body.byte(i) == 32 { i += 1 }
+    "$pad${body[i..]}"
+}
+
+priv fn line_start(text: str, at: u64) -> u64 {
+    if (try std.text.rfind(text[..at], "\n")) is .Ok(i) { return i + 1 }
+    0
+}
+
+fn Document.rows(mut doc: Document, cmd: str, arg: str) -> str {
+    let text = doc.frame.text
+    let batch = match cmd { "sort" | "sortdesc" | "unique" | "trim" | "unblank" | "join" => true, _ => false }
+    let selected = doc.frame.start != doc.frame.end
+    let start = line_start(text, doc.frame.start)
+    let end = doc.frame.end
+    if batch && !selected {
+        start = 0
+        end = if text.ends_with("\r\n") { text.len() - 2 } else { text.len() }
+    } else {
+        if end > start && end >= 2 && text.byte(end - 1) == 10 { end -= 2 }
+        end = std.text.find_from(text, "\r\n", end) ?? text.len()
+    }
+    let block = text[start..end].clone()
+    if cmd == "selectline" { doc.frame.start = start; doc.frame.end = end; return "" }
+    if cmd == "duplicate" {
+        if selected { return doc.change(doc.frame.end, doc.frame.end, doc.frame.source()) }
+        return doc.change(end, end, "\r\n$block")
+    }
+    if cmd == "deleteline" {
+        if end < text.len() { end += 2 } else if start >= 2 { start -= 2 }
+        return doc.change(start, end, "")
+    }
+    if cmd == "moveup" || cmd == "movedown" {
+        if cmd == "moveup" && start < 2 || cmd == "movedown" && end == text.len() { return "" }
+        let up = cmd == "moveup"
+        let left = if up { line_start(text, start - 2) } else { start }
+        let right = if up { end } else { std.text.find_from(text, "\r\n", end + 2) ?? text.len() }
+        let updated = if up { "$block\r\n${text[left..start - 2]}" } else { "${text[end + 2..right]}\r\n$block" }
+        let issue = doc.change(left, right, updated)
+        if issue.is_empty() {
+            doc.frame.start = if up { left } else { right - block.len() }
+            doc.frame.end = doc.frame.start + block.len()
+        }
+        return move issue
+    }
+    if wide(arg).len() > 33 { return "Use a prefix or separator of 32 characters or less." }
+    let prefix = if arg.is_empty() { comment_prefix(doc.name()) } else { arg.clone() }
+    let sep = if cmd == "join" { if arg.is_empty() { " " } else { arg.clone() } } else { "\r\n" }
+    let lines = std.text.split(block, "\r\n")
+    let known: Map<str, bool> = []
+    let out: Vec<str> = []
+    let size: u64 = 0
+    for line in lines {
+        if cmd == "unique" {
+            if known.contains(line) { continue }
+            known.insert(line.clone(), true)
+        }
+        if cmd == "unblank" && std.text.trim(line).is_empty() { continue }
+        let result = match cmd {
+            "indent" | "outdent" | "comment" | "uncomment" => edit_indent(line, cmd, prefix),
+            "trim" => std.text.trim_end(line),
+            "join" => std.text.trim(line),
+            _ => line.clone()
+        }
+        size += result.len() + sep.len()
+        if size > DOC_LIMIT * 4 { return DOC_TOO_LARGE }
+        out.push(move result)
+    }
+    if cmd == "sort" || cmd == "sortdesc" {
+        out.sort_by_key() { line => std.text.lower(line) }
+        if cmd == "sortdesc" { out.reverse() }
+    }
+    doc.change(start, end, std.text.join(out, sep))
+}
+
+// Formatting must preserve numeric literals and object order. Reject duplicate
+// keys at every depth before either the compact or the pretty operation.
+priv fn unique_fields(source: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
+    if depth > 64 { return false }
+    let cursor = source
+    let kind = cursor.kind()?
+    if kind == .Object {
+        let keys: Map<str, bool> = []
+        while cursor.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            if keys.contains(name) || !unique_fields(f.value, depth + 1)? { return false }
+            keys.insert(move name, true)
+        }
+    } else if kind == .Array {
+        while cursor.next_elem()? is .Some(item) { if !unique_fields(item, depth + 1)? { return false } }
+    }
+    true
+}
+
+fn edit_json(text: str, pretty: bool) -> str fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(text)
+    let .Some(node) = cursor.next_doc()? else { return "" }
+    if !unique_fields(node, 0)? || !cursor.at_end() { return "" }
+    if pretty { return std.json.format_pretty(text)? }
+    let bytes = std.bytes.Bytes.new()
+    let quoted = false
+    let escape = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !quoted && std.text.is_ascii_space(b) { continue }
+        bytes.push_byte(b)
+        if escape { escape = false }
+        else if b == 34 { quoted = !quoted }
+        else if b == 92 { escape = true }
+    }
+    std.text.from_utf8_slice(bytes.view_of()) ?? ""
+}
+
+priv fn capitalized(text: str) -> str {
+    let result = ""
+    let start = true
+    for ch in std.text.chars(text) {
+        std.text.push_char(mut result, if start { std.text.upper_char(ch) } else { std.text.lower_char(ch) })
+        start = !std.text.is_alphanumeric(ch)
+    }
+    move result
+}
+
+fn Document.transform(mut doc: Document, cmd: str, arg: str) -> str {
+    if cmd == "editor" { return "" }
+    if cmd == "undo" || cmd == "redo" { return doc.restore(cmd == "undo") }
+    if cmd == "wrap" { doc.wrap = !doc.wrap; return if doc.wrap { "Word wrap on" } else { "Word wrap off" } }
+    if cmd == "find" { return doc.find(arg, false) }
+    if cmd == "findnext" || cmd == "findprev" { return doc.find(doc.query.clone(), cmd == "findprev") }
+    if cmd == "replace" || cmd == "replaceall" { return doc.substitute(arg, cmd == "replaceall") }
+    if cmd == "goto" { return doc.go_line(arg) }
+    if cmd == "selectall" { doc.frame.start = 0; doc.frame.end = doc.frame.text.len(); return "" }
+    if cmd == "append" { return doc.change(doc.frame.text.len(), doc.frame.text.len(), arg, false) }
+    if cmd == "insert" { return doc.change(doc.frame.start, doc.frame.end, arg, false) }
+    let selected = doc.frame.start != doc.frame.end
+    let start = if selected { doc.frame.start } else { 0u64 }
+    let end = if selected { doc.frame.end } else { doc.frame.text.len() }
+    if cmd == "stats" {
+        let source = doc.frame.source()
+        let count = std.text.split_whitespace(source).len()
+        let lines = std.text.count(source, "\n") + 1
+        return "$lines lines  ·  $count words  ·  ${wide(source).len() - 1} characters"
+    }
+    let value = match cmd {
+        "uppercase" => std.text.upper(doc.frame.source()),
+        "lowercase" => std.text.lower(doc.frame.source()),
+        "titlecase" => capitalized(doc.frame.source()),
+        "split" => doc.frame.source().replace(if arg.is_empty() { "," } else { arg.clone() }, "\r\n"),
+        "json" | "minify" => edit_json(doc.frame.source(), cmd == "json") ?? "",
+        _ => { return doc.rows(cmd, arg) }
+    }
+    if value.is_empty() && (cmd == "json" || cmd == "minify") { return "Invalid JSON. Check for duplicate keys." }
+    doc.change(start, end, value)
+}
+
+test "line commands respect selected ranges, indentation and trailing line endings" {
+    let doc = Document { path: "demo.blood" }
+    assert doc.transform("append", "b\na\na\n").is_empty()
+    assert doc.transform("sort", "").is_empty() && doc.frame.text == "a\r\na\r\nb\r\n"
+    assert doc.transform("unique", "").is_empty() && doc.frame.text == "a\r\nb\r\n"
+    assert doc.go_line("2").is_empty() && doc.transform("moveup", "").is_empty()
+    assert doc.frame.text == "b\r\na\r\n" && doc.frame.source() == "b"
+    assert doc.transform("movedown", "").is_empty() && doc.frame.source() == "b"
+    assert doc.transform("indent", "").is_empty() && doc.transform("comment", "").is_empty()
+    assert doc.frame.text == "a\r\n    // b\r\n"
+    assert doc.transform("uncomment", "").is_empty() && doc.transform("outdent", "").is_empty()
+    assert doc.frame.text == "a\r\nb\r\n"
+    assert doc.transform("uppercase", "").is_empty() && doc.frame.text == "a\r\nB\r\n"
+    assert doc.transform("goto", "5").contains("past")
+    assert doc.transform("stats", "").contains("1 words")
+    assert doc.transform("selectall", "").is_empty() && doc.transform("deleteline", "").is_empty()
+    assert doc.frame.text.is_empty()
+}
+
+test "formatting preserves order, literals, escaped text and rejects duplicate or trailing input" {
+    let raw = "{ \"z\": 1.20, \"a\": [ \"x  y\", \"a\\\" b\" ] }"
+    let expected = "{\"z\":1.20,\"a\":[\"x  y\",\"a\\\" b\"]}"
+    assert edit_json(raw, false)? == expected
+    let formatted = edit_json(raw, true)?
+    assert formatted.contains("\n") && edit_json(formatted, false)? == expected
+    assert edit_json("[{\"a\":1,\"a\":2}]", true)?.is_empty()
+    assert edit_json("[] {}", false)?.is_empty()
+    assert capitalized("hello MAPLE") == "Hello Maple"
+}

@@ -1,0 +1,46 @@
+namespace maple
+
+// Called exclusively on a fresh typed composer message with no attachment.
+// Never run the recognizer on model, clipboard or document text.
+fn window_command(input: str) -> Proposal {
+    if input.len() > 300 || input.contains("\n") || input.contains("\r") || input.starts_with("/") { return Proposal {} }
+    let text = std.text.trim(input)
+    while text.ends_with(".") || text.ends_with("!") || text.ends_with("?") { text = text[..text.len() - 1].clone() }
+    let lower = std.text.ascii_lower_str(text)
+    for prefix in ["could you ", "can you ", "would you "] {
+        if lower.starts_with(prefix) { text = text[prefix.len()..].clone(); break }
+    }
+    if std.text.ascii_lower_str(text).starts_with("please ") { text = text[7..].clone() }
+    let (verb, target) = command_parts(text)
+    let key = std.text.ascii_lower_str(target)
+    if (verb == "open" || verb == "launch" || verb == "start") && key == "spotify" {
+        return Proposal { name: "pc_launch", args: "{\"app\":\"Spotify\"}", local: true }
+    }
+    if verb == "list" || verb == "show" {
+        for name in ["windows", "my windows", "all windows", "open windows", "all open windows", "my open windows"] {
+            if key == name { return Proposal { name: "pc_window", args: "{\"action\":\"list\"}", local: true } }
+        }
+        return Proposal {}
+    }
+    if verb != "focus" && verb != "minimize" && verb != "maximize" && verb != "restore" && verb != "close" { return Proposal {} }
+    if target.is_empty() || process_key(target).is_empty() { return Proposal {} }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b != 46 && b != 45 && b != 95 && !(b >= 97 && b <= 122 || b >= 48 && b <= 57) { return Proposal {} }
+    }
+    Proposal { name: "pc_window", local: true, args: "{\"action\":\"$verb\",\"app\":${std.json.encode(target)}}" }
+}
+
+test "only complete standalone window commands get a local review" {
+    let list = window_command("Could you please show all open windows?")
+    assert list.name == "pc_window" && list.args.contains("list")
+    let op = window_command("Minimize Spotify.exe")
+    assert op.local && op.args.contains("Spotify.exe") && op.args.contains("minimize")
+    assert window_command("launch spotify").name == "pc_launch"
+    for text in ["say close app", "close app then restart", "focus a\nb", "list", "/close app", "close .exe"] {
+        assert window_command(text).name.is_empty()
+    }
+    let tools = pc_tools()
+    let pid = proposal("{\"name\":\"pc_window\",\"arguments\":{\"pid\":123,\"action\":\"list\"}}", tools)?
+    assert pid.name == "pc_window"
+}

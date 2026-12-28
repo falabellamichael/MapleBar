@@ -1,0 +1,108 @@
+namespace maple
+
+// Pixel rectangles use Windows' half-open right and bottom coordinates.
+@repr(C) @derive(Copy, Eq, Show)
+struct Rect { l: i32 = 0, t: i32 = 0, r: i32 = 0, b: i32 = 0 }
+
+fn Rect.width(a: Rect) -> i32 { a.r - a.l }
+fn Rect.height(a: Rect) -> i32 { a.b - a.t }
+fn Rect.contains(a: Rect, x: i32, y: i32) -> bool {
+    x >= a.l && x < a.r && y >= a.t && y < a.b
+}
+
+fn px(dip: i32, dpi: u32) -> i32 {
+    (dip.to_f64() * dpi.to_f64() / 96.0).round_ties_even().to_i32()
+}
+
+fn panel_width(requested: i32, available: i32) -> i32 {
+    let space = std.num.max(1i32, available)
+    let limit = std.num.min(space, std.num.max(426i32, space * 2 / 3))
+    std.num.clamp(requested, std.num.min(360i32, limit), limit)
+}
+
+fn panel_frame(rail: Rect, right: bool, width: i32) -> Rect {
+    let left = if right { rail.l - width } else { rail.r }
+    Rect { l: left, t: rail.t, r: left + width, b: rail.b }
+}
+
+fn mode(width: i32) -> i32 {
+    if width >= 1800 { 4 } else if width >= 1500 { 3 }
+    else if width >= 1230 { 2 } else if width >= 980 { 1 } else { 0 }
+}
+
+fn middle_left(width: i32, start: i32, end: i32, middle: i32) -> i32 {
+    let ideal = (width - middle).to_f64() / 2.0
+    let clear = std.num.clamp((end - start - middle).to_f64() / 2.0, 0.0, 130.0)
+    let lo = start.to_f64() + clear
+    let hi = std.num.max(lo, (end - middle).to_f64() - clear)
+    (ideal + (std.num.clamp(ideal, lo, hi) - ideal).round_ties_even()).round_ties_even().to_i32()
+}
+
+@derive(Copy, Eq)
+enum Edge { Top, Left, Right }
+
+fn edge_code(edge: Edge) -> u32 {
+    match edge { .Top => 1, .Left => 0, .Right => 2 }
+}
+
+// Run once on the screen, then on Explorer's ABM_QUERYPOS response.
+fn reservation(edge: Edge, proposed: Rect, work: Rect, dpi: u32, pinned: i32) -> Rect {
+    let a = proposed
+    if edge == .Top {
+        a.b = a.t + px(24, dpi)
+    } else {
+        let width = px(24 + pinned, dpi)
+        if edge == .Left { a.r = a.l + width } else { a.l = a.r - width }
+        a.t = std.num.max(a.t, work.t)
+        a.b = std.num.min(a.b, work.b)
+    }
+    a
+}
+
+fn rail_rect(edge: Edge, slot: Rect, dpi: u32) -> Rect {
+    let a = slot
+    if edge == .Left { a.r = a.l + px(24, dpi) }
+    if edge == .Right { a.l = a.r - px(24, dpi) }
+    a
+}
+
+fn reserved(edge: Edge, slot: Rect, work: Rect) -> bool {
+    match edge { .Left => work.l >= slot.r, .Right => work.r <= slot.l, .Top => work.t >= slot.b }
+}
+
+// RustyFiles and Maple can both change the work area. Undo only edges we still own.
+struct WorkClaim {
+    enabled: bool, active: bool = false, before: Rect = Rect {},
+    applied: Rect = Rect {}, written: u64 = 0
+}
+
+fn unclaimed(claim: WorkClaim, work: Rect) -> Rect {
+    let a = work
+    if claim.active {
+        if work.l == claim.applied.l { a.l = claim.before.l }
+        if work.t == claim.applied.t { a.t = claim.before.t }
+        if work.r == claim.applied.r { a.r = claim.before.r }
+    }
+    a
+}
+
+fn claim_area(mut claim: WorkClaim, work: Rect, top: i32, left: i32, right: i32, now: u64,
+              set: Rect -> bool) -> Rect {
+    if !claim.enabled { return work }
+    if claim.active && work.l == claim.before.l && work.t == claim.before.t &&
+        work.r == claim.before.r && now - claim.written < 3000 {
+        claim.enabled = false
+        claim.active = false
+        return work
+    }
+    let base = unclaimed(claim, work)
+    let target = Rect { l: base.l + left, t: base.t + top, r: base.r - right, b: base.b }
+    if target != work && target.width() > 0 && target.height() > 0 && set(target) {
+        claim.before = base
+        claim.applied = target
+        claim.active = true
+        claim.written = now
+    }
+    if top == 0 && left == 0 && right == 0 { claim.active = false }
+    base
+}

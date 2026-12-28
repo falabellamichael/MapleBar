@@ -1,0 +1,103 @@
+namespace maple
+
+// Store indices in the result list so opening history doesn't make a second
+// copy of every response or private tool result.
+struct ChatHistory {
+    rows: Vec<u64> = [], first: i32 = 0, results: bool = false, query: str = ""
+}
+
+fn Chat.search(thread: Chat, results: bool, query: str) -> ChatHistory {
+    let list = ChatHistory { results, query: query.clone() }
+    let needle = std.text.lower(query)
+    let i = thread.messages.len()
+    while i > 0 {
+        i -= 1
+        let m = thread.messages[i]
+        if results {
+            if m.trace.status != "Completed" || m.trace.data.is_empty() { continue }
+            if !needle.is_empty() && !std.text.lower(m.trace.data).contains(needle) &&
+                !std.text.lower(m.trace.name).contains(needle) { continue }
+        } else {
+            if m.content.is_empty() || !needle.is_empty() && !std.text.lower(m.content).contains(needle) { continue }
+        }
+        list.rows.push(i)
+    }
+    move list
+}
+
+fn history_rows(height: i32) -> i32 { std.num.max(1i32, (height - 211) / 64) }
+
+fn history_label(m: ChatMessage) -> str {
+    let title = if !m.trace.name.is_empty() { m.trace.name.clone() } else if m.role == "user" { "You" }
+        else if m.local { "Local" } else { m.model.clone() }
+    if m.at.is_empty() { return move title }
+    "${m.at}  ·  $title"
+}
+
+fn draw_history(c: Canvas, p: Palette, chats: Chats) needs { Gdi } {
+    let dpi = c.dpi
+    let w = logical(c.width, dpi)
+    let h = logical(c.height, dpi)
+    let list = chats.sheet.history
+    let count = list.rows.len()
+    let title = if list.results { "Local results" } else { "Chat history" }
+    let hint = if list.query.is_empty() { "Newest first  ·  Choose an entry to review" } else { "Matches for ${list.query}" }
+    c.label(scaled(w - 157, 63, w - 88, 98, dpi), "Usage", p.accent, 13, 1)
+    c.label(scaled(20, 63, w - 157, 98, dpi), "$title  ·  $count", p.text, 16, 0)
+    c.label(scaled(w - 85, 63, w - 20, 98, dpi), "Back", p.accent, 13, 2)
+    c.label(scaled(20, 99, w - 20, 133, dpi), hint, p.soft, 12, 0)
+    let rows = history_rows(h)
+    if count == 0 { c.label(scaled(20, 146, w - 20, 185, dpi), "No matching entries.", p.soft, 13, 1) }
+    for i in 0..rows.to_u64() {
+        let at = list.first.to_u64() + i
+        if at >= count { break }
+        let m = chats.threads[chats.active.to_u64()].messages[list.rows[at]]
+        let text = if list.results { preview_limit(m.trace.data, 100) } else { preview_limit(m.content, 100) }
+        let t = 137 + 64 * i.to_i32()
+        c.fill(scaled(20, t, w - 20, t + 57, dpi), p.well)
+        c.label(scaled(32, t + 3, w - 32, t + 26, dpi), history_label(m), p.accent, 12, 0)
+        c.label(scaled(32, t + 27, w - 32, t + 51, dpi), text.replace("\n", " ").replace("\r", ""), p.text, 13, 0)
+    }
+    if list.first > 0 { c.label(scaled(20, h - 59, w / 2, h - 22, dpi), "Newer", p.accent, 13, 1) }
+    if list.first + rows < count.to_i32() { c.label(scaled(w / 2, h - 59, w - 20, h - 22, dpi), "Older", p.accent, 13, 1) }
+}
+
+fn Desktop.browse_history(mut app: Desktop, msg: u32, x: i32, y: i32, wheel: i32, w: i32, h: i32) needs { Win } {
+    let rows = history_rows(h)
+    let total = app.chats.sheet.history.rows.len().to_i32()
+    if msg == 0x20a || msg == 0x202 && y >= h - 59 && y < h - 22 {
+        let shift = if msg == 0x20a { -wheel / 40 } else if x < w / 2 { -rows } else { rows }
+        let last = std.num.max(0i32, total - rows)
+        app.chats.sheet.history.first = std.num.clamp(app.chats.sheet.history.first + shift, 0, last)
+        app.dirty = true
+        return
+    }
+    if msg != 0x202 { return }
+    if y >= 63 && y < 98 && x >= w - 157 && x < w - 88 { app.open_usage(); return }
+    if y >= 63 && y < 98 && x >= w - 85 && x < w - 20 { app.close_sheet(); return }
+    if x < 20 || x >= w - 20 || y < 137 || (y - 137) / 64 >= rows || (y - 137) % 64 >= 57 { return }
+    let at = app.chats.sheet.history.first + (y - 137) / 64
+    if at >= total { return }
+    let index = app.chats.sheet.history.rows[at.to_u64()]
+    let id = app.chats.active.to_u64()
+    let m = app.chats.threads[id].messages[index]
+    let result = app.chats.sheet.history.results
+    let value = if result { m.trace.data.clone() } else { m.content.clone() }
+    let label = history_label(m)
+    app.close_sheet()
+    app.chats.review(label, value, false)
+    if result { app.chats.sheet.result_index = index.to_i32() }
+}
+
+test "history searches messages and completed local results independently in reverse order" {
+    let thread = Chat { draft: "not a message" }
+    thread.messages.push(ChatMessage { role: "user", content: "First question" })
+    thread.messages.push(ChatMessage { role: "assistant", content: "Second question" })
+    thread.messages.push(ChatMessage { role: "tool", local: true, content: "completed",
+        trace: ToolRecord { name: "pc_notes", data: "private note", status: "Completed" } })
+    assert thread.search(false, "QUESTION").rows == [1u64, 0]
+    assert thread.search(true, "private").rows == [2u64]
+    assert thread.search(true, "pc_NOTES").rows == [2u64]
+    assert thread.search(false, "private").rows.is_empty() && thread.search(true, "question").rows.is_empty()
+    assert thread.search(false, "not a message").rows.is_empty()
+}

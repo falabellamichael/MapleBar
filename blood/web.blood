@@ -1,0 +1,163 @@
+namespace maple
+
+// Windows owns TLS and certificate verification. The bridge bypasses proxies.
+// Per-request cookies, automatic authentication and redirects are disabled.
+shareable extern service Http {
+    fn wake(h: u64, verb: u64, @ptr file: [u16], params: u64, cwd: u64, show: i32) -> i64 = "ShellExecuteW";
+    fn open(@ptr agent: [u16], mode: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn connect(session: u64, @ptr host: [u16], port: u16, flags: u32) -> u64 = "WinHttpConnect";
+    fn request(connection: u64, @ptr method: [u16], @ptr path: [u16], version: u64, referer: u64,
+        types: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn send(request: u64, @ptr headers: [u16], n: u32, @ptr body: [u8], len: u32,
+        total: u32, context: u64) -> i32 = "WinHttpSendRequest";
+    fn receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn read(request: u64, @ptr mut data: [u8], n: u32, mut got: Number) -> i32 = "WinHttpReadData";
+    fn status(request: u64, query: u32, name: u64, mut code: Number, mut size: Number,
+        index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn timeout(h: u64, dns: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn option(h: u64, key: u32, value: Number, size: u32) -> i32 = "WinHttpSetOption";
+    fn close(h: u64) -> i32 = "WinHttpCloseHandle";
+}
+
+const BRIDGE: str = "http://127.0.0.1:47832"
+const COHERE_ROOT: str = "https://api.cohere.com"
+struct Request {
+    root: str, path: str, body: str = "", token: str = "", reach: str = "",
+    stream: bool = false, timeout: i32 = 30000, local: bool = false
+}
+
+fn root_allowed(s: str) -> bool {
+    let .Ok(uri) = try std.url.parse(s) else { return false }
+    if uri.query is .Some || uri.fragment is .Some || !uri.userinfo.is_empty() || uri.host.is_empty() ||
+        s.contains("@") || s.contains("\\") || s.contains("\0") || s.contains("\r") || s.contains("\n") { return false }
+    (uri.scheme == "http" || uri.scheme == "https") && uri.port != .Some(0)
+}
+
+priv fn safe_header(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 33 || s.byte(i) > 126 { return false } }
+    true
+}
+
+fn exchange(r: Request, receive: ([u8]) -> bool) -> i32 needs { Http } {
+    if !root_allowed(r.root) || !r.path.starts_with("/") || r.body.len() > 67108864 ||
+        !safe_header(r.token) || !safe_header(r.reach) { return -1 }
+    let .Ok(url) = try std.url.parse(r.root) else { return -1 }
+    if r.local && url.host != "127.0.0.1" { return -1 }
+    let secure = url.scheme == "https"
+    let port: u16 = if url.port is .Some(value) { value } else if secure { 443 } else { 80 }
+    let base = url.path.clone()
+    while base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    let path = "$base${r.path}"
+    let session = Http.open(wide("MapleBar/0.13.0"), if r.local { 1 } else { 4 }, 0, 0, 0)
+    if session == 0 { return -2 }
+    defer { let _ = Http.close(session) }
+    if Http.timeout(session, 5000, 5000, 10000, r.timeout) == 0 { return -2 }
+    let server = Http.connect(session, wide(url.host), port, 0)
+    if server == 0 { return -2 }
+    defer { let _ = Http.close(server) }
+    let verb = if r.body.is_empty() { "GET" } else { "POST" }
+    let h = Http.request(server, wide(verb), wide(path), 0, 0, 0, if secure { 0x00800000 } else { 0 })
+    if h == 0 { return -2 }
+    defer { let _ = Http.close(h) }
+    if Http.option(h, 63, Number { value: 7 }, 4) == 0 { return -2 }
+    let headers = "Content-Type: application/json; charset=utf-8\r\n"
+    defer headers.zeroize()
+    if !r.token.is_empty() { headers.push("Authorization: Bearer ${r.token}\r\n") }
+    if !r.reach.is_empty() { headers.push("X-Reach-Token: ${r.reach}\r\n") }
+    if r.stream { headers.push("Accept: text/event-stream\r\n") }
+    let length = r.body.len().to_u32()
+    let encoded = wide(headers)
+    let sent = Http.send(h, encoded, encoded.len().to_u32() - 1, r.body, length, length, 0)
+    for i in 0..encoded.len() { encoded[i] = 0 }
+    if sent == 0 || Http.receive(h, 0) == 0 { return -2 }
+    let code = Number {}
+    let len = Number { value: 4 }
+    if Http.status(h, 0x20000013, 0, mut code, mut len, 0) == 0 { return -2 }
+    let status = code.value.to_i32()
+    if status < 200 || status >= 300 { return status }
+    let buffer = Vec.filled<u8>(32768, 0)
+    loop {
+        let got = Number {}
+        if Http.read(h, mut buffer, 32768, mut got) == 0 { return -3 }
+        if got.value == 0 { break }
+        if !receive(buffer[..got.value.to_u64()]) { break }
+    }
+    status
+}
+
+fn fetch(request: Request) -> (i32, str) needs { Http } {
+    let bytes = std.bytes.Bytes.new()
+    let large = false
+    let status = exchange(request) { part =>
+        if bytes.len() + part.len() > 16777216 { large = true; return false }
+        bytes.push_bytes(part)
+        true
+    }
+    if large { return (-4, "") }
+    (status, bytes.to_str() ?? "")
+}
+
+fn test_bridge(port: str) -> u8 needs { Http, Sources, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    let n = std.num.parse_u64(port) ?? 0
+    if n <= 1024 || n > 65535 { return 2 }
+    let root = "http://127.0.0.1:$n"
+    if !bridge_health(root) || bridge_health("$root/wrong") { return 12 }
+    let models = Request { root: root.clone(), path: "/api/reach/models", local: true, token: "test" }
+    let (code, body) = fetch(models)
+    if code != 200 { return 3 }
+    let catalog = parse_catalog(REACH, body) ?? Catalog {}
+    if catalog.ids.len() != 1 || catalog.ids[0] != "test-model" { return 4 }
+    let response = Reply {}
+    let chats = chat_state(Options {})
+    chats.threads[0].draft = "unsent"
+    chats.threads[0].messages.push(ChatMessage { role: "user", content: "test request" })
+    let messages = chats.threads[0].request("")
+    let chat = Request { root: root.clone(), path: "/api/reach/chat", token: "test", reach: "test-reach",
+        local: true, body: chat_payload(REACH, "test-model", messages), stream: true }
+    let status = exchange(chat) { part =>
+        response.feed(part)
+        !response.ended && response.issue.is_empty()
+    }
+    response.end()
+    if status != 200 || !response.issue.is_empty() || response.content != "Hi 🍁" { return 5 }
+    if response.timing.input != 12 || response.timing.chars != 5 ||
+        response.timing.sample().display() != "20.0 t/s" || !response.timing.sample().server { return 14 }
+    let (redirect, _) = fetch(Request { root: root.clone(), path: "/redirect", local: true, token: "test" })
+    if redirect != 302 { return 6 }
+    let (denied, content) = fetch(Request { root: root.clone(), path: "/denied", local: true })
+    if denied != 401 || !content.is_empty() { return 7 }
+    let start = wall_time("2024-02-29", "00:00")
+    let event = Entry { title: "Test event", start, end: start + DAY_US, all_day: true }
+    let (args, issue) = create_event_args(event, false)
+    if !issue.is_empty() || !submit_event(root, "test", args).is_empty() { return 8 }
+    let (tools, problem) = fetch_catalog(root, "test")
+    if !problem.is_empty() || tools.len() != pc_tools().len() + 1 { return 9 }
+    let routing = routing_fixture(root, tools)
+    if routing != 0 { return routing }
+    let action = proposal("{\"name\":\"vivaldi_list_tabs\",\"arguments\":{\"window\":3}}", tools) ?? Proposal {}
+    if action.name.is_empty() || action.local { return 10 }
+    let req = Request { root: root.clone(), path: "/api/mcp", local: true, token: "test",
+        body: rpc_payload(action.name, action.args) }
+    let (result, warning) = bridge_action(req)
+    if !warning.is_empty() || result != "Synthetic tab list" { return 11 }
+    for path in ["sample", "denied", "empty", "redirect"] {
+        let request = Request { root: "$root/$path", local: true, path: catalog_path(API), token: "sample-only" }
+        let job = Job { ticket: 10, provider: API, http: move request, link: .Verify, model: "", messages: "", program_files: "" }
+        let reply = check_connection(job)
+        if reply.link != .Verify || reply.ticket != 10 || !reply.delta.is_empty() { return 15 }
+        if path == "sample" {
+            if !reply.issue.is_empty() || reply.verified.ids.len() != 1 || reply.verified.ids[0] != "fixture-chat" { return 16 }
+        } else if reply.issue.is_empty() || !reply.verified.ids.is_empty() || reply.issue.contains("sample-only") { return 17 }
+    }
+    0
+}
+
+test "API root rejects credentials, fragments and queries" {
+    assert root_allowed("http://localhost:1234/v1")
+    assert root_allowed("https://example.org/api/v1/")
+    assert !root_allowed("file:///tmp")
+    assert !root_allowed("https://user@example.org")
+    assert !root_allowed("https://example.org/?q=test")
+    assert !root_allowed("https://example.org/#test")
+    assert !safe_header("mock\r\nX-Test")
+}

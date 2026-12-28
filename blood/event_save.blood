@@ -1,0 +1,110 @@
+namespace maple
+
+fn wall_time(day: str, hour: str) -> i64 {
+    let d = std.text.trim(day)
+    let h = std.text.trim(hour)
+    if d.len() != 10 || h.len() != 5 || h.byte(2) != 58 { return 0 }
+    let .Ok(date) = try std.time.parse_date(d) else { return 0 }
+    if date.year < 1602 || date.year > 9998 { return 0 }
+    for i in [0u64, 1, 3, 4] { if h.byte(i) < 48 || h.byte(i) > 57 { return 0 } }
+    let hours = std.num.parse_i64(h[..2]) ?? 99
+    let minutes = std.num.parse_i64(h[3..]) ?? 99
+    if hours > 23 || minutes > 59 { return 0 }
+    day_number(date) * DAY_US + (hours * 60 + minutes) * 60000000
+}
+
+// Check both sides of a clock change. Nonexistent or ambiguous wall times must
+// never be sent to the calendar as a silently shifted timestamp.
+fn wall_offset(time: i64, local: i64 -> i64) -> Option<i64> {
+    let result: Option<i64> = .None
+    for day in [-1i64, 0, 1] {
+        let probe = time + day * DAY_US
+        let offset = local(probe) - probe
+        if offset.abs() > 14 * 3600000000 || local(time - offset) != time { continue }
+        if result is .Some(prev) && prev != offset { return .None }
+        result = .Some(offset)
+    }
+    result
+}
+
+fn event_iso(value: i64, all_day: bool) -> str needs { Sources } {
+    if value <= 0 { return "" }
+    let date = std.time.format_date(civil(value / DAY_US))
+    if all_day { return date }
+    let .Some(offset) = (wall_offset(value) { utc => stamp(utc, false) }) else { return "" }
+    let sign = if offset < 0 { "-" } else { "+" }
+    let minutes = offset.abs() / 60000000
+    let hh = two((minutes / 60).to_u16())
+    let mm = two((minutes % 60).to_u16())
+    "${date}T${event_time(value, true)}:00$sign$hh:$mm"
+}
+
+fn create_event_args(entry: Entry, overlap: bool) -> (str, str) needs { Sources } {
+    let title = std.text.trim(entry.title)
+    if title.is_empty() || wide(title).len() > 201 { return ("", "Enter an event title of up to 200 characters.") }
+    if entry.start <= 0 || entry.end <= 0 { return ("", "Use YYYY-MM-DD and a 24-hour time such as 14:30.") }
+    if entry.end <= entry.start { return ("", "Choose an end after the start.") }
+    let start = event_iso(entry.start, entry.all_day)
+    let end = event_iso(entry.end, entry.all_day)
+    if start.is_empty() || end.is_empty() { return ("", "That time falls in a clock change. Choose another time.") }
+    let body = std.json.encode(std.text.trim(entry.body))
+    let location = std.json.encode(std.text.trim(entry.place))
+    let args = "{\"calendar\":\"primary\",\"title\":${std.json.encode(title)},\"description\":$body,\"location\":$location,\"start\":\"$start\",\"end\":\"$end\",\"allow_conflict\":$overlap}"
+    (move args, "")
+}
+
+fn rpc_payload(name: str, args: str, id: u64 = 1) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(name)},\"arguments\":$args}}"
+}
+
+const UNCONFIRMED: str = "Save unconfirmed. Check Google Calendar before retrying."
+
+fn calendar_ack(raw: str) -> str fails { std.json.Bad } {
+    let reply = std.json.Cursor.new(raw).field("result")?
+    let content = reply.field("content")?
+    let .Some(first) = content.next_elem()? else { return UNCONFIRMED }
+    let payload = first.field("text")?.as_str()?
+    if (reply.field("isError") ?? std.json.Cursor.new("false")).as_bool()? {
+        let lower = std.text.ascii_lower_str(payload)
+        if lower.contains("conflict") { return "Calendar conflict. Choose another time or allow overlap." }
+        if calendar_signin(lower) { return CALENDAR_LINK }
+        return UNCONFIRMED
+    }
+    let result = std.json.Cursor.new(payload)
+    if !result.field("success")?.as_bool()? || !result.field("created")?.as_bool()? ||
+        text_field(result.field("event")?, "event_id").is_empty() { return UNCONFIRMED }
+    ""
+}
+
+fn submit_event(root: str, key: str, args: str) -> str needs { Http } {
+    if key.is_empty() { return "Pair the Vivaldi AI Panel bridge first." }
+    let request = Request { root: root.clone(), path: "/api/mcp", token: key.clone(), local: true,
+        body: rpc_payload("vivaldi_create_event", args) }
+    defer request.token.zeroize()
+    let (status, text) = fetch(request)
+    if status == 401 || status == 403 || status == 429 { return status_issue(status, "Vivaldi") }
+    if status < 200 || status >= 300 { return UNCONFIRMED }
+    calendar_ack(text) ?? UNCONFIRMED
+}
+
+test "event wall times reject invalid dates and both kinds of daylight saving transition" {
+    let change = wall_time("2026-03-08", "07:00")
+    let hour: i64 = 3600000000
+    assert change > 0
+    assert wall_time("2026-02-29", "12:34") == 0
+    assert wall_time("2026-11-01", "24:00") == 0
+    let gap = wall_offset(change - 5 * hour) { t => t - (if t < change { 5 } else { 4 }) * hour }
+    let repeat = wall_offset(change - 5 * hour) { t => t - (if t < change { 4 } else { 5 }) * hour }
+    assert gap == .None && repeat == .None
+    assert (wall_offset(change) { t => t - 4 * hour }) == .Some(-4 * hour)
+}
+
+test "calendar create requires explicit confirmation and an event ID" {
+    let message = std.json.encode("{\"success\":true,\"created\":true,\"event\":{\"event_id\":\"abc\"}}")
+    let ack = "{\"result\":{\"content\":[{\"text\":$message}]}}"
+    assert calendar_ack(ack)? == ""
+    let missing = ack.replace("abc", "")
+    assert calendar_ack(missing)? == UNCONFIRMED
+    let conflict = "{\"result\":{\"isError\":true,\"content\":[{\"text\":\"conflict\"}]}}"
+    assert calendar_ack(conflict)?.contains("conflict")
+}

@@ -1,0 +1,108 @@
+namespace maple
+
+@repr(C) @derive(Copy)
+struct GraphicsStartup {
+    version: u32 = 1, debug: u64 = 0, no_thread: i32 = 0, no_external_codecs: i32 = 1
+}
+
+fn start_graphics() -> u64 needs { Gdi } {
+    let token = Handle {}
+    if Gdi.startup(mut token, GraphicsStartup {}, 0) == 0 { token.value } else { 0 }
+}
+
+// Convert COLORREF to a 32-bit DIB word. GDI+ also needs the opaque alpha byte.
+fn dib_rgb(color: u32) -> u32 {
+    ((color & 255) << 16) | (color & 0xff00) | (color >> 16)
+}
+
+// Only borrow the DC for a single shape, path or image. Preserve the clip set
+// by scrollable views and release Graphics before the next native GDI call.
+priv fn Canvas.graphics(c: Canvas) -> u64 needs { Gdi } {
+    let clip = Rect {}
+    if Gdi.clip_box(c.dc, mut clip) != 2 { return 0 }
+    let handle = Handle {}
+    if Gdi.graphics(c.dc, mut handle) != 0 { return 0 }
+    let g = handle.value
+    if Gdi.units(g, 2) != 0 || Gdi.bounds(g, clip.l, clip.t, clip.width(), clip.height(), 1) != 0 ||
+        Gdi.smoothing(g, 4) != 0 {
+        let _ = Gdi.end_graphics(g)
+        return 0
+    }
+    g
+}
+
+fn Canvas.smooth_round(c: Canvas, r: Rect, diameter: i32, color: u32) -> bool needs { Gdi } {
+    let d = std.num.min(diameter, std.num.min(r.width(), r.height()))
+    if d < 1 { return false }
+    let g = c.graphics()
+    if g == 0 { return false }
+    defer { let _ = Gdi.end_graphics(g) }
+    // Half-pixel offset keeps the straight boundaries on pixel edges.
+    let path = Handle {}
+    if Gdi.pixel_offset(g, 4) != 0 || Gdi.path(0, mut path) != 0 { return false }
+    defer { let _ = Gdi.delete_path(path.value) }
+    let brush = Handle {}
+    if Gdi.solid(0xff000000 | dib_rgb(color), mut brush) != 0 { return false }
+    defer { let _ = Gdi.delete_brush(brush.value) }
+    Gdi.arc(path.value, r.l, r.t, d, d, 180.0, 90.0) == 0 &&
+        Gdi.arc(path.value, r.r - d, r.t, d, d, 270.0, 90.0) == 0 &&
+        Gdi.arc(path.value, r.r - d, r.b - d, d, d, 0.0, 90.0) == 0 &&
+        Gdi.arc(path.value, r.l, r.b - d, d, d, 90.0, 90.0) == 0 &&
+        Gdi.close_figure(path.value) == 0 && Gdi.paint_path(g, brush.value, path.value) == 0
+}
+
+priv fn Canvas.smooth_lines(c: Canvas, xy: [i32], width: i32, color: u32) -> bool needs { Gdi } {
+    let g = c.graphics()
+    if g == 0 { return false }
+    defer { let _ = Gdi.end_graphics(g) }
+    let pen = Handle {}
+    if Gdi.stroke(0xff000000 | dib_rgb(color), width.to_f32(), 2, mut pen) != 0 { return false }
+    defer { let _ = Gdi.delete_pen(pen.value) }
+    let _ = Gdi.line_join(pen.value, 2)
+    Gdi.lines(g, pen.value, xy, (xy.len() / 2).to_i32()) == 0
+}
+
+// Each x,y pair is a GpPoint. Submit one path per connected run of samples.
+fn Canvas.trace(c: Canvas, xy: [i32], width: i32, color: u32) needs { Gdi } {
+    if xy.len() < 4 || xy.len() % 2 != 0 || c.smooth_lines(xy, width, color) { return }
+    let pen = Gdi.pen(0, width, color)
+    let old = Gdi.select(c.dc, pen)
+    let _ = Gdi.point(c.dc, xy[0], xy[1], 0)
+    for i in 1..(xy.len() / 2) { let _ = Gdi.line(c.dc, xy[2 * i], xy[2 * i + 1]) }
+    let _ = Gdi.select(c.dc, old)
+    let _ = Gdi.delete(pen)
+}
+
+fn Canvas.smooth_image(c: Canvas, p: Picture, r: Rect, x: i32, w: i32) -> bool needs { Gdi } {
+    if p.image == 0 || (w == r.width() && p.height == r.height()) { return false }
+    let g = c.graphics()
+    if g == 0 { return false }
+    defer { let _ = Gdi.end_graphics(g) }
+    // HighQualityBicubic filters the premultiplied color and coverage together.
+    Gdi.interpolation(g, 7) == 0 && Gdi.pixel_offset(g, 4) == 0 &&
+        Gdi.draw_image(g, p.image, r.l, r.t, r.width(), r.height(), x, 0, w, p.height, 2, 0, 0, 0) == 0
+}
+
+// A binary fill can look plausible at normal size. Check for real partial
+// coverage and exercise the transcript's clipping path on an offscreen DC.
+fn check_edges() -> bool needs { Gdi } {
+    for dpi in [96u32, 120, 144, 192] {
+        let c = canvas(px(100, dpi), px(48, dpi), dpi)
+        if c.dc == 0 { return false }
+        defer c.close()
+        c.fill(Rect { r: c.width, b: c.height }, 0)
+        let saved = Gdi.save_state(c.dc)
+        if saved == 0 || Gdi.clip(c.dc, 0, 0, px(50, dpi), c.height) == 0 { return false }
+        c.rounded(5, 5, 88, 39, 9, 0xffffff)
+        let _ = Gdi.restore_state(c.dc, saved)
+        if Gdi.pixel(c.dc, px(22, dpi), px(20, dpi)) != 0xffffff ||
+            Gdi.pixel(c.dc, px(51, dpi), px(20, dpi)) != 0 { return false }
+        let partial: u64 = 0
+        for i in 0..px(10, dpi).to_u64() {
+            let ink = Gdi.pixel(c.dc, px(5, dpi) + i.to_i32(), px(5, dpi))
+            if ink > 0 && ink < 0xffffff { partial += 1 }
+        }
+        if partial == 0 { return false }
+    }
+    true
+}

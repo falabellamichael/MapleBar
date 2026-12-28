@@ -1,0 +1,130 @@
+namespace maple
+
+fn test_hardware(script: str, dir: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Devices, Appearance }
+    fails { std.sys.IoError } {
+    if !script.replace("\\", "/").ends_with("/TestHardware.mjs") || !dir.replace("\\", "/").ends_with("/GPU-Fixture") ||
+        (std.sys.Fs.exists(dir) ?? true) { return 90 }
+    std.sys.Fs.create_dir(dir)?
+    let h = maple_helper(dir, Options {})
+    let (check, err) = driver_request(h, "check_voltage", "1110", || false, script)
+    if !err.is_empty() || !check.contains("No change") { return 91 }
+    let (applied, why) = driver_request(h, "set_voltage", "1110", || false, script)
+    if !why.is_empty() || !applied.contains("after write") { return 92 }
+    let (verified, error) = driver_request(h, "set_reset", "factory", || false, script)
+    if !error.is_empty() || !verified.contains("factory tuning verified") { return 93 }
+    let wrong = h.clone()
+    wrong.environment.push("MAPLE_TEST_GPU=refused")
+    if driver_request(wrong, "set_reset", "factory", || false, script).1.is_empty() { return 94 }
+    let (data, issue) = peak_run(h, dir, || false, script)
+    if !issue.is_empty() { std.sys.Stdio.write_out("$issue\n")?; return 95 }
+    for phrase in ["12.00 TFLOPS", "390.0 GB/s", "VRAM clock  Unavailable", "Fan  0 / 0 RPM", "2600 MHz core",
+        "1090 mV live", "174 W GPU", "1165 mV", "2264 MHz fast", "Power limit +15%"] {
+        if !data.contains(phrase) { std.sys.Stdio.write_out("Missing $phrase\n$data\n")?; return 96 }
+    }
+    if gpu_history(dir, "last_benchmark") != data { return 97 }
+    for mode in ["bad", "hot", "timeout", "cancel"] {
+        let sample = h.clone()
+        sample.environment.push("MAPLE_TEST_GPU=$mode")
+        let start = std.perf.now_ns()
+        let (_, failed) = peak_run(sample, dir, || mode == "cancel" && std.perf.now_ns() - start >= 450000000, script)
+        let expected = match mode { "bad" => "No complete", "hot" => "90 °C", "timeout" => "timed out", _ => "stopped" }
+        if !std.text.ascii_lower_str(failed).contains(std.text.ascii_lower_str(expected)) || std.sys.Fs.list(dir)?.len() != 2 ||
+            gpu_history(dir, "last_benchmark") != data { std.sys.Stdio.write_out("$mode error $failed\n")?; return 98 }
+    }
+    std.sys.Stdio.write_out("Simulated ADLX and clpeak passed. Verified reset re-read, fixed workload, sensor trace, cancellation, invalid score, timeout and 90 °C stop.\n")?
+    0
+}
+
+test "GPU commands use exact targets, units and complete benchmark phrases" {
+    for item in ["check max GPU clock 2614 MHz|check_max|2614", "set max GPU clock to 2400 MHz|set_max|2400",
+        "Set GPU voltage to 1100 mV|set_voltage|1100", "check VRAM clock 2248MHz|check_vram|2248",
+        "set GPU power limit to -2%|set_power|-2", "Set VRAM timing to fast|set_timing|fast",
+        "Check GPU reset|check_reset|factory", "Reset GPU tuning|set_reset|factory", "open Ryzen Master|open|open",
+        "System RAM|status|status", "Please check my GPU clock|status|status",
+        "Can you run a quick GPU benchmark?|benchmark|benchmark", "run a PC benchmark|benchmark|benchmark",
+        "show my GPU benchmark results|last_benchmark|last_benchmark", "last GPU benchmark|last_benchmark|last_benchmark",
+        "Compare GPU benchmarks|compare_benchmarks|compare_benchmarks", "GPU benchmark history|compare_benchmarks|compare_benchmarks"] {
+        let fields = std.text.split(item, "|")
+        let action = desktop_command(fields[0])
+        assert text_field(std.json.Cursor.new(action.args), "action") == fields[1] && action.args.contains(fields[2])
+    }
+    for text in ["Don't run a GPU benchmark", "don't benchmark my GPU", "don't compare GPU benchmarks", "show CPU benchmark",
+        "set max clock to 2400 MHz", "what should I set my GPU to?", "set GPU voltage to 1100", "reset GPU voltage",
+        "check GPU clock and reset all", "how do I run a GPU benchmark?", "run a whole system benchmark"] {
+        assert hardware_command(text).name.is_empty()
+    }
+}
+
+test "the earlier GPU reset spelling opens the same confirmed form without duplicating or weakening it" {
+    let tools = pc_tools()
+    let list = command_catalog(tools)
+    let run = ToolRun { automatic: true }
+    let .Some(index) = tool_index(tools, "pc_gpu") else { assert false; return }
+    for text in ["/gpu reset", "/gpu set reset", "/GPU SET RESET", "/gpu  set  reset"] {
+        let (entry, arg) = list.resolve(text)
+        assert entry.path == "gpu reset" && entry.operation == "set_reset" && arg.is_empty()
+        let form = tool_form(entry, tools[index], arg)
+        let (action, error) = form.bind(tools)
+        assert form.confirm && error.is_empty() && !run.pause_reason(action).is_empty()
+        assert action.args == "{\"action\":\"set_reset\",\"value\":\"factory\"}"
+    }
+    let (entry, arg) = list.resolve("/gpu set reset vram")
+    assert arg == "vram" && !tool_form(entry, tools[index], arg).error.is_empty()
+    assert list.resolve("/gpu set res").0.operation.is_empty()
+    assert list.search("/gpu").len() == 26 && list.search("/gpu set reset").len() == 1
+    assert command_catalog([]).resolve("/gpu set reset").0.tool.is_empty()
+}
+
+test "the catalog exposes all Radeon checks and writes and every write requires active review" {
+    let tools = pc_tools()
+    let list = command_catalog(tools)
+    assert list.search("/gpu").len() == 26 && list.search("/ram").len() == 2
+    let run = ToolRun { automatic: true }
+    let reset = proposal("{\"name\":\"pc_gpu\",\"arguments\":{\"action\":\"reset\"}}", tools)?
+    assert reset.args == "{\"action\":\"set_reset\",\"value\":\"factory\"}" && !run.pause_reason(reset).is_empty()
+    for args in ["{\"action\":\"reset\",\"mhz\":2200}", "{\"action\":\"set_reset\",\"value\":\"vram\"}",
+        "{\"action\":\"set_max\",\"value\":\"2100\",\"mhz\":2200}", "{\"action\":\"check_voltage\",\"mhz\":\"1110\"}",
+        "{\"action\":\"benchmark\",\"value\":\"--other\"}", "{\"action\":\"set_timing\",\"value\":\"random\"}",
+        "{\"action\":\"set_fan\",\"value\":\"30:70,50:50\"}", "{\"action\":\"set_vram\",\"mhz\":\"2200 --reset\"}"] {
+        assert proposal("{\"name\":\"pc_gpu\",\"arguments\":$args}", tools)?.name.is_empty()
+    }
+    for row in radeon_settings() {
+        let raw = match row.key { "fan" => "30:35,50:44,65:53,80:62,89:83", "preset" => "quiet", "timing" => "fast", "auto" => "gpu",
+            "zero" => "on", "power" => "-2", "reset" => "", _ => "2000" }
+        for write in [false, true] {
+            let verb = if write { "set" } else { "check" }
+            let command = if row.key == "reset" && write { "/gpu reset" } else { "/gpu $verb ${row.key} $raw" }
+            let (entry, data) = list.resolve(command)
+            let .Some(index) = tool_index(tools, "pc_gpu") else { assert false; return }
+            let form = tool_form(entry, tools[index], data)
+            let (action, error) = form.bind(tools)
+            assert error.is_empty() && form.confirm == write && action.name == "pc_gpu"
+            assert run.pause_reason(action).is_empty() != write
+        }
+    }
+    assert !run.pause_reason(hardware_command("GPU benchmark")).is_empty()
+}
+
+test "scores separate absent memory clock from a valid zero and reject incomplete sensor data" {
+    assert score_filename("RX6750XT-20261221-192045-303.json")
+    assert !score_filename("RX6750XT-20261221-192045-303.running.json")
+    let sample = GpuScore {}
+    let data = "{\"Millivolts\":1135,\"Temperature\":40,\"Hotspot\":60,\"Count\":4,\"Readings\":[{\"VramMHz\":120},{\"VramMHz\":2250},{\"VramMHz\":null},{\"VramMHz\":0}]}".replace("{\"VramMHz\"", "{\"Temperature\":40,\"Hotspot\":60,\"FanRpm\":0,\"VramMHz\"")
+    assert !sample.add_trace(data.replace("\"Count\":4", "\"Count\":2"))?
+    assert sample.add_trace(data)?
+    let report = sample.metrics()
+    assert report.contains("VRAM clock  1185 / 2250 MHz") && report.contains("2 of 4 samples") && report.contains("Fan  0 / 0 RPM")
+    let older = GpuScore {}
+    assert older.add_trace("{\"Millivolts\":1135,\"Temperature\":40,\"Hotspot\":60,\"Count\":4}")?
+    assert older.metrics().contains("No detailed sensor trace")
+    assert compare_scores([sample.clone(), older.clone()]).contains("Older runs lack full tuning settings")
+    let device = "  vulkan:0   AMD Radeon RX 6750 XT [Discrete GPU]"
+    assert peak_device(device) == "vulkan:0" && peak_device("$device\n$device").is_empty()
+    assert !thermal_issue("Hotspot 90 C\nTemperature 50 C").is_empty() && !thermal_issue("Temperature 50 C").is_empty()
+    assert thermal_issue("Hotspot 89.9 C\nTemperature 50 C").is_empty()
+    let trace = GpuTrace {}
+    trace.sample("Sample time 110 ms\nHotspot 52 C\nTemperature 40 C", 100)
+    trace.sample("Sample time 110 ms\nHotspot 57 C\nTemperature 40 C", 200)
+    assert trace.rows.len() == 1 && trace.peak == 52.0
+    assert memory_modules([1u8, 2, 3]).is_empty()
+}

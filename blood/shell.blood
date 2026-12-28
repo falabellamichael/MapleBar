@@ -1,0 +1,218 @@
+namespace maple
+
+@repr(C)
+struct Number { value: u32 = 0 }
+@repr(C)
+struct FileTime { value: u64 = 0 }
+@repr(C)
+struct Point { x: i32 = 0, y: i32 = 0 }
+
+extern service Shell {
+    fn foreground() -> u64 = "GetForegroundWindow";
+    fn any_window(parent: u64, after: u64, class_name: u64, title: u64) -> u64 = "FindWindowExW";
+    fn related(h: u64, relation: u32) -> u64 = "GetWindow";
+    fn zoomed(h: u64) -> i32 = "IsZoomed";
+    fn exists(h: u64) -> i32 = "IsWindow";
+    fn show_async(h: u64, how: i32) -> i32 = "ShowWindowAsync";
+    fn desktop() -> u64 = "GetDesktopWindow";
+    fn shell() -> u64 = "GetShellWindow";
+    fn focus(h: u64) -> u64 = "SetFocus";
+    fn activate(h: u64) -> i32 = "SetForegroundWindow";
+    fn capture(h: u64) -> u64 = "SetCapture";
+    fn release() -> i32 = "ReleaseCapture";
+    fn cursor(mut pos: Point) -> i32 = "GetCursorPos";
+    fn key_state(key: i32) -> i16 = "GetKeyState";
+    fn visible(h: u64) -> i32 = "IsWindowVisible";
+    fn iconic(h: u64) -> i32 = "IsIconic";
+    fn monitor(h: u64, flags: u32) -> u64 = "MonitorFromWindow";
+    fn next(parent: u64, after: u64, @ptr class_name: [u16], title: u64) -> u64 = "FindWindowExW";
+    fn class(h: u64, @ptr mut name: [u16], n: i32) -> i32 = "GetClassNameW";
+    fn process(h: u64, mut pid: Number) -> u32 = "GetWindowThreadProcessId";
+    fn pid() -> u32 = "GetCurrentProcessId";
+    fn open_process(rights: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn image(process: u64, flags: u32, @ptr mut path: [u16], mut n: Number) -> i32 = "QueryFullProcessImageNameW";
+    fn times(process: u64, mut created: FileTime, mut ended: FileTime,
+        mut kernel: FileTime, mut user: FileTime) -> i32 = "GetProcessTimes";
+    fn attribute(h: u64, key: u32, @ptr mut data: [i32], size: u32) -> i32 = "DwmGetWindowAttribute";
+    fn set_attribute(h: u64, key: u32, @ptr data: [i32], size: u32) -> i32 = "DwmSetWindowAttribute";
+    fn set_work(action: u32, param: u32, mut r: Rect, flags: u32) -> i32 = "SystemParametersInfoW";
+    fn notify(h: u64, msg: u32, w: u64, l: u64) -> i32 = "SendNotifyMessageW";
+    fn tick() -> u64 = "GetTickCount64";
+    fn launch_in(h: u64, verb: u64, @ptr file: [u16], params: u64, @ptr cwd: [u16], show: i32) -> i64 = "ShellExecuteW";
+    fn launch(h: u64, verb: u64, @ptr file: [u16], params: u64, cwd: u64, show: i32) -> i64 = "ShellExecuteW";
+}
+
+@derive(Copy, Eq)
+struct Tray { h: u64 = 0, pid: u32 = 0, created: u64 = 0 }
+
+priv fn owner(h: u64) -> (str, Tray) needs { Shell, Win } {
+    let pid = Number {}
+    if h == 0 || Shell.process(h, mut pid) == 0 { return ("", Tray {}) }
+    let handle = Shell.open_process(0x1000, 0, pid.value)
+    if handle == 0 { return ("", Tray {}) }
+    defer { let _ = Win.close(handle) }
+    let buf = Vec.filled<u16>(1024, 0)
+    let n = Number { value: 1024 }
+    if Shell.image(handle, 0, mut buf, mut n) == 0 { return ("", Tray {}) }
+    let name = std.sys.utf16_slice_to_utf8(buf[..n.value.to_u64()]) ?? ""
+    let created = FileTime {}
+    let ended = FileTime {}
+    let kernel = FileTime {}
+    let user = FileTime {}
+    let _ = Shell.times(handle, mut created, mut ended, mut kernel, mut user)
+    (std.text.ascii_lower_str(name), Tray { h, pid: pid.value, created: created.value })
+}
+
+fn explorer_tray() -> Tray needs { Win, Shell } {
+    let after: u64 = 0
+    let cls = wide("Shell_TrayWnd")
+    for _ in 0..128 {
+        after = Shell.next(0, after, cls, 0)
+        if after == 0 { break }
+        let (path, id) = owner(after)
+        if path.ends_with("\\explorer.exe") { return id }
+    }
+    Tray {}
+}
+
+fn rusty_shell() -> bool needs { Win, Shell } {
+    let tray = Shell.next(0, 0, wide("Shell_TrayWnd"), 0)
+    if !owner(tray).0.ends_with("\\rustyfiles.exe") { return false }
+    let window = Shell.shell()
+    if window == 0 { return true }
+    let id = owner(window).0
+    id.ends_with("\\rustyfiles.exe") || id.ends_with("\\shellappruntime.exe")
+}
+
+fn primary_fullscreen() -> bool needs { Win, Shell } {
+    let h = Shell.foreground()
+    if h == 0 || h == Shell.desktop() || h == Shell.shell() || Shell.visible(h) == 0 ||
+        Shell.iconic(h) != 0 || Shell.monitor(h, 0) != Win.monitor(0, 1) { return false }
+    let pid = Number {}
+    if Shell.process(h, mut pid) == 0 || pid.value == Shell.pid() || (Win.get_long(h, -20) & 32) != 0 { return false }
+    let values = [0i32, 0, 0, 0]
+    if Shell.attribute(h, 14, mut values, 4) == 0 && values[0] != 0 { return false }
+    let name = Vec.filled<u16>(128, 0)
+    let n = Shell.class(h, mut name, 128)
+    let cls = std.sys.utf16_slice_to_utf8(name[..n.to_u64()]) ?? ""
+    if cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" { return false }
+    if cls == "GPUI::Window" && owner(h).0.ends_with("\\rustyfiles.exe") { return false }
+    let frame = Rect {}
+    if Shell.attribute(h, 9, mut values, 16) == 0 {
+        frame = Rect { l: values[0], t: values[1], r: values[2], b: values[3] }
+    } else if Win.rect(h, mut frame) == 0 { return false }
+    let s = display().screen
+    frame.l <= s.l && frame.t <= s.t && frame.r >= s.r && frame.b >= s.b
+}
+
+fn position(h: u64, target: Rect, behind: bool, force: bool = false) needs { Win, Shell } {
+    if h == 0 || target.width() <= 0 || target.height() <= 0 { return }
+    let actual = Rect {}
+    let _ = Win.rect(h, mut actual)
+    let order: i64 = if behind { 1 } else { -1 }
+    let topmost = (Win.get_long(h, -20) & 8) != 0
+    if Shell.iconic(h) != 0 { let _ = Win.show(h, 4) }
+    if actual != target || force || topmost == behind {
+        let _ = Win.position(h, order, target.l, target.t, target.width(), target.height(), 0x10)
+    }
+}
+
+fn tool_window(atom: u64, title: str, parent: u64) -> u64 needs { Win, Shell } {
+    let h = new_window(atom, title, parent)
+    if h != 0 {
+        let _ = Shell.set_attribute(h, 33, [1i32], 4)
+        let _ = Shell.set_attribute(h, 34, [-2i32], 4)
+    }
+    h
+}
+
+struct Dock {
+    window: u64, edge: Edge, callback: u32, registered: bool = false, rusty: bool = false,
+    slot: Rect = Rect {}, current: Rect = Rect {}, tray: Tray = Tray {}, failures: u32 = 0,
+    reasserts: u32 = 0, next_attempt: u64 = 0, refresh: bool = false
+}
+
+fn Dock.data(d: Dock) -> BarData {
+    BarData { window: d.window, callback: d.callback, side: edge_code(d.edge) }
+}
+
+fn Dock.unregister(mut d: Dock) needs { Win } {
+    if d.registered {
+        let data = d.data()
+        let _ = Win.appbar(1, mut data)
+    }
+    d.registered = false
+    d.rusty = false
+    d.slot = Rect {}
+    d.reasserts = 0
+    d.next_attempt = 0
+    d.failures = 0
+    d.tray = Tray {}
+}
+
+fn Dock.restarted(mut d: Dock, work: Rect) needs { Win, Shell } {
+    d.reasserts = 0
+    if d.rusty && !rusty_shell() { d.rusty = false }
+    if d.registered && (d.tray.h == 0 || d.tray != explorer_tray()) &&
+        (d.slot.width() == 0 || !reserved(d.edge, d.slot, work)) {
+        d.registered = false
+        d.slot = Rect {}
+        d.refresh = true
+    }
+    d.next_attempt = 0
+}
+
+fn Dock.attach(mut d: Dock, now: u64) needs { Win, Shell } {
+    if d.window == 0 || d.registered || d.rusty || now < d.next_attempt { return }
+    let data = d.data()
+    let ok = Win.appbar(0, mut data) != 0
+    if !ok && d.refresh {
+        let _ = Win.appbar(1, mut data)
+        ok = Win.appbar(0, mut data) != 0
+    }
+    if ok {
+        d.tray = explorer_tray()
+        d.registered = true
+        d.refresh = false
+        d.failures = 0
+    } else if rusty_shell() { d.rusty = true }
+    else {
+        d.refresh = true
+        d.failures += 1
+        d.next_attempt = now + (if d.failures < 8 { 100 } else { 2000 })
+    }
+}
+
+fn Dock.place(mut d: Dock, pinned: i32, behind: bool, force: bool) needs { Win, Shell } {
+    if d.window == 0 || d.rusty { return }
+    let info = display()
+    let dpi = Win.dpi(d.window)
+    let data = d.data()
+    data.area = reservation(d.edge, info.screen, info.screen, dpi, pinned)
+    if d.registered {
+        let _ = Win.appbar(2, mut data)
+        data.area = reservation(d.edge, data.area, info.work, dpi, pinned)
+        let changed = d.slot != data.area
+        let missing = !reserved(d.edge, data.area, info.work)
+        if changed || force || !missing { d.reasserts = 0 }
+        if changed || force || (missing && d.reasserts < 3) {
+            if !changed { d.reasserts += 1 }
+            let _ = Win.appbar(3, mut data)
+            d.slot = data.area
+        }
+    } else {
+        data.area = reservation(d.edge, info.work, info.work, dpi, pinned)
+    }
+    d.current = rail_rect(d.edge, data.area, dpi)
+    position(d.window, d.current, behind, force)
+}
+
+fn rusty_fit(mut claim: WorkClaim, top: i32, left: i32, right: i32) -> Rect needs { Win, Shell } {
+    let work = display().work
+    claim_area(mut claim, work, top, left, right, Shell.tick()) { rect =>
+        let target = rect
+        if !rusty_shell() || Shell.set_work(0x002f, 0, mut target, 0) == 0 { return false }
+        let _ = Shell.notify(0xffff, 0x001a, 0x002f, 0)
+        true
+    }
+}

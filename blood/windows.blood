@@ -1,0 +1,180 @@
+namespace maple
+
+struct AppWindow { id: Tray, name: str, state: str }
+struct WindowAction {
+    ticket: u64 = 0, provider: i32 = 0, window: Tray = Tray {}, verb: str = "",
+    name: str = "", until: u64 = 0, focus_due: u64 = 0
+}
+
+fn exact_app(app: str) -> bool {
+    if !safe_label(app) || wide(app).len() > 129 || app == "." || app == ".." { return false }
+    for c in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"] { if app.contains(c) { return false } }
+    true
+}
+
+fn find_link(dir: str, expected: str, levels: u64) -> str needs { std.sys.Fs } {
+    let .Ok(list) = try std.sys.Fs.list(dir) else { return "" }
+    for item in list {
+        if item.kind == .File && std.text.lower(item.name) == expected { return std.path.join(dir, item.name) }
+    }
+    if levels == 0 { return "" }
+    for item in list {
+        if item.kind != .Dir || item.name == "." || item.name == ".." { continue }
+        let path = std.path.join(dir, item.name)
+        let .Ok(info) = try std.sys.Fs.lstat(path) else { continue }
+        if info.kind != .Dir { continue }
+        let found = find_link(path, expected, levels - 1)
+        if !found.is_empty() { return move found }
+    }
+    ""
+}
+
+fn app_target(app: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if !exact_app(app) { return "" }
+    let name = std.text.lower(app)
+    if name == "file explorer" { return std.os.env("USERPROFILE") ?? "" }
+    if name == "settings" { return "ms-settings:" }
+    if name == "spotify" { return "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify" }
+    if name == "task manager" || name == "amd software" {
+        let task = name == "task manager"
+        let root = std.os.env(if task { "SystemRoot" } else { "ProgramFiles" }) ?? ""
+        if root.is_empty() { return "" }
+        return std.path.join(root, if task { "System32/Taskmgr.exe" } else { "AMD/CNext/CNext/RadeonSoftware.exe" })
+    }
+    let expected = "$name.lnk"
+    for key in ["APPDATA", "ProgramData"] {
+        let base = std.os.env(key) ?? ""
+        if base.is_empty() { continue }
+        let root = std.path.join(base, "Microsoft/Windows/Start Menu/Programs")
+        let path = find_link(root, expected, 5)
+        if !path.is_empty() { return move path }
+    }
+    ""
+}
+
+fn start_app(h: u64, app: str) -> str needs { Shell, std.sys.Fs, std.sys.Env } {
+    let path = app_target(app)
+    if path.is_empty() { return "No matching Start shortcut. Provide an exact application name." }
+    let target = wide(path.replace("/", "\\"))
+    if Shell.launch(h, 0, target, 0, 0, 1) <= 32 { return "Windows could not launch $app." }
+    "Windows received the request to open $app."
+}
+
+fn process_key(input: str) -> str {
+    let key = std.text.lower(std.text.trim(input))
+    if key.ends_with(".exe") { key[..key.len() - 4].clone() } else { move key }
+}
+
+fn app_windows(name: str, pid: u32) -> Vec<AppWindow> needs { Win, Shell } {
+    let windows: Vec<AppWindow> = []
+    let seen: Map<u32, bool> = []
+    let h: u64 = 0
+    for _ in 0..4096 {
+        h = Shell.any_window(0, h, 0, 0)
+        if h == 0 { break }
+        if Shell.visible(h) == 0 || Shell.related(h, 4) != 0 { continue }
+        let process = Number {}
+        if Shell.process(h, mut process) == 0 || process.value == Shell.pid() || seen.contains(process.value) ||
+            (pid != 0 && pid != process.value) { continue }
+        let (file, identity) = owner(h)
+        if file.is_empty() || identity.pid != process.value || identity.created == 0 { continue }
+        let key = process_key(std.path.file_name(file.replace("\\", "/")) ?? "")
+        if key.is_empty() || (!name.is_empty() && name != key) { continue }
+        seen.insert(identity.pid, true)
+        let state = if Shell.iconic(h) != 0 { "minimized" } else if Shell.zoomed(h) != 0 { "maximized" } else { "normal" }
+        windows.push(AppWindow { id: identity, name: move key, state: move state })
+    }
+    windows.sort_by_key() { item => item.name.clone() }
+    move windows
+}
+
+fn window_list(list: Vec<AppWindow>, apps: bool) -> str {
+    let lines: Vec<str> = []
+    let last = ""
+    for item in list {
+        if apps {
+            if last == item.name { continue }
+            last = item.name.clone()
+            lines.push(item.name.clone())
+        } else { lines.push("${item.name}  ·  PID ${item.id.pid}  ·  ${item.state}") }
+    }
+    if lines.is_empty() { return "No matching windows." }
+    std.text.join(lines, if apps { ", " } else { "\n" })
+}
+
+fn Desktop.window_tool(mut app: Desktop, apps: bool, args: std.json.Cursor, ticket: u64) -> ToolOutcome needs { Win, Shell } {
+    let key = process_key(text_field(args, "app"))
+    let verb = std.text.ascii_lower_str(text_field(args, "action"))
+    let pid: u32 = 0
+    if (try args.field("pid")) is .Ok(value) {
+        let n = value.as_u64() ?? (std.num.parse_u64(text_field(args, "pid")) ?? 0)
+        if n == 0 || n > 4294967295 { return .Failure("Invalid process ID.") }
+        pid = n.to_u32()
+    }
+    let list = app_windows(key, pid)
+    if apps || verb == "" || verb == "list" {
+        return .Value(window_list(list, apps))
+    }
+    if app.window_action.ticket != 0 { return .Failure("Another window action is pending.") }
+    if list.len() != 1 || (key.is_empty() && pid == 0) {
+        return .Failure("Use one exact app or PID from the window list.")
+    }
+    let w = list[0]
+    let hwnd = w.id.h
+    if owner(hwnd).1 != w.id { return .Failure("The window changed. List windows again.") }
+    let due: u64 = 0
+    let now = Shell.tick()
+    match verb {
+        "minimize" => { let _ = Shell.show_async(hwnd, 6) },
+        "maximize" => { let _ = Shell.show_async(hwnd, 3) },
+        "restore" => { let _ = Shell.show_async(hwnd, 9) },
+        "focus" => {
+            if Shell.iconic(hwnd) != 0 { let _ = Shell.show_async(hwnd, 9); due = now + 120 }
+            else { let _ = Shell.activate(hwnd) }
+        },
+        "close" => {
+            if Win.post(hwnd, 0x10, 0, 0) == 0 { return .Failure("Close request rejected.") }
+        },
+        _ => { return .Failure("Unknown window action.") }
+    }
+    app.window_action = WindowAction { ticket, provider: app.chats.active, window: w.id, verb: move verb, name: w.name.clone(),
+        until: now + 1100, focus_due: due }
+    .Later
+}
+
+fn Desktop.confirm_window(mut app: Desktop, now: u64) needs { Win, Shell } {
+    let task = app.window_action
+    let h = task.window.h
+    let open = Shell.exists(h) != 0
+    let same = open && owner(h).1 == task.window
+    if same && task.focus_due != 0 && now >= task.focus_due {
+        let _ = Shell.activate(h)
+        app.window_action.focus_due = 0
+        return
+    }
+    let ok = if task.verb == "close" { !open } else { same && match task.verb {
+        "focus" => Shell.foreground() == h,
+        "minimize" => Shell.iconic(h) != 0,
+        "maximize" => Shell.zoomed(h) != 0,
+        _ => Shell.iconic(h) == 0 && Shell.zoomed(h) == 0
+    } }
+    if !ok && now < task.until { return }
+    let value = if ok { "Verified ${task.verb} for ${task.name}, PID ${task.window.pid}." }
+        else { "Windows did not confirm the change. Check for a save dialog or a focus restriction." }
+    if ok { app.chats.threads[task.provider.to_u64()].finish_action(task.ticket, value, "") }
+    else { app.chats.threads[task.provider.to_u64()].finish_action(task.ticket, "", value) }
+    app.window_action = WindowAction {}
+    app.dirty = true
+}
+
+test "app resolution uses exact names and limited Start folder depth" {
+    for name in ["", "../Demo", "C:\\Program.exe", "https://test", "app | more", "a*"] { assert !exact_app(name) }
+    assert exact_app("AMD Software") && process_key("Example.EXE") == "example"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/start/Group")?
+        std.sys.write_text("/start/Group/One.lnk", "")?
+        assert find_link("/start", "one.lnk", 0).is_empty()
+        assert find_link("/start", "one.lnk", 1) == "/start/Group/One.lnk"
+        assert find_link("/start", "on.lnk", 5).is_empty()
+    }
+}

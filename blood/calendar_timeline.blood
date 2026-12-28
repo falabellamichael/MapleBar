@@ -1,0 +1,302 @@
+namespace maple
+
+// Agenda rectangles are logical until registration. Keep the marker, time
+// column and event card together as one keyboard and mouse target.
+priv fn daybook_hit(mut v: Planner, r: Rect, action: Nav, dpi: u32) -> bool {
+    let hot = v.focus == v.buttons.len().to_i32()
+    v.buttons.push(Target { r: r.pixels(dpi), action })
+    hot
+}
+
+priv fn daybook_icon(mut v: Planner, c: Canvas, p: Palette, x: i32, y: i32, action: Nav, glyph: u16, enabled: bool) needs { Gdi } {
+    let r = Rect { l: x, r: x + 30, t: y, b: y + 30 }
+    let hot = enabled && daybook_hit(mut v, r, action, c.dpi)
+    if hot { c.rounded(r.l, r.t, r.r, r.b, 9, p.tint) }
+    c.chat_icon(r, glyph, if enabled { p.accent } else { calendar_blend(p.panel, p.soft, 44) }, 13)
+}
+
+priv fn daybook_heading(a: Agenda) -> str {
+    if a.selected == 0 { return if a.month == month_start(a.today) { "Up next" } else { "This month" } }
+    if a.selected != a.today && a.selected != a.today + 1 { return short_date(a.selected) }
+    let d = civil(a.selected)
+    let day = if a.selected == a.today { "Today" } else { "Tomorrow" }
+    "$day  ·  ${d.day.to_i32()} ${std.time.month_short(d.month)}"
+}
+
+// Day spans end at an exclusive boundary. For timed events crossing
+// midnight, show both dates instead of suggesting a negative duration.
+priv fn daybook_span(e: Entry) -> str {
+    if e.end <= e.start { return "" }
+    if e.all_day {
+        let days = (e.end - 1) / DAY_US - e.start / DAY_US + 1
+        return if days > 1 { "$days days" } else { "" }
+    }
+    if e.end / DAY_US != e.start / DAY_US { return "Ends ${short_date(e.end / DAY_US)}" }
+    let minutes = (e.end - e.start) / 60000000
+    if minutes == 0 { return "<1 min" }
+    if minutes < 60 { return "$minutes min" }
+    if minutes % 60 == 0 { return "${minutes / 60} hr" }
+    "${minutes / 60} hr ${minutes % 60} min"
+}
+
+priv fn daybook_live(e: Entry, now: i64) -> bool {
+    !e.all_day && e.start <= now && now < e.end
+}
+
+priv fn daybook_date(day: i64, today: i64) -> str {
+    if day == today { return "Today" }
+    if day == today + 1 { return "Tomorrow" }
+    let date = civil(day)
+    "${date.day.to_i32()} ${std.time.month_short(date.month)}"
+}
+
+priv fn daybook_meta(e: Entry, selected: i64) -> str {
+    let span = daybook_span(e)
+    if selected != 0 && selected != e.start / DAY_US {
+        span = "From ${short_date(e.start / DAY_US)}"
+    }
+    if !e.place.is_empty() {
+        if !span.is_empty() { span.push("   ·   ") }
+        span.push(e.place)
+    }
+    move span
+}
+
+priv fn daybook_entry(v: Planner, c: Canvas, p: Palette, r: Rect, index: u64,
+                      hour24: bool, hot: bool) needs { Gdi } {
+    let e = v.data.items[index]
+    let d = c.dpi
+    let ink = calendar_ink(p, index)
+    let day = e.start / DAY_US
+    let live = daybook_live(e, v.data.now)
+    let line = if r.width() > 435 { 104i32 } else { 95i32 }
+    let left = line + 12
+    let mid = (r.t + r.b) / 2
+    let selected = v.data.selected
+    let top = if e.all_day { "All day" } else { event_time(e.start, hour24) }
+    let below = if selected == 0 { daybook_date(day, v.data.today) }
+        else if !e.all_day && e.end > e.start { event_time(e.end, hour24) } else { "" }
+    let center = if below.is_empty() { mid } else { mid - 9 }
+    c.label(scaled(r.l, center - 11, line - 11, center + 10, d), top, if live { ink } else { p.text }, 13, 2)
+    if !below.is_empty() {
+        c.label(scaled(r.l, mid + 1, line - 11, mid + 20, d), below, p.soft, 12, 2, false, false)
+    }
+    if live { c.rounded(line - 8, mid - 8, line + 8, mid + 8, 8, calendar_blend(p.panel, ink, 24)) }
+    c.rounded(line - 6, mid - 6, line + 6, mid + 6, 6, p.panel)
+    c.rounded(line - 4, mid - 4, line + 4, mid + 4, 4, ink)
+
+    let tint = calendar_blend(p.panel, ink, if live { 16 } else { 8 })
+    if hot { c.rounded(left, r.t, r.r, r.b, 11, ink) }
+    let pad = if hot { 1i32 } else { 0i32 }
+    c.rounded(left + pad, r.t + pad, r.r - pad, r.b - pad, 10, if hot { calendar_blend(tint, ink, 9) } else { tint })
+    let meta = daybook_meta(e, selected)
+    let title = if meta.is_empty() { mid } else { mid - 9 }
+    let end = if live { r.r - 56 } else { r.r - 26 }
+    c.label(scaled(left + 12, title - 12, end, title + 11, d), e.title, p.text, if r.height() >= 60 { 15 } else { 14 }, 0)
+    if !meta.is_empty() {
+        c.label(scaled(left + 12, mid + 1, r.r - 25, mid + 20, d), meta, p.soft, 12, 0, false, false)
+    }
+    if live {
+        c.rounded(r.r - 51, title - 9, r.r - 10, title + 9, 9, ink)
+        c.label(scaled(r.r - 51, title - 10, r.r - 10, title + 9, d), "NOW", p.panel, 10, 1)
+    } else {
+        c.chat_icon(Rect { l: r.r - 25, r: r.r - 6, t: r.t, b: r.b }, 0xe76c, if hot { ink } else { p.soft }, 10)
+    }
+}
+
+priv fn daybook_empty(mut v: Planner, c: Canvas, p: Palette, width: i32, y: i32, bottom: i32) needs { Gdi } {
+    let box = Rect { l: 18, r: width - 18, t: y, b: std.num.min(bottom - 4, y + 92) }
+    let mid = (box.t + box.b) / 2
+    if !v.data.error.is_empty() || v.waiting {
+        let loading = v.waiting || v.data.error == "Reading Vivaldi…"
+        let hot = !loading && daybook_hit(mut v, box, .Refresh, c.dpi)
+        c.rounded(box.l, box.t, box.r, box.b, 12, if hot { p.tint } else { p.well })
+        c.chat_icon(Rect { l: 22, r: 60, t: box.t, b: box.b }, if loading { 0xe823 } else { 0xe72c }, p.accent, 16)
+        let message = if loading { "Reading Vivaldi…" } else { v.data.error.clone() }
+        c.paragraph(scaled(62, mid - 15, box.r - 11, box.b - 2, c.dpi), message, p.soft, 13)
+        return
+    }
+    let hot = daybook_hit(mut v, box, .Compose(-1), c.dpi)
+    c.rounded(box.l, box.t, box.r, box.b, 12, if hot { p.tint } else { p.well })
+    let scope = if v.data.selected > 0 { "Your day is open" }
+        else if v.data.month == month_start(v.data.today) { "No upcoming events" } else { "No events this month" }
+    c.label(scaled(32, mid - 13, box.r - 106, mid + 13, c.dpi), scope, p.text, 13, 0)
+    c.rounded(box.r - 101, mid - 16, box.r - 10, mid + 16, 16, if hot { p.accent } else { p.panel })
+    c.label(scaled(box.r - 101, mid - 16, box.r - 10, mid + 16, c.dpi), "+  Add event", if hot { p.panel } else { p.accent }, 13, 1)
+}
+
+// Measure with the same font, physical width and DrawText wrapping rules
+// used for painting. A zero-height box requests a layout pass.
+priv fn daybook_block(c: Canvas, box: Rect, value: str, size: i32, color: u32) -> i32 needs { Gdi } {
+    if value.is_empty() { return 0 }
+    let font = Gdi.font(-px(size, c.dpi), 0, 0, 0, if size >= 18 { 700 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+    let old = Gdi.select(c.dc, font)
+    defer { let _ = Gdi.select(c.dc, old); let _ = Gdi.delete(font) }
+    let text = box.pixels(c.dpi)
+    let _ = Gdi.color(c.dc, color)
+    let flags: u32 = if box.height() == 0 { 0x2c50 } else { 0x2850 }
+    let _ = Gdi.text(c.dc, wide(value), -1, mut text, flags)
+    logical(text.height(), c.dpi) + 3
+}
+
+priv fn daybook_detail(mut v: Planner, c: Canvas, p: Palette, w: i32, y: i32, bottom: i32, hour24: bool) needs { Gdi } {
+    let index = v.data.detail.to_u64()
+    let e = v.data.items[index]
+    let date = civil(e.start / DAY_US)
+    let d = c.dpi
+    let ink = calendar_ink(p, index)
+    let title = Rect { l: 104, r: w - 35 }
+    let clock = Rect { l: 58, r: w - 27 }
+    let place = clock
+    let body = Rect { l: 23, r: w - 27 }
+    let timing = e.when(.Events, hour24)
+    let length = daybook_span(e)
+    if !length.is_empty() && (e.all_day || e.start / DAY_US == e.end / DAY_US) { timing.push("  ·  $length") }
+    let title_h = daybook_block(c, title, e.title, 20, p.text)
+    let card = std.num.max(98i32, title_h + 56)
+    let clock_h = daybook_block(c, clock, timing, 14, p.text)
+    let place_h = daybook_block(c, place, e.place, 14, p.text)
+    let body_h = daybook_block(c, body, e.body, 14, p.text)
+    let viewport = bottom - y - 49
+    let content = card + 24 + clock_h + (if place_h > 0 { place_h + 17 } else { 0 }) +
+        (if body_h > 0 { body_h + 57 } else { 0 }) + 12
+    v.detail_limit = std.num.max(0i32, content - viewport)
+    v.detail_scroll = std.num.clamp(v.detail_scroll, 0, v.detail_limit)
+    let back = Rect { l: 18, r: 114, t: y, b: y + 32 }
+    let hot = daybook_hit(mut v, back, .Back, d)
+    c.rounded(18, y, 114, y + 32, 16, if hot { p.tint } else { p.well })
+    c.chat_icon(Rect { l: 22, t: y, r: 51, b: y + 32 }, 0xe72b, p.accent, 13)
+    c.label(scaled(51, y, 109, y + 32, d), "Agenda", p.accent, 13, 0)
+    let right = if v.detail_limit > 0 { w - 95 } else { w - 20 }
+    if daybook_live(e, v.data.now) {
+        c.label(scaled(118, y, right, y + 32, d), "Happening now", ink, 12, 2)
+    }
+    if v.detail_limit > 0 {
+        let jump = std.num.max(18i32, viewport - 32)
+        let up = v.detail_scroll > 0
+        let down = v.detail_scroll < v.detail_limit
+        daybook_icon(mut v, c, p, w - 82, y, .DetailScroll(-jump), 0xe70e, up)
+        daybook_icon(mut v, c, p, w - 48, y, .DetailScroll(jump), 0xe70d, down)
+        let thumb = std.num.clamp(viewport * viewport / content, 16, viewport)
+        let track = y + 42 + ((viewport - thumb).to_i64() * v.detail_scroll.to_i64() / v.detail_limit.to_i64()).to_i32()
+        c.rounded(w - 21, track, w - 18, track + thumb, 2, p.soft)
+    }
+
+    let state = Gdi.save_state(c.dc)
+    if state == 0 { return }
+    defer { let _ = Gdi.restore_state(c.dc, state) }
+    let _ = Gdi.clip(c.dc, px(18, d), px(y + 42, d), px(w - 23, d), px(bottom - 7, d))
+    let top = y + 42 - v.detail_scroll
+    c.rounded(18, top, w - 24, top + card, 14, calendar_blend(p.panel, ink, 10))
+    c.rounded(31, top + 16, 89, top + 80, 11, ink)
+    c.label(scaled(31, top + 21, 89, top + 42, d), std.text.upper(std.time.month_short(date.month)), p.panel, 12, 1)
+    c.label(scaled(31, top + 38, 89, top + 75, d), "${date.day.to_i32()}", p.panel, 25, 1)
+    let date_line = "${std.time.weekday_long(std.time.weekday(date))}   ·   ${date.year}"
+    c.label(scaled(title.l, top + 13, title.r, top + 34, d), date_line, ink, 13, 0)
+    title.t = top + 38
+    title.b = title.t + title_h
+    let _ = daybook_block(c, title, e.title, 20, p.text)
+    clock.t = top + card + 24
+    clock.b = clock.t + clock_h
+    c.chat_icon(Rect { l: 19, r: 49, t: clock.t, b: clock.t + 19 }, 0xe823, ink, 16)
+    let _ = daybook_block(c, clock, timing, 14, p.text)
+    let next = clock.b
+    if place_h > 0 {
+        place.t = next + 17
+        place.b = place.t + place_h
+        c.chat_icon(Rect { l: 19, r: 49, t: place.t, b: place.t + 19 }, 0xe707, ink, 16)
+        let _ = daybook_block(c, place, e.place, 14, p.text)
+        next = place.b
+    }
+    if body_h > 0 {
+        c.fill(scaled(23, next + 17, w - 27, next + 18, d), p.stroke)
+        c.label(scaled(23, next + 27, w - 27, next + 50, d), "Notes", p.soft, 13, 0)
+        body.t = next + 57
+        body.b = body.t + body_h
+        let _ = daybook_block(c, body, e.body, 14, p.text)
+    }
+}
+
+priv fn daybook_capacity(height: i32) -> u64 {
+    std.num.clamp((height - 40) / 60, 1, 24).to_u64()
+}
+
+fn paint_daybook(mut v: Planner, c: Canvas, p: Palette, width: i32, y: i32, bottom: i32, hour24: bool) needs { Gdi } {
+    let height = bottom - y
+    if height < 90 { return }
+    if v.data.detail >= 0 && v.data.detail.to_u64() < v.data.items.len() {
+        daybook_detail(mut v, c, p, width, y, bottom, hour24)
+        return
+    }
+    let d = c.dpi
+    let rows = v.data.rows()
+    v.limit = daybook_capacity(height)
+    if v.data.offset >= rows.len() { v.data.offset = 0 }
+    v.data.offset = (v.data.offset / v.limit) * v.limit
+    let first = v.data.offset
+    let last = std.num.min(first + v.limit, rows.len())
+    let pages = rows.len() > v.limit
+    let right = if pages { width - 126 } else { width - 54 }
+    let count = if pages { "${first + 1}–$last / ${rows.len()}" } else if rows.len() == 1 { "1 event" }
+        else if rows.is_empty() { "" } else { "${rows.len()} events" }
+    let heading = if right < 243 && v.data.selected > 0 { short_date(v.data.selected) } else { daybook_heading(v.data) }
+    c.label(scaled(19, y, right - 77, y + 32, d), heading, p.text, 16, 0)
+    c.label(scaled(right - 76, y, right, y + 32, d), count, p.soft, 12, 2, false, false)
+    if pages {
+        daybook_icon(mut v, c, p, width - 115, y + 1, .Previous, 0xe76b, first > 0)
+        daybook_icon(mut v, c, p, width - 83, y + 1, .Next, 0xe76c, last < rows.len())
+    }
+    daybook_icon(mut v, c, p, width - 48, y + 1, .Refresh, 0xe72c, true)
+    let top = y + 40
+    if rows.is_empty() { daybook_empty(mut v, c, p, width, top, bottom); return }
+    let step = std.num.min(82i32, (bottom - top) / (last - first).to_i32())
+    if last > first + 1 {
+        let x = if width - 36 > 435 { 104i32 } else { 95i32 }
+        let start = top + (step - 7) / 2
+        c.fill(scaled(x, start, x + 1, start + step * (last - first - 1).to_i32(), d), calendar_blend(p.panel, p.soft, 35))
+    }
+    for i in first..last {
+        let t = top + (i - first).to_i32() * step
+        let box = Rect { l: 18, t, r: width - 18, b: t + step - 7 }
+        let hot = daybook_hit(mut v, box, .Item(rows[i].to_i32()), d)
+        daybook_entry(v, c, p, box, rows[i], hour24, hot)
+    }
+}
+
+test "daybook labels honor half-open intervals, midnight and all-day spans" {
+    let a = Agenda {}
+    a.init(.Events, LocalTime { year: 2024, month: 2, day: 29, hour: 12 })
+    let e = Entry { title: "Lunch", start: a.now, end: a.now + 5400000000 }
+    assert daybook_live(e, a.now) && !daybook_live(e, e.end)
+    assert daybook_span(e) == "1 hr 30 min"
+    e.end = e.start + 1800000000
+    e.place = "Atrium"
+    assert daybook_meta(e, 0) == "30 min   ·   Atrium"
+    e.end = (a.today + 1) * DAY_US + 3600000000
+    assert daybook_span(e) == "Ends Fri 1 Mar"
+    assert daybook_meta(e, a.today + 1).starts_with("From Thu 29 Feb")
+    e.all_day = true
+    e.start = a.today * DAY_US
+    e.end = e.start + DAY_US
+    assert !daybook_live(e, a.now) && daybook_span(e).is_empty()
+    e.end += DAY_US
+    assert daybook_span(e) == "2 days"
+    a.selected = a.today
+    assert daybook_heading(a) == "Today  ·  29 Feb"
+    assert daybook_date(a.today + 1, a.today) == "Tomorrow"
+}
+
+test "daybook pagination fits compact surfaces and preserves event indices at scaled DPI" {
+    assert daybook_capacity(100) == 1 && daybook_capacity(224) == 3
+    for h in 100..1051 {
+        let rows = daybook_capacity(h.to_i32()).to_i32()
+        assert rows >= 1 && (h.to_i32() - 40) / rows >= 60
+    }
+    for d in [96u32, 120, 144, 192] {
+        let v = Planner {}
+        let r = Rect { l: 18, r: 330, t: 88, b: 141 }
+        assert !daybook_hit(mut v, r, .Item(5), d)
+        assert v.hit(px(19, d), px(140, d)) == 0 && v.hit(px(19, d), px(141, d)) == -1
+        assert v.buttons[0].action == .Item(5)
+    }
+}

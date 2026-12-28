@@ -1,0 +1,29 @@
+namespace maple
+
+const PREVIEW_CLOSE: i32 = 114
+
+// Overlay inside the current work area. Do not claim a shell edge or obscure
+// either of the already running desktop bars.
+fn preview_frame(area: Rect, dpi: u32) -> Rect {
+    let gap = if area.width() >= px(900, dpi) && area.height() >= px(680, dpi) { px(32, dpi) } else { px(6, dpi) }
+    Rect { l: area.l + gap, t: area.t + gap, r: area.r - gap, b: area.b - gap }
+}
+
+fn preview_badge(c: Canvas, o: Options) needs { Gdi } {
+    let r = Rect { l: c.width - px(PREVIEW_CLOSE, c.dpi), r: c.width, b: c.height }
+    let p = palette(o.theme())
+    c.fill(r, p.accent)
+    c.label(r, "Exit preview   ×", p.panel, 12, 1)
+}
+
+test "preview is inset from both shell edges and keeps the exit target clear" {
+    let o = Options {}
+    for dpi in [96u32, 120, 144, 192] {
+        let work = Rect { l: 24, t: 24, r: px(1440, dpi), b: px(900, dpi) }
+        let preview = preview_frame(work, dpi)
+        assert preview.l > work.l && preview.r < work.r && preview.t > work.t && preview.b < work.b
+        let width = logical(preview.width(), dpi) - PREVIEW_CLOSE
+        let layout = strip_layout(width, dpi, o)
+        for button in layout.buttons { assert button.area.r <= preview.width() - px(PREVIEW_CLOSE, dpi) }
+    }
+}

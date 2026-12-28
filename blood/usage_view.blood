@@ -1,0 +1,254 @@
+namespace maple
+
+struct UsagePage {
+    opened: bool = false, report: UsageReport = UsageReport {}, tab: i32 = 0,
+    first: i32 = 0, status: str = "", history: bool = false
+}
+
+fn UsagePage.count(page: UsagePage) -> i32 {
+    if page.tab == 0 { page.report.models.len().to_i32() }
+    else if page.tab == 1 { page.report.replies.len().to_i32() } else { page.report.tools.len().to_i32() }
+}
+
+fn usage_top(height: i32) -> i32 { if height < 548 { 214 } else { 332 } }
+fn usage_capacity(h: i32) -> i32 { std.num.max(1i32, (h - 128 - usage_top(h)) / 64) }
+
+fn usage_tab(w: i32, h: i32, i: i32) -> Rect {
+    let top = usage_top(h)
+    Rect { l: 20 + i * (w - 40) / 3, r: 20 + (i + 1) * (w - 40) / 3, t: top - 47, b: top - 10 }
+}
+
+fn usage_copy(w: i32, h: i32, json: bool) -> Rect {
+    let split = 19 + (w - 38) * 57 / 100
+    Rect { l: if json { split + 4 } else { 19 }, r: if json { w - 19 } else { split - 4 }, t: h - 85, b: h - 47 }
+}
+
+fn Desktop.open_usage(mut app: Desktop) {
+    if app.chats.busy() { return }
+    let from_history = app.chats.sheet.kind == .History
+    if !from_history && app.chats.sheet.kind != .Closed { return }
+    let report = app.chats.threads[app.chats.active.to_u64()].report()
+    let tab = if report.models.is_empty() && !report.tools.is_empty() { 2 } else { 0 }
+    app.chats.sheet.usage = UsagePage { opened: true, history: from_history, report: move report, tab }
+    app.chats.sheet.kind = .Usage
+    app.chats.picker = false
+    app.panel.active = true
+    app.dirty = true
+}
+
+fn Desktop.leave_usage(mut app: Desktop) needs { Win } {
+    if app.chats.sheet.usage.history {
+        let id = app.chats.active.to_u64()
+        let old = app.chats.sheet.history
+        let first = old.first
+        let updated = app.chats.threads[id].search(old.results, old.query)
+        updated.first = std.num.min(first, std.num.max(0i32, updated.rows.len().to_i32() - history_rows(logical(app.panel.surface.height, app.panel.surface.dpi))))
+        app.chats.sheet.history = move updated
+        app.chats.sheet.kind = .History
+        app.chats.sheet.usage = UsagePage {}
+        app.panel.active = true
+        app.dirty = true
+    } else { app.close_sheet() }
+}
+
+fn UsagePage.scroll(mut page: UsagePage, by: i32, h: i32) {
+    page.first = std.num.clamp(page.first.saturating_add(by), 0, std.num.max(0i32, page.count() - usage_capacity(h)))
+}
+
+fn Desktop.usage_key(mut app: Desktop, msg: Message) -> bool needs { Win } {
+    if msg.id != 0x100 || app.panel.page != 0 { return false }
+    if app.chats.sheet.kind == .Info && (app.chats.sheet.inspection.index >= 0 || app.chats.sheet.usage.opened) && (msg.window == app.chats.preview || msg.window == app.panel.window) && msg.w == 27 {
+        app.inspection_back()
+        return true
+    }
+    if app.chats.sheet.kind != .Usage || msg.window != app.panel.window { return false }
+    if msg.w == 27 { app.leave_usage(); return true }
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    if msg.w == 37 || msg.w == 39 || msg.w == 9 {
+        let tab = app.chats.sheet.usage.tab
+        app.chats.sheet.usage.tab = (tab + if msg.w == 37 { 2 } else { 1 }) % 3
+        app.chats.sheet.usage.first = 0
+    } else {
+        let by = match msg.w {
+            33 => -usage_capacity(h), 34 => usage_capacity(h), 38 => -1, 40 => 1,
+            36 => -app.chats.sheet.usage.count(), 35 => app.chats.sheet.usage.count(), _ => 0
+        }
+        app.chats.sheet.usage.scroll(by, h)
+    }
+    app.dirty = true
+    true
+}
+
+fn Desktop.usage_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, wheel: i32, w: i32, h: i32) needs { Win } {
+    if msg == 0x20a {
+        app.chats.sheet.usage.scroll(-wheel / 40, h)
+        app.dirty = true
+        return
+    }
+    if msg != 0x202 { return }
+    app.dirty = true
+    if y >= 63 && y < 100 && x >= w - 85 && x < w - 18 { app.leave_usage(); return }
+    for i in 0..3 {
+        if usage_tab(w, h, i.to_i32()).contains(x, y) {
+            app.chats.sheet.usage.tab = i.to_i32()
+            app.chats.sheet.usage.first = 0
+            app.chats.sheet.usage.status = ""
+            return
+        }
+    }
+    let id = app.chats.active
+    for json in [false, true] {
+        if usage_copy(w, h, json).contains(x, y) {
+            let value = app.chats.threads[id.to_u64()].transcript(id, json)
+            app.chats.sheet.usage.status = if value.is_empty() { "No messages to copy" }
+                else if app.isolated { "Preview only  ·  Clipboard unchanged" }
+                else if copy_text(app.panel.window, value) { if json { "JSON copied" } else { "Conversation copied" } }
+                else { "Clipboard unavailable" }
+            return
+        }
+    }
+    let capacity = usage_capacity(h)
+    if x < 19 || x >= w - 19 { return }
+    if y >= h - 124 && y < h - 91 {
+        if x < 104 || x >= w - 104 {
+            app.chats.sheet.usage.scroll(if x < w / 2 { -capacity } else { capacity }, h)
+        } else {
+            let text = app.chats.threads[id.to_u64()].usage_details()
+            app.chats.sheet.kind = .Info
+            app.chats.sheet.label = "Activity log"
+            app.chats.sheet.note = "Most recent first  ·  No tool arguments or results"
+            app.chats.sheet.text = move text
+            app.chats.sheet.refresh = true
+            app.panel.active = true
+        }
+        return
+    }
+    let page = app.chats.sheet.usage
+    let relative = y - usage_top(h)
+    if relative < 0 || relative / 64 >= capacity || relative % 64 >= 58 { return }
+    let at = page.first + relative / 64
+    if at >= page.count() { return }
+    let index = (page.count() - 1 - at).to_u64()
+    if page.tab == 0 {
+        let model = page.report.models[at.to_u64()]
+        let text = "${model.model}\n\n${model.totals.summary()}\n\nReported totals   ${model.totals.reported}\nEstimated totals   ${model.totals.estimated}\nMissing totals   ${model.totals.unknown()}"
+        app.chats.sheet.kind = .Info
+        app.chats.sheet.label = "Model usage"
+        app.chats.sheet.note = "Speed is weighted by generation time."
+        app.chats.sheet.text = move text
+        app.chats.sheet.refresh = true
+        app.panel.active = true
+    } else if page.tab == 1 {
+        let row = page.report.replies[index]
+        let leg = page.report.legs[index]
+        app.chats.inspect_row(row, leg, 0)
+    } else {
+        let row = page.report.tools[index]
+        app.chats.inspect_row(row, 0, 0)
+    }
+}
+
+priv fn usage_stats(c: Canvas, p: Palette, all: UsageTotals, w: i32, h: i32) needs { Gdi } {
+    let d = c.dpi
+    let compact = h < 548
+    let right = w - 34
+    let bottom = if compact { 157 } else { 272 }
+    c.rounded(19, 105, w - 19, bottom, 14, p.well)
+    c.label(scaled(34, 108, w - 158, 151, d), "${all.count_text()} tokens", p.text, 20, 0)
+    c.label(scaled(w - 158, 108, right, 151, d), all.rates.display(), p.accent, 17, 2)
+    if compact { return }
+    let input = token_count(all.input, all.estimated_in)
+    let output = token_count(all.output, all.estimated_out)
+    c.label(scaled(34, 145, w / 2 + 12, 168, d), "$input in   ·   $output out", p.soft, 12, 0)
+    c.label(scaled(w / 2 + 14, 145, right, 168, d), "${all.measured} of ${all.requests} timed", p.soft, 12, 2)
+    c.fill(scaled(34, 178, right, 179, d), p.stroke)
+    let mid = w / 2
+    c.label(scaled(34, 187, mid, 210, d), "Requests   ${usage_time(all.elapsed)}", p.text, 12, 0)
+    c.label(scaled(mid, 187, right, 210, d), "Tools   ${usage_time(all.tool_ms)}", p.text, 12, 2)
+    c.label(scaled(34, 210, right, 233, d), "${all.requests} requests   ·   ${all.failed} interrupted   ·   ${all.actions} tools", p.soft, 12, 0, false, false)
+    c.label(scaled(34, 234, right, 260, d), "${all.reported} reported   ·   ${all.estimated} estimated   ·   ${all.unknown()} unknown", p.soft, 12, 0, false, false)
+}
+
+priv fn usage_entry(c: Canvas, p: Palette, page: UsagePage, chat: Chat, i: u64, w: i32, y: i32) needs { Gdi } {
+    let d = c.dpi
+    let title = ""
+    let hint = ""
+    let value = ""
+    let ink = p.accent
+    let ratio = 0.0
+    let index = page.count().to_u64() - 1 - i
+    if page.tab == 0 {
+        let model = page.report.models[i]
+        title = if model.model.is_empty() { "Unreported model" } else { model.model.clone() }
+        let t = model.totals
+        let calls = if t.requests == 1 { "1 call" } else { "${t.requests} calls" }
+        hint = "$calls   ·   ${token_count(t.input, t.estimated_in)} in   ·   ${token_count(t.output, t.estimated_out)} out"
+        value = t.rates.display()
+        if page.report.peak > 0.0 { ratio = t.speed() / page.report.peak }
+    } else if page.tab == 1 {
+        let row = chat.messages[page.report.replies[index]].reading(page.report.legs[index])
+        title = if row.model.is_empty() { "Request" } else { row.model.clone() }
+        let status = if row.error.is_empty() { row.timing.delivery() } else { "Interrupted" }
+        let stage = if !row.stage.is_empty() { row.stage.clone() } else { status.clone() }
+        hint = "${message_time(row.at)}   ·   $stage   ·   ${usage_time(row.elapsed_ms)}"
+        value = if !row.error.is_empty() { "Interrupted" } else { row.timing.sample().display() }
+        if !row.error.is_empty() { ink = p.plots[1] }
+    } else {
+        let row = chat.messages[page.report.tools[index]]
+        title = row.trace.name.clone()
+        let status = if row.trace.discarded { "Discarded" } else { row.trace.status.clone() }
+        hint = "${message_time(row.at)}   ·   $status   ·   ${row.trace.requester}"
+        value = usage_time(row.elapsed_ms)
+        if !row.error.is_empty() { ink = p.plots[1] }
+    }
+    c.rounded(19, y, w - 19, y + 58, 10, p.well)
+    c.label(scaled(32, y + 3, w - 132, y + 29, d), title, p.text, 13, 0)
+    c.label(scaled(w - 131, y + 3, w - 44, y + 29, d), value, ink, 12, 2)
+    c.label(scaled(32, y + 27, w - 45, y + 51, d), hint, p.soft, 12, 0, false, false)
+    c.label(scaled(w - 43, y + 4, w - 25, y + 49, d), "›", p.accent, 16, 1)
+    if ratio > 0.0 {
+        let end = 32 + std.num.max(2i32, (ratio * (w - 64).to_f64()).to_i32())
+        c.rounded(32, y + 53, end, y + 56, 2, ink)
+    }
+}
+
+fn draw_usage(c: Canvas, p: Palette, mut chats: Chats) needs { Gdi } {
+    let d = c.dpi
+    let w = logical(c.width, d)
+    let h = logical(c.height, d)
+    let id = chats.active
+    chats.sheet.usage.scroll(0, h)
+    let page = chats.sheet.usage
+    c.label(scaled(20, 63, w - 89, 100, d), "Usage   ·   ${provider_name(id)}", p.text, 17, 0)
+    c.label(scaled(w - 85, 63, w - 18, 100, d), "Back", p.accent, 13, 2)
+    usage_stats(c, p, page.report.all, w, h)
+    let top = usage_top(h)
+    c.rounded(19, top - 48, w - 19, top - 9, 11, p.well)
+    for i in 0..3 {
+        let tab = usage_tab(w, h, i.to_i32())
+        let selected = page.tab == i.to_i32()
+        if selected { c.rounded(tab.l + 2, tab.t + 2, tab.r - 2, tab.b - 2, 9, p.accent) }
+        c.label(tab.pixels(d), ["By model", "Requests", "Tools"][i], if selected { p.panel } else { p.text }, 13, 1)
+    }
+    let capacity = usage_capacity(h)
+    if page.count() == 0 {
+        let hint = if page.tab == 2 { "No tool calls in this conversation." } else { "No provider requests in this conversation." }
+        c.label(scaled(20, top, w - 20, top + 55, d), hint, p.soft, 12, 1)
+    }
+    for i in 0..capacity.to_u64() {
+        let at = page.first.to_u64() + i
+        if at >= page.count().to_u64() { break }
+        usage_entry(c, p, page, chats.threads[id.to_u64()], at, w, top + i.to_i32() * 64)
+    }
+    let y = h - 124
+    if page.first > 0 { c.label(scaled(19, y, 104, y + 33, d), "‹  Prev", p.accent, 12, 0) }
+    if page.first + capacity < page.count() { c.label(scaled(w - 104, y, w - 19, y + 33, d), "Next  ›", p.accent, 12, 2) }
+    c.label(scaled(104, y, w - 104, y + 33, d), "Activity log", p.accent, 12, 1)
+    for json in [false, true] {
+        let box = usage_copy(w, h, json)
+        c.rounded(box.l, box.t, box.r, box.b, 9, if json { p.well } else { p.accent })
+        c.label(box.pixels(d), if json { "Copy JSON" } else { "Copy conversation" }, if json { p.text } else { p.panel }, 13, 1)
+    }
+    let hint = if page.status.is_empty() { "Includes sent text. Drafts and local results stay here." } else { page.status.clone() }
+    c.label(scaled(18, h - 42, w - 18, h - 9, d), hint, p.soft, 12, 1, false, false)
+}

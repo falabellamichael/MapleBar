@@ -1,0 +1,107 @@
+namespace maple
+
+struct AudioRequest { op: str = "status", app: str = "", level: i32 = -1 }
+struct AudioReading { level: i32 = -1, muted: bool = false, issue: str = "" }
+
+fn audio_args(raw: str) -> (AudioRequest, str) fails { std.json.Bad } {
+    let args = std.json.Cursor.new(raw)
+    let input = AudioRequest {}
+    if args.opt_field("action")? is .Some(op) { input.op = op.as_str()? }
+    if input.op.is_empty() { input.op = "status" }
+    if input.op != "status" && input.op != "volume" && input.op != "mute" && input.op != "unmute" {
+        return (AudioRequest {}, "Choose status, volume, mute or unmute.")
+    }
+    if args.opt_field("app")? is .Some(app) {
+        let name = app.as_str()?
+        input.app = std.text.trim(name)
+        if !name.is_empty() && (process_key(input.app).is_empty() || !safe_label(input.app) ||
+            input.app.contains("/") || input.app.contains("\\") || input.app.contains(":")) {
+            return (AudioRequest {}, "Specify the application process name.")
+        }
+    }
+    if args.opt_field("level")? is .Some(level) {
+        let value = level.as_i64() ?? (std.num.parse_i64(level.as_str() ?? "") ?? -1)
+        if value >= 0 && value <= 100 { input.level = value.to_i32() }
+        if input.op != "volume" || input.level < 0 { return (AudioRequest {}, "Use a whole volume level from 0 to 100.") }
+    }
+    if input.op == "volume" && input.level < 0 { return (AudioRequest {}, "Use a whole volume level from 0 to 100.") }
+    (move input, "")
+}
+
+fn AudioRequest.matches(input: AudioRequest, r: AudioReading) -> bool {
+    if !r.issue.is_empty() || r.level < 0 || r.level > 100 { return false }
+    match input.op {
+        "mute" => r.muted, "unmute" => !r.muted, "volume" => input.level == r.level,
+        "status" => true, _ => false
+    }
+}
+
+fn AudioReading.describe(r: AudioReading, app: str) -> str {
+    let output = if app.is_empty() { "Windows output volume" } else { "$app · Windows mixer" }
+    let muted = if r.muted { "muted" } else { "unmuted" }
+    "$output ${r.level}%, $muted."
+}
+
+fn mix_audio(input: AudioRequest, only_pid: u32, stopped: () -> bool) -> AudioReading needs { Mixer } {
+    let local = !input.app.is_empty()
+    let error = AudioReading { issue: if local { "The Windows mixer could not access that audio session." }
+        else { "The Windows default output is unavailable." } }
+    if only_pid != 0 && !local { return move error }
+    if Mixer.init(0, 0) < 0 { return move error }
+    defer Mixer.done()
+    let service = audio_device(local)
+    if service == 0 { return move error }
+    defer audio_release(service)
+    let (session, issue) = if local { audio_session(service, input.app, only_pid) } else { (0u64, "") }
+    if !issue.is_empty() { return AudioReading { issue: move issue } }
+    defer audio_release(session)
+    let h = if local { session } else { service }
+    if stopped() { return AudioReading { issue: "Request stopped." } }
+    if input.op == "volume" {
+        if input.level < 0 || input.level > 100 { return AudioReading { issue: "Choose a volume from 0 to 100." } }
+        let set = audio_method(h, if local { 3 } else { 7 })
+        if Mixer.set_level(set, h, input.level.to_f32() / 100.0, 0) < 0 { return move error }
+    } else if input.op == "mute" || input.op == "unmute" {
+        let set = audio_method(h, if local { 5 } else { 14 })
+        if Mixer.set_mute(set, h, if input.op == "mute" { 1 } else { 0 }, 0) < 0 { return move error }
+    }
+    let level = Scalar {}
+    let muted = Number {}
+    if Mixer.scalar(audio_method(h, if local { 4 } else { 9 }), h, mut level) < 0 ||
+        Mixer.number(audio_method(h, if local { 6 } else { 15 }), h, mut muted) < 0 ||
+        !level.value.is_finite() || level.value < 0.0 || level.value > 1.0 { return move error }
+    let reading = AudioReading { level: (level.value * 100.0).round_ties_even().to_i32(), muted: muted.value != 0 }
+    if !input.matches(reading) { return AudioReading { issue: "Windows did not confirm the requested mixer change." } }
+    move reading
+}
+
+fn audio_tool(raw: str, isolated: bool, stopped: () -> bool) -> (str, str) needs { Mixer } {
+    let (request, issue) = audio_args(raw) ?? (AudioRequest {}, "Invalid Windows audio request.")
+    if !issue.is_empty() { return ("", move issue) }
+    if isolated {
+        let sample = AudioReading { level: if request.level < 0 { 42 } else { request.level }, muted: request.op == "mute" }
+        return ("Preview · ${sample.describe(request.app)}", "")
+    }
+    let r = mix_audio(request, 0, stopped)
+    if !r.issue.is_empty() { return ("", r.issue.clone()) }
+    (r.describe(request.app), "")
+}
+
+// Test runner can read the endpoint, but writes require the exact PID and
+// process name of the C# reference harness playing its own silent waveform.
+fn check_audio(pid: str, action: str) -> u8 needs { Mixer, std.sys.Stdio } fails { std.sys.IoError } {
+    let id = std.num.parse_u64(pid) ?? 4294967296
+    if id > 4294967295 || id == 0 && action != "status" { return 80 }
+    let input = AudioRequest { app: if id == 0 { "" } else { "BloodReference" } }
+    if action == "mute" || action == "unmute" { input.op = action.clone() }
+    else if action != "status" {
+        let level = std.num.parse_u64(action) ?? 101
+        if level > 100 { return 81 }
+        input.op = "volume"
+        input.level = level.to_i32()
+    }
+    let result = mix_audio(input, id.to_u32()) { false }
+    if !result.issue.is_empty() { std.sys.Stdio.write_out("${result.issue}\n")?; return 82 }
+    std.sys.Stdio.write_out("${result.describe(input.app)}\n")?
+    0
+}

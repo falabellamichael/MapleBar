@@ -1,0 +1,22 @@
+MAPLE BAR   /   BLOOD EDITION   /   WINDOWS 11 x64
+
+1. Extract the whole ZIP to a local folder. Keep Files beside Install Maple Bar.exe.
+2. Open Install Maple Bar.exe. Turn on Start Maple Bar when I sign in if you want
+   it to launch automatically. Choose Install and open.
+3. Use the top-left menu for themes. Open Maple AI with the sparkle.
+   Select Settings, then Connections & desktop to check your own services.
+
+Setup adds Maple Bar to your Start menu and installs it for your account.
+The installer and desktop application run without the Blood compiler or .NET.
+The desktop reserves space for the bar. On launch, the default theme settings
+switch Windows mode to dark and match app colors to the selected Maple theme.
+Existing theme sync preferences are respected.
+
+The local notebook works without an AI account. External services and helper
+tools need their own software or accounts. This ZIP contains no user profile.
+See Guide\README.md for integration requirements, diagnostics and build details.
+
+Already installed? The installer checks all of its files before opening a
+matching copy. It leaves other builds and unrelated shortcuts alone.
+To remove this build, quit Maple Bar, open this installer and choose Remove.
+Saved notes and settings are kept. Uninstalling does not undo theme changes.

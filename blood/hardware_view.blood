@@ -1,0 +1,144 @@
+namespace maple
+
+fn draw_gpu_trace(c: Canvas, rows: Vec<Vec<f64>>, index: u64, w: i32, top: i32, color: u32) needs { Gdi } {
+    if rows.is_empty() { return }
+    let range = RangeStat {}
+    for row in rows { if row[index] >= 0.0 || index == 10 { range.add(row[index]) } }
+    if range.n == 0 { return }
+    let xy = Vec.with_capacity<i32>(rows.len() * 2)
+    for i in 0..rows.len() {
+        let value = rows[i][index]
+        if value < 0.0 && index != 10 {
+            c.trace(xy, px(2, c.dpi), color)
+            xy.clear()
+            continue
+        }
+        let x = px(33 + i.to_i32() * (w - 66) / std.num.max(1i32, rows.len().to_i32() - 1), c.dpi)
+        let level = if range.high > range.low { (value - range.low) / (range.high - range.low) } else { 0.5 }
+        let y = px(top + 54 - (level * 20.0).round().to_i32(), c.dpi)
+        if xy.is_empty() {
+            c.fill(Rect { l: x - 1, t: y - 1, r: x + 1, b: y + 1 }, color)
+        }
+        xy.push(x)
+        xy.push(y)
+    }
+    c.trace(xy, px(2, c.dpi), color)
+}
+
+priv fn hardware_status(c: Canvas, p: Palette, v: HardwareView, w: i32, demo: bool) needs { Gdi } {
+    let d = c.dpi
+    let data = v.report.status
+    if v.details > 0 {
+        let title = if v.details == 1 { "Last run   /   Metrics" } else { "Saved runs   /   Voltage" }
+        c.label(scaled(21, 145, w - 90, 181, d), title, p.text, 14, 0)
+        c.label(scaled(w - 90, 145, w - 21, 181, d), "Tuning", p.accent, 12, 2)
+        return
+    }
+    if !v.report.error.is_empty() {
+        c.paragraph(scaled(22, 151, w - 22, 218, d), v.report.error, p.soft, 13)
+    } else if v.page == 2 {
+        let lines = std.text.split(data, "\n")
+        if lines.len() < 3 { return }
+        c.rounded(19, 151, w - 19, 244, 10, p.well)
+        c.label(scaled(32, 155, w - 31, 191, d), lines[2], p.accent, 17, 0)
+        c.label(scaled(32, 188, w - 31, 212, d), lines[0], p.text, 13, 0)
+        c.label(scaled(32, 211, w - 31, 235, d), lines[1], p.soft, 12, 0, false, false)
+        return
+    } else {
+        c.label(scaled(22, 141, w - 80, 171, d), driver_field(data, "GPU"), p.text, 14, 0)
+        if demo { c.label(scaled(w - 80, 141, w - 21, 171, d), "Preview", p.accent, 11, 2) }
+        let titles = if v.page == 0 { ["Core clock", "GPU temp", "GPU power"] } else { ["VRAM clock", "Fan", "Hotspot"] }
+        let labels = if v.page == 0 { ["Live core clock", "Temperature", "GPU power"] } else { ["Live VRAM clock", "Fan", "Hotspot"] }
+        for i in 0..3 {
+            let box = hardware_tab_box(w, i.to_i32())
+            let raw = driver_field(data, labels[i])
+            let value = if raw.is_empty() || raw == "unavailable" { "Unavailable" } else { raw.replace(" C", " °C") }
+            c.rounded(box.l + 1, 174, box.r - 2, 226, 8, p.well)
+            c.label(scaled(box.l + 3, 177, box.r - 3, 198, d), titles[i], p.soft, 11, 1)
+            c.label(scaled(box.l + 3, 196, box.r - 3, 223, d), value, p.accent, if value == "Unavailable" { 12 } else { 15 }, 1)
+        }
+    }
+    if v.page == 2 { return }
+    let has_run = !v.report.last.when.is_empty()
+    let score = if has_run { v.report.last.title() } else { "No saved benchmark" }
+    c.label(scaled(22, 232, w - 21, 257, d), "LAST RUN     ·     VULKAN     /     FP32 + VRAM", p.soft, 11, 0)
+    c.label(scaled(22, 254, w - 21, 283, d), score, p.text, 15, 0)
+    let buttons = ["Metrics", "Compare", "Run test"]
+    for i in 0..3 {
+        let box = hardware_tab_box(w, i.to_i32())
+        c.rounded(box.l + 1, 290, box.r - 2, 325, 8, if i == 2 { p.tint } else { p.well })
+        c.label(scaled(box.l, 290, box.r, 325, d), buttons[i], if i == 2 || has_run { p.accent } else { p.soft }, 13, 1)
+    }
+}
+
+fn draw_hardware(c: Canvas, p: Palette, mut view: HardwareView, demo: bool) needs { Gdi } {
+    let d = c.dpi
+    let w = logical(c.width, d)
+    let h = logical(c.height, d)
+    link_title(c, p, w, if w < 400 { "Hardware" } else { "Hardware tuning" }, false)
+    c.label(scaled(w - 154, 64, w - 79, 101, d), "Refresh", p.accent, 13, 1)
+    c.rounded(19, 104, w - 19, 137, 10, p.well)
+    let tabs = ["Radeon", "VRAM + fan", "System RAM"]
+    for i in 0..3 {
+        let r = hardware_tab_box(w, i.to_i32())
+        let active = view.page == i.to_i32()
+        if active { c.rounded(r.l + 3, 107, r.r - 3, 134, 8, p.accent) }
+        c.label(scaled(r.l, 104, r.r, 137, d), tabs[i], if active { p.panel } else { p.soft }, 12, 1)
+    }
+    if view.requested || view.ticket != 0 {
+        let waiting = if view.page == 2 { "Reading installed memory…" } else { "Reading Radeon settings…" }
+        c.label(scaled(22, 154, w - 22, 193, d), waiting, p.soft, 13, 0)
+        return
+    }
+    hardware_status(c, p, view, w, demo)
+    let top = view.top()
+    let bottom = h - 40
+    if top >= bottom { return }
+    let info = if view.details > 0 { "Short tests measure throughput. Stability is untested." }
+        else if view.page == 2 { "Memory changes are manual in Ryzen Master." }
+        else { "Check validates limits. Changes require review." }
+    c.label(scaled(19, bottom + 2, w - 19, h - 3, d), info, p.soft, 12, 1, false, false)
+    view.scroll(0, h)
+    let saved = Gdi.save_state(c.dc)
+    if saved == 0 { return }
+    defer { let _ = Gdi.restore_state(c.dc, saved) }
+    let _ = Gdi.clip(c.dc, px(9, d), px(top, d), c.width - px(8, d), px(bottom, d))
+    let t = top - view.offset
+    for row in view.rows {
+        let height = row.row_height(view.details)
+        if t >= bottom { break }
+        if t + height < top { t += height; continue }
+        let active = !row.key.is_empty()
+        let ram = view.page == 2
+        if view.details > 0 {
+            if row.metric >= 0 {
+                c.rounded(19, t, w - 19, t + 63, 8, p.well)
+                draw_gpu_trace(c, view.report.last.samples, row.metric.to_u64(), w, t, p.accent)
+            }
+            let heading = row.title.contains("mV  ·") || row.title.contains("TFLOPS   ·") || row.title.starts_with("During run")
+            if row.metric < 0 && row.title.len() > 48 {
+                c.paragraph(scaled(22, t + 5, w - 23, t + height, d), row.title, p.text, 12)
+            } else { c.label(scaled(if row.metric >= 0 { 31 } else { 22 }, t, w - 23, t + 29, d), row.title,
+                if heading { p.accent } else { p.text }, 12, 0, false, heading) }
+        } else {
+            c.rounded(19, t, w - 19, t + 49, 8, p.well)
+            let edge = if !active { w - 28 } else if ram { w - 92 } else { w - 147 }
+            let label = if row.current.is_empty() { row.title.clone() } else { "${row.title}   ·   ${row.current}" }
+            c.label(scaled(30, t + 3, edge, t + 28, d), label, p.text, 13, 0)
+            c.label(scaled(30, t + 26, edge, t + 47, d), row.detail, p.soft, 11, 0, false, false)
+            if active {
+                if !ram { c.label(scaled(w - 143, t + 4, w - 79, t + 48, d), "Check", p.accent, 12, 1) }
+                c.rounded(w - 79, t + 10, w - 27, t + 42, 7, p.tint)
+                let button = if ram { "Open" } else if row.key == "reset" { "Reset" } else { "Edit" }
+                c.label(scaled(w - 79, t + 10, w - 27, t + 42, d), button, p.accent, 12, 1)
+            }
+        }
+        t += height
+    }
+    let space = bottom - top
+    if view.height > space {
+        let thumb = std.num.max(12i32, space * space / view.height)
+        let y = top + (space - thumb) * view.offset / (view.height - space + 4)
+        c.rounded(w - 13, y, w - 10, y + thumb, 1, p.soft)
+    }
+}

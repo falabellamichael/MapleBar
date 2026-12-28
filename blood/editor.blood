@@ -1,0 +1,217 @@
+namespace maple
+
+struct Editor {
+    window: u64, surface: Canvas = Canvas {}, fields: Vec<u64> = [], font: u64 = 0,
+    opened: bool = false, from_side: bool = false, title: str = "", id: str = "",
+    submit: bool = false, ticket: u64 = 0, error: str = "",
+    calendar: bool = false, all_day: bool = false, overlap: bool = false,
+    saved_day: i64 = 0, prior_date: str = "", changed: bool = false,
+    date_field: u64 = 0, picker: Planner = Planner {}
+}
+
+fn edit_field(parent: u64, font: u64, dpi: u32, rect: Rect, limit: u64, multiline: bool, wrap: bool = true, password: bool = false) -> u64 needs { Win } {
+    let classname = wide("EDIT")
+    // WS_CHILD | WS_VISIBLE | WS_TABSTOP, with a vertical scroll bar for multiline input.
+    if password && multiline { return 0 }
+    let style: u32 = 0x50010000 | (if password { 0xa0 } else if !multiline { 0x80 } else if wrap { 0x00201044 } else { 0x003010c4 })
+    let h = Win.create(0, Win.find_char(classname, classname[0]), wide(""), style,
+        px(rect.l, dpi), px(rect.t, dpi), px(rect.width(), dpi), px(rect.height(), dpi), parent, 0, Win.module(0), 0)
+    keep_name(classname)
+    if h != 0 {
+        let _ = Win.send(h, 0x0030, font, 1)
+        let _ = Win.send(h, 0x00c5, limit, 0)
+        let _ = Win.send(h, 0x00d3, 3, 0x00050005)
+    }
+    h
+}
+
+fn field_colors(h: u64, p: Palette) needs { Win } {
+    if h == 0 { return }
+    let colors = (p.text.to_u64() << 32) | p.well.to_u64()
+    if Win.get_long(h, USER_DATA) != colors {
+        let _ = Win.set_long(h, USER_DATA, colors)
+        let _ = Win.invalidate(h, 0, 1)
+    }
+}
+
+fn read_field(h: u64) -> str needs { Win } {
+    let len = Win.text_size(h)
+    if len <= 0 || len > 1048576 { return "" }
+    let buf = Vec.filled<u16>(len.to_u64() + 1, 0)
+    defer { for i in 0..buf.len() { buf[i] = 0 } }
+    let n = Win.text(h, mut buf, len + 1)
+    if n <= 0 { return "" }
+    std.sys.utf16_slice_to_utf8(buf[..n.to_u64()]) ?? ""
+}
+
+fn Editor.clear(mut edit: Editor) needs { Win, Gdi } {
+    for h in edit.fields { let _ = Win.destroy(h) }
+    edit.fields.clear()
+    if edit.font != 0 { let _ = Gdi.delete(edit.font) }
+    edit.font = 0
+    edit.opened = false
+    edit.submit = false
+    edit.ticket = 0
+    edit.error = ""
+    edit.calendar = false
+    edit.all_day = false
+    edit.overlap = false
+    edit.changed = false
+    edit.saved_day = 0
+    edit.date_field = 0
+    edit.picker = Planner {}
+    edit.prior_date = ""
+    let _ = Win.show(edit.window, 0)
+}
+
+fn Editor.paint(mut edit: Editor, o: Options, art: Atlas) needs { Gdi, Win } {
+    let c = edit.surface
+    let dpi = c.dpi
+    let p = palette(o.theme())
+    for field in edit.fields { field_colors(field, p) }
+    c.fill(Rect { r: c.width, b: c.height }, p.panel)
+    if edit.date_field != 0 { edit.paint_dates(p); return }
+    let icon = if edit.calendar && edit.fields.len() == 7 {
+        let stamp = wall_time(read_field(edit.fields[3]), "00:00")
+        icon_id(.Calendar, civil(stamp / DAY_US).day.to_u16())
+    } else { 5u32 }
+    art.draw(c, icon, scaled(17, 14, 41, 38, dpi))
+    c.label(scaled(50, 11, 314, 41, dpi), edit.title, p.text, 17, 0)
+    c.label(scaled(329, 10, 373, 42, dpi), "×", p.soft, 19, 1)
+    if edit.calendar { edit.draw_event(p); return }
+    c.fill(scaled(16, 90, 372, 123, dpi), p.stroke)
+    c.fill(scaled(16, 150, 372, 337, dpi), p.stroke)
+    c.label(scaled(18, 43, 370, 66, dpi), "Maple notebook  /  This PC", p.soft, 12, 0)
+    c.label(scaled(18, 69, 370, 90, dpi), "Title", p.text, 12, 0)
+    c.label(scaled(18, 129, 370, 150, dpi), "Note", p.text, 12, 0)
+    c.paragraph(scaled(18, 340, 370, 379, dpi), edit.error, p.accent, 12)
+    c.label(scaled(18, 386, 188, 419, dpi), "Ctrl + Enter to save", p.soft, 12, 0, false, false)
+    let save = scaled(242, 385, 371, 419, dpi)
+    c.fill(save, p.accent)
+    c.label(save, if edit.ticket == 0 { "Save note" } else { "Saving…" }, p.panel, 13, 1)
+}
+
+fn Desktop.begin_editor(mut app: Desktop, side: bool, calendar: bool) -> Option<Rect> needs { Win, Shell, Gdi } {
+    let h = app.editor.window
+    if app.editor.opened {
+        if !app.hidden { let _ = Shell.activate(h) }
+        return .None
+    }
+    let dpi = app.bar.dpi
+    let width = px(388, dpi)
+    let top = app.top.current
+    let right = app.options.right
+    let rail = app.side.current
+    let left = if side {
+        let gap = px(std.num.max(0i32, (app.panel.width - 388) / 2), dpi)
+        if right { rail.l - gap - width } else { rail.r + gap }
+    } else if right || calendar { top.r - width - px(9, dpi) } else { top.l + px(if app.options.sidebar { 33 } else { 9 }, dpi) }
+    let y = top.b + px(8, dpi)
+    let r = Rect { l: left, t: y, r: left + width, b: y + px(if calendar { 556 } else { 435 }, dpi) }
+    if !ensure_canvas(mut app.editor.surface, h, r, dpi) { return .None }
+    app.editor.from_side = side
+    app.editor.calendar = calendar
+    app.editor.font = Gdi.font(-px(14, dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))
+    .Some(r)
+}
+
+fn Desktop.compose(mut app: Desktop, side: bool, index: i32) needs { Win, Shell, Gdi } {
+    let .Some(r) = app.begin_editor(side, false) else { return }
+    let h = app.editor.window
+    let dpi = app.bar.dpi
+    let title = edit_field(h, app.editor.font, dpi, Rect { l: 17, t: 91, r: 371, b: 122 }, 200, false)
+    let body = edit_field(h, app.editor.font, dpi, Rect { l: 17, t: 151, r: 371, b: 336 }, 32000, true)
+    app.editor.fields.push(title)
+    app.editor.fields.push(body)
+    if title == 0 || body == 0 { app.editor.clear(); return }
+    app.editor.id = ""
+    if index >= 0 && index.to_u64() < app.personal.data.items.len() {
+        let draft = app.personal.data.items[index.to_u64()]
+        if !draft.local_id.is_empty() {
+            app.editor.id = draft.local_id.clone()
+            let _ = Win.set_text(title, wide(draft.title))
+            let _ = Win.set_text(body, wide(draft.body.replace("\r\n", "\n").replace("\n", "\r\n")))
+        }
+    }
+    app.editor.title = if app.editor.id.is_empty() { "New note" } else { "Edit note" }
+    app.show_editor(r)
+}
+
+fn Desktop.show_editor(mut app: Desktop, r: Rect) needs { Win, Shell, Gdi } {
+    let h = app.editor.window
+    let _ = Win.set_text(h, wide(app.editor.title))
+    app.editor.opened = true
+    app.dismiss()
+    app.editor.paint(app.options, app.art)
+    if !app.hidden {
+        position(h, r, false)
+        reveal(h, false)
+        let _ = Shell.activate(h)
+        let _ = Shell.focus(app.editor.fields[0])
+    }
+}
+
+fn Editor.input(mut edit: Editor, m: Message) -> bool needs { Win, Shell, Gdi } {
+    if !edit.opened { return false }
+    let h = m.window
+    let index: i32 = -1
+    for i in 0..edit.fields.len() { if h == edit.fields[i] { index = i.to_i32(); break } }
+    if h != edit.window && index < 0 { return false }
+    let close = m.id == EVENT_CLOSE
+    if edit.date_field != 0 && !close { edit.date_input(m); return true }
+    if edit.calendar && edit.ticket == 0 && m.id == 0x100 && m.w == 115 && (index == 3 || index == 4) {
+        edit.show_dates(index.to_u64())
+        return true
+    }
+    if m.id == 0x100 {
+        if m.w == 27 { close = true }
+        else if m.w == 13 && Shell.key_state(17) < 0 { edit.submit = true }
+        else if m.w == 9 {
+            let count = if edit.calendar && edit.all_day { 5 } else { edit.fields.len().to_i32() }
+            let next = cycle(index, count, Shell.key_state(16) < 0)
+            let _ = Shell.focus(edit.fields[next.to_u64()])
+            return true
+        }
+    }
+    if h == edit.window && m.id == 0x202 {
+        let x = logical((m.l & 65535).to_i16().to_i32(), edit.surface.dpi)
+        let y = logical(((m.l >> 16) & 65535).to_i16().to_i32(), edit.surface.dpi)
+        close = x >= 329 && y >= 10 && y < 42
+        if edit.calendar && edit.ticket == 0 {
+            for i in 3..5 {
+                if date_button(i).contains(x, y) { edit.show_dates(i); return true }
+            }
+            if !edit.all_day {
+                for i in 0..4 {
+                    if duration_box(i).contains(x, y) { edit.set_duration(DURATIONS[i]); return true }
+                }
+            }
+        }
+        let save = if edit.calendar { 502 } else { 385 }
+        if x >= 242 && x < 371 && y >= save && y < save + (if edit.calendar { 40 } else { 34 }) { edit.submit = true }
+        if edit.calendar && edit.ticket == 0 && y >= 422 && y < 456 {
+            if x >= 17 && x < 170 {
+                edit.all_day = !edit.all_day
+                edit.changed = true
+                for i in 5..7 { let _ = Win.show(edit.fields[i], if edit.all_day { 0 } else { 4 }) }
+            } else if x >= 180 && x < 371 {
+                edit.overlap = !edit.overlap
+                edit.changed = true
+            }
+        }
+    }
+    if close && edit.ticket == 0 { edit.clear() }
+    else if !edit.submit && !close {
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+        if edit.calendar && index >= 3 && query_changed(m) { edit.changed = true }
+        if edit.calendar && index == 3 {
+            let date = read_field(h)
+            if date != edit.prior_date {
+                if read_field(edit.fields[4]) == edit.prior_date { let _ = Win.set_text(edit.fields[4], wide(date)) }
+                edit.prior_date = move date
+            }
+        }
+    }
+    true
+}

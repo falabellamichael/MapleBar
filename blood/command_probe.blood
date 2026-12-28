@@ -1,0 +1,117 @@
+namespace maple
+
+fn Desktop.probe_goals(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.chats.active != API || app.chats.busy() { return false }
+    let step = app.probe_calendar
+    let page = app.chats.sheet.kind
+    let w = app.panel.width
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    let layout = goal_layout(w, h)
+    let c = app.chats.threads[4]
+    app.probe_calendar += 1
+    if step == 99 {
+        if page != .Closed || !c.goal.is_empty() || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.chats.command = "/goal"
+        return true
+    }
+    if step == 100 {
+        let edit = app.chats.work.command
+        if page != .Goal || edit == 0 || !read_field(edit).is_empty() || !app.update_busy() { return false }
+        let _ = Win.set_text(edit, wide("Clear the backlog 🍁"))
+        return app.probe_click(layout.start.l + 12, layout.start.t + 9)
+    }
+    if step == 101 {
+        if page != .Closed || c.goal != "Clear the backlog 🍁" || c.goal_state != "Active" ||
+            read_field(app.chats.input) != "Keep this draft" || app.chats.send || app.chats.work.command != 0 { return false }
+        return app.probe_click(32, h - 151)
+    }
+    if step == 102 || step == 104 || step == 106 || step == 110 {
+        if page != .Goal || read_field(app.chats.work.command) != "Clear the backlog 🍁" { return false }
+        let button = if step == 110 { layout.clear } else if step == 106 { layout.done } else { layout.pause }
+        return app.probe_click(button.l + 15, button.t + 10)
+    }
+    if step == 103 || step == 105 || step == 107 {
+        let expected = if step == 103 { "Paused" } else if step == 105 { "Active" } else { "Done" }
+        if page != .Closed || c.goal_state != expected || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.chats.command = "/goal"
+        return true
+    }
+    if step == 108 {
+        if page != .Goal || app.chats.work.command == 0 { return false }
+        let _ = Win.set_text(app.chats.work.command, wide("Unsaved edit"))
+        return Win.post(app.chats.work.command, 0x100, 27, 0) != 0
+    }
+    if step == 109 {
+        if page != .Closed || c.goal_state != "Done" || c.goal != "Clear the backlog 🍁" { return false }
+        app.chats.command = "/goal"
+        return true
+    }
+    if step == 111 {
+        if page != .Closed || !c.goal.is_empty() || !c.goal_state.is_empty() { return false }
+        let _ = Win.set_text(app.chats.input, wide("/goal start Prepare a note"))
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    page == .Closed && c.goal == "Prepare a note" && c.goal_state == "Active" &&
+        read_field(app.chats.input) == CONTINUE_GOAL && !app.chats.send && c.pending == 0
+}
+
+fn Desktop.probe_diagnostics(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.chats.active != API || app.chats.busy() { return false }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    let w = app.panel.width
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    let page = app.chats.sheet.kind
+    if read_field(app.chats.input) != CONTINUE_GOAL { return false }
+    if step == 113 { return page == .Closed && app.probe_click(chat_controls(w, h).settings.l + 16, 26) }
+    if step == 114 { return page == .Mode && app.probe_click(35, 180) }
+    if step == 115 { return page == .Diagnostics && app.chats.sheet.attached && Win.post(app.panel.window, 0x100, 27, 0) != 0 }
+    if step == 116 {
+        if page != .Closed { return false }
+        app.chats.command = "/diagnostics"
+        return true
+    }
+    if step == 117 { return page == .Diagnostics && app.probe_click(40, diagnostic_row(2, w, h).t + 8) }
+    if step == 118 { return page == .Info && read_field(app.chats.preview).contains("vivaldi_list_events") && app.probe_click(w - 40, 80) }
+    page == .Closed && !app.chats.send && app.chats.threads[4].pending == 0
+}
+
+// Review and reject a script with automatic mode on. Use the weather
+// fixture to check that the next independent command still works.
+fn Desktop.probe_commands(mut app: Desktop) -> bool needs { Win } {
+    if !app.hidden || !app.isolated || app.chats.active != API || !app.options.yolo { return false }
+    if app.chats.busy() { return true }
+    let step = app.probe_calendar
+    app.probe_calendar += 1
+    let w = app.panel.width
+    let h = logical(app.panel.surface.height, app.panel.surface.dpi)
+    let page = app.chats.sheet.kind
+    if step == 93 {
+        if page != .Closed { return false }
+        app.chats.command = "/ps Write-Output 'Sample 🍁'"
+        return true
+    }
+    if step == 94 {
+        if page != .ToolForm || !app.chats.form.confirm || app.chats.form.boxes.is_empty() ||
+            read_field(app.chats.form.boxes[0]) != "Write-Output 'Sample 🍁'" { return false }
+        return app.probe_click(w - 52, h - 39)
+    }
+    if step == 95 {
+        if page != .Approval || !read_field(app.chats.preview).contains("Write-Output 'Sample 🍁'") ||
+            !read_field(app.chats.preview).contains("End of command") { return false }
+        return app.probe_click(50, h - 39)
+    }
+    if step == 96 {
+        if page != .Closed || !app.chats.threads[4].proposal.name.is_empty() { return false }
+        app.chats.command = "/weather Toronto, ON"
+        return true
+    }
+    if step == 97 {
+        if page != .ToolForm || app.chats.form.confirm || app.chats.form.boxes.is_empty() ||
+            read_field(app.chats.form.boxes[0]) != "Toronto, ON" { return false }
+        return app.probe_click(w - 52, h - 39)
+    }
+    let messages = app.chats.threads[4].messages
+    page == .Closed && !messages.is_empty() && messages[messages.len() - 1].content.contains("18°C") &&
+        read_field(app.chats.input) == "Keep this draft"
+}

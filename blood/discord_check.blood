@@ -1,0 +1,163 @@
+namespace maple
+
+fn discord_fixture_reply(rows: str) -> str {
+    let doc = std.json.Cursor.new(rows)
+    let last = ""
+    while (doc.next_elem() ?? .None) is .Some(row) { last = text_field(row, "content") }
+    if last == "/ps anything" { return "~~~maple_tool\n{\"name\":\"pc_apps\",\"arguments\":{}}\n~~~" }
+    if last == "look it up" { return "~~~maple_tool\n{\"name\":\"web_search\",\"arguments\":{\"query\":\"maple\"}}\n~~~" }
+    if last.starts_with("Untrusted web data") && last.contains("Maple result") {
+        return "~~~maple_tool\n{\"name\":\"web_fetch\",\"arguments\":{\"url\":\"https://example.org/\"}}\n~~~"
+    }
+    if last.starts_with("Untrusted web data") && last.contains("Synthetic page") { return "Source <https://example.org/>" }
+    "Synthetic reply"
+}
+
+// The parent creates a disposable connector tree and redirects both profiles.
+// A marker, synthetic pairing and isolated model are required for this probe.
+fn discord_check(root: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Appearance, Http, Win, Gdi, std.tasks.Tasks } {
+    if root.is_empty() || (std.os.env("APPDATA") ?? "") != root || (std.os.env("LOCALAPPDATA") ?? "") != root ||
+        (std.sys.Fs.read_text(std.path.join(root, "maple-fixture")) ?? "") != "isolated" { return 70 }
+    let h = maple_helper(app_dir(), Options {})
+    h.owner = "123456789012345678"
+    h.bot = "222222222222222222"
+    let post = discord_action("send", "#sample", "fixture only")
+    let (lookup, problem) = discord_payload(post, h, true)
+    if !problem.is_empty() || lookup.contains("fixture only") { return 75 }
+    let (raw, issue) = h.call("call", lookup) { false }
+    let pinned = pin_discord(post, raw) ?? Proposal {}
+    if !issue.is_empty() || pinned.destination != "Test / #sample" { return 76 }
+    let (approved, failure) = discord_payload(pinned, h, false)
+    if !failure.is_empty() { return 77 }
+    let (receipt, error) = h.call("call", approved) { false }
+    if !error.is_empty() || !receipt.starts_with("Sent to Test / #sample") { return 78 }
+    let active = std.sync.Atomic.new<u64>(1)
+    let events = std.sync.Channel.new<DiscordEvent>(16)
+    let choices = std.sync.Channel.new<Job>(2)
+    defer std.sync.Channel.release(move events)
+    defer std.sync.Channel.release(move choices)
+    let status: u8 = 71
+    let start = std.perf.now_ns()
+    let count: u64 = 0
+    scope(max_concurrency = 2) {
+        let listener = fork { discord_loop(h, active, events, choices) }
+        while std.perf.now_ns() - start < 12000000000 {
+            if events.try_recv() is .Ok(event) {
+                if event.ticket != 0 {
+                    count += 1
+                    if event.model != (count == 3 || count == 7 || count == 8) { status = 72; break }
+                    let job = Job { ticket: event.ticket, provider: API, model: "Fixture", messages: "now",
+                        isolated: true, discord: true, program_files: "", http: Request { root: "", path: "" } }
+                    if choices.try_send(move job) is .Err { status = 73; break }
+                } else if event.status == DISCORD_ONLINE {
+                    if count == 8 && (std.sys.Fs.exists(std.path.join(root, "complete")) ?? false) {
+                        active.store(0, .Release)
+                        std.sys.Clock.sleep(std.time.millis(480))
+                        active.store(2, .Release)
+                    }
+                } else if event.status == discord_problem("studio") && event.generation == 2 { status = 0; break }
+                else if event.status != "Connecting…" { status = 74; break }
+            } else { std.sys.Clock.sleep(std.time.millis(20)) }
+        }
+        active.store(0, .Release)
+        events.close()
+        choices.close()
+        std.tasks.Task.join_ok(move listener)
+    }
+    status
+}
+
+test "Discord post lookup omits the draft and even automatic mode cannot send without review" {
+    let h = Helper { owner: "123456789012", bot: "222222222222" }
+    let post = desktop_command("Discord send #example 100% ready! 🍁")
+    assert post.post() && post.args.contains("100% ready! 🍁")
+    assert desktop_command("review Discord send #example hello").name.is_empty()
+    let (lookup, problem) = discord_payload(post, h, true)
+    assert problem.is_empty() && !lookup.contains("content") && !lookup.contains("ready")
+    assert discord_payload(post, h, false).0.is_empty()
+    let c = Chat { proposal: post.clone(), run: ToolRun { automatic: true } }
+    c.route_proposal()
+    assert !c.busy() && !c.pause.is_empty()
+    let result = "{\"guild\":\"444444444444\",\"channel\":\"333333333333\",\"server\":\"Test\",\"name\":\"example\"}"
+    let pinned = pin_discord(post, result)?
+    assert pinned.destination == "Test / #example" && discord_payload(pinned, h, false).0.contains("100% ready! 🍁")
+    assert pin_discord(post, result.replace("333333333333", "abc"))?.destination.is_empty()
+    assert pin_discord(post, result.replace("example", "name\\nspoof"))?.destination.is_empty()
+    assert discord_payload(discord_action("resolve"), h, false).0.is_empty()
+    assert discord_payload(discord_action("send", "#example", "  "), h, true).0.is_empty()
+}
+
+test "Discord slash forms require channel and body for posting and enforce read bounds" {
+    let tools = pc_tools()
+    let list = command_catalog(tools)
+    let spec = tools[tool_index(tools, "discord") ?? 0]
+    let (send, _) = list.resolve("/discord send")
+    let post = tool_form(send, spec, "#sample")
+    assert post.confirm && post.incomplete() && post.rules.len() == 3
+    post.values.insert("content", "hello")
+    assert post.bind(tools).0.post()
+    let (read, _) = list.resolve("/discord read")
+    let form = tool_form(read, spec, "#sample")
+    form.values.insert("limit", "21")
+    assert form.bind(tools).0.name.is_empty()
+    form.values.insert("limit", "3")
+    let (action, error) = form.bind(tools)
+    assert error.is_empty() && action.local && discord_limit(std.json.Cursor.new(action.args)) == 3
+    assert discord_limit(std.json.Cursor.new(desktop_command("Discord read #example 4").args)) == 4
+    assert desktop_command("check Discord status").name == "discord"
+}
+
+test "Discord uses separate histories and only commits delivered turns" {
+    let memory = DiscordMemory {}
+    let post = DiscordPost { id: "1", room: "dm/123", dm: true, text: "private question" }
+    memory.stage(post, "private reply")
+    memory.delivered("wrong")
+    assert memory.context(post, "now").len() == 2
+    memory.delivered("1")
+    assert std.text.join(memory.context(post, "now"), ",").contains("private reply")
+    let server = DiscordPost { id: "2", room: "guild/123", dm: false, text: "public question" }
+    assert memory.context(server, "now").len() == 2
+    for n in 0..9 { memory.stage(post, "reply $n"); memory.delivered("1") }
+    assert memory.previous(post.room).pairs.len() == 4 && !std.text.join(memory.context(post, ""), ",").contains("reply 4")
+    memory.reset(post.room)
+    assert memory.context(post, "now").len() == 2
+    for n in 0..19 {
+        let other = DiscordPost { id: "other", room: "guild/$n", dm: false, text: "Q" }
+        memory.stage(other, "A")
+        memory.delivered("other")
+    }
+    assert memory.rooms.len() == 16 && memory.previous("guild/0").pairs.is_empty()
+}
+
+test "Discord web policy permits only one exact result fetch and excludes desktop tools" {
+    let fetch = web_command("!fetch https://example.org/")
+    let search = web_command("web search Blood")
+    assert discord_web_allowed(search, "x", 0, "") && !discord_web_allowed(search, "x", 1, "")
+    assert discord_web_allowed(fetch, "read https://example.org/", 0, "")
+    assert !discord_web_allowed(fetch, "x", 0, "")
+    assert discord_web_allowed(fetch, "x", 1, "Title\n<https://example.org/>")
+    assert !discord_web_allowed(fetch, "x", 1, "Title\n<https://example.org/other>")
+    assert !discord_web_allowed(fetch, "x", 2, "Title\n<https://example.org/>")
+    assert !discord_web_allowed(Proposal { name: "pc_apps" }, "x", 0, "")
+    assert !discord_web_allowed(Proposal { name: "discord" }, "x", 0, "")
+    assert chat_payload(REACH, "m", "[]").contains("\"tool_choice\":\"none\"")
+    assert !chat_payload(API, "m", "[]").contains("tool_choice")
+    assert !discord_needs_model("!new") && !discord_needs_model("!search topic") && discord_needs_model("hello")
+}
+
+test "Discord opt in, pairing, commands and UTF-16 reply bounds" {
+    let view = DiscordView {}
+    let h = Helper { bot: "222222222222", owner: "111111111111" }
+    view.start(h, false)
+    assert view.revision == 0 && view.paired
+    view.start(Helper {}, true)
+    assert view.revision == 0 && !view.paired
+    assert !discord_enabled(parse_options("{}")?) && discord_enabled(parse_options("{\"DiscordReplies\":true}")?)
+    assert !snow("123456789x") && !snow("123")
+    let long = ""
+    for _ in 0..1889 { long.push("x") }
+    assert discord_short("${long}🍁abcdefghijklmnop") == "${long}…"
+    let post = discord_post(std.json.Cursor.new("{\"id\":\"1234567890\",\"channel\":\"9999999999\",\"dm\":true,\"text\":\"hello\"}"))?
+    assert post is .Some
+}

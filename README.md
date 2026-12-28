@@ -7,6 +7,8 @@
 
 **A Windows desktop bar with a pinned AI workspace, a local notebook, and eleven illustrated themes.**
 
+**[Maple Bar v0.13.0 for Windows 11 x64](https://github.com/falabellamichael/MapleBar/releases/tag/v0.13.0)** runs natively in Blood. Open PowerShell from the terminal icon or click the box to see which local AI models are using VRAM and RAM. [Native edition guide](blood/README.md)
+
 Check CPU and GPU activity, jump into your calendar, or ask an assistant about the page you’re reading. Pick a theme once and carry its colors across Maple, the Windows taskbar or RustyFiles One bar, and supported Windhawk surfaces.
 
 ![Maple Bar with app launchers, live meters, notifications and clock](docs/images/bar-1366-light.png)
@@ -41,7 +43,18 @@ Check CPU and GPU activity, jump into your calendar, or ask an assistant about t
 
 ## Install Maple Bar
 
-1. On Windows 11 x64, open [Releases](https://github.com/falabellamichael/MapleBar/releases/latest). Download **Maple-Bar-Offline-Windows-x64.zip** for a bundled runtime or **Maple-Bar-Compact-Windows-x64.zip** if you already have the [Microsoft .NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Both contain the same theme and connection kit.
+### Native Blood edition · v0.13.0
+
+1. Download [Maple-Bar-Blood-Windows-x64.zip](https://github.com/falabellamichael/MapleBar/releases/download/v0.13.0/Maple-Bar-Blood-Windows-x64.zip) and [SHA256SUMS.txt](https://github.com/falabellamichael/MapleBar/releases/download/v0.13.0/SHA256SUMS.txt). The Windows x64 package is unsigned. Compare the checksum with `Get-FileHash .\Maple-Bar-Blood-Windows-x64.zip -Algorithm SHA256`.
+2. **Upgrading from another version?** Save your conversation text and drafts, back up `%LOCALAPPDATA%\MapleBar`, then quit Maple. Use the previous build’s matching installer to remove it before switching editions. See [Restore or remove](#restore-or-remove).
+3. Extract the entire ZIP. Keep `Files` beside `Install Maple Bar.exe`. Open the installer as your usual Windows user and choose **Install and open**. Keep the installer for removal. The desktop and installer run without .NET or the Blood compiler.
+4. Use the maple leaf for themes and the sparkle for Maple AI. Maple can change Windows colors and reserve desktop space. See [Fonts and color modes](#fonts-and-color-modes) for opt-out instructions.
+
+The [native guide](blood/README.md) covers the new shortcuts, connector locations, setup and removal. Optional integrations require their own services. The Windhawk helper and integration kits described below are available separately in the repository and the earlier .NET packages.
+
+### Classic .NET edition · v0.3.3
+
+1. Open the [v0.3.3 release](https://github.com/falabellamichael/MapleBar/releases/tag/v0.3.3). Download **Maple-Bar-Offline-Windows-x64.zip** for a bundled runtime or **Maple-Bar-Compact-Windows-x64.zip** if you already have the [Microsoft .NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Both contain the same theme and connection kit.
 2. Compare `Get-FileHash .\Maple-Bar-Offline-Windows-x64.zip -Algorithm SHA256` with the corresponding line of `SHA256SUMS.txt`. Adjust the name for Compact. The packages are unsigned. Inspect the [setup source](https://github.com/falabellamichael/MapleBar/tree/main/packaging) or [build locally](#build-from-source) if you prefer.
 3. Extract the whole ZIP. Keep `Files` beside `Install Maple Bar.exe`. **Before the first launch**, note your current Windows and app colors in **Settings → Personalization → Colors**. Maple normally sets Windows mode to dark and matches app mode to its current theme. To keep both unchanged, use the opt-out below first.
 4. Open **Install Maple Bar.exe** as your usual Windows user. Review the sign-in and Windhawk options. **Leave the Windhawk box clear to keep existing profiles and sync preferences.** If you want the bundled styles, back up your Windhawk settings first. Choose **Install and open**. Keep the installer for removal. If an older build is installed, use [the update steps](#restore-or-remove).
@@ -81,7 +94,7 @@ The installer copies the application to `%LOCALAPPDATA%\Programs\MapleBar` and c
 - If maximized windows overlap Maple, right-click the top bar and choose **Refit Maple**. It realigns the bars and open panel without restarting Maple or changing your saved width. You can also use **Maple AI settings → Refit Maple** to see how much screen space remains for apps.
 - **Win + Alt + J** focuses the bar when the shortcut is free. Use the arrow keys to move, **Enter** to activate and **Esc** to close a menu. Click a performance meter for 60 seconds of samples.
 - The pencil creates a local note. Save with **Ctrl + Enter**. The clock opens the agenda. A new Google event requires the optional calendar integration below.
-- The Apps menu finds installed Start shortcuts for OpenCode, Hermes, VS Code and Vivaldi. The palette and WinGet buttons use [PowerToys Command Palette](https://learn.microsoft.com/en-us/windows/powertoys/command-palette/overview). If the two bars overlap, disable only the Command Palette **Dock** in PowerToys. Keep Command Palette enabled for the launchers.
+- The Apps menu finds installed Start shortcuts for OpenCode, Hermes, VS Code and Vivaldi. In the Blood edition the terminal opens PowerShell and the box shows [loaded models](blood/README.md#top-bar-shortcuts). The classic .NET edition uses [PowerToys Command Palette](https://learn.microsoft.com/en-us/windows/powertoys/command-palette/overview) for these two buttons.
 
 ## Fonts and color modes
 
@@ -387,6 +400,8 @@ foreach ($name in 'SyncWindowsColors','SyncWindhawk','SyncRustyFiles') {
 7. Optional bridges, external accounts and subscriptions are separate. Use **Forget saved key** before uninstalling if you want to remove Maple’s saved Cohere key. Environment-supplied keys and third-party sign-ins are managed separately.
 
 ## Build from source
+
+For **v0.13.0**, follow the [Blood build and verification instructions](blood/README.md#build-and-verify). The following commands build the classic .NET edition.
 
 Use Windows x64, PowerShell 7 and the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). A source build can run without the optional native Radeon helper.
 

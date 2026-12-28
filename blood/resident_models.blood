@@ -1,0 +1,138 @@
+namespace maple
+
+// A model catalog includes downloads. Only accept records identified as live by the runtime.
+struct ResidentModel {
+    name: str, source: str, device: str = "", busy: bool = false, pid: u32 = 0,
+    ram: f64 = -1.0, vram: f64 = -1.0, estimate: f64 = -1.0
+}
+struct ModelReport {
+    generation: u64 = 0, models: Vec<ResidentModel> = [], sources: Vec<str> = [],
+    responding: u64 = 0, errors: u64 = 0, checked: bool = false
+}
+
+priv fn model_number(item: std.json.Cursor, key: str) -> f64 {
+    let .Ok(value) = try item.field(key) else { return -1.0 }
+    let n = value.as_u64() ?? std.u64.MAX
+    if n > 9007199254740991 { -1.0 } else { n.to_f64() }
+}
+
+priv fn model_label(name: str) -> str {
+    let flat = std.text.join(std.text.split_whitespace(name), " ")
+    clipped(std.path.file_name(flat.replace("\\", "/")) ?? flat, 180)
+}
+
+priv fn explicit_no(item: std.json.Cursor, key: str) -> bool {
+    let .Ok(value) = try item.field(key) else { return false }
+    !(value.as_bool() ?? true)
+}
+
+priv fn local_lemonade(item: std.json.Cursor) -> bool {
+    if explicit_no(item, "loaded") || explicit_no(item, "backend_alive") { return false }
+    let state = std.text.ascii_lower_str(text_field(item, "status"))
+    for stopped in ["loading", "unloaded", "unloading", "stopped", "failed", "error", "sleeping"] {
+        if state == stopped { return false }
+    }
+    for field in ["device", "recipe", "type"] {
+        let s = std.text.ascii_lower_str(text_field(item, field))
+        if s.contains("cloud") || s == "remote" || s == "proxy" { return false }
+    }
+    true
+}
+
+priv fn resident_rows(source: str, body: str, pid: u32) -> Vec<ResidentModel> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    let result: Vec<ResidentModel> = []
+    if source == "llama.cpp" {
+        if flag(doc, "is_sleeping") { return move result }
+        let name = model_label(doc.field("model_path")?.as_str()?)
+        if !name.is_empty() { result.push(ResidentModel { name: move name, source: source.clone(), pid }) }
+        return move result
+    }
+    let rows = doc.field(if source == "Lemonade" { "all_models_loaded" } else { "models" })?
+    while rows.next_elem()? is .Some(item) {
+        if source == "Lemonade" {
+            if !local_lemonade(item) { continue }
+            let name = model_label(item.field("model_name")?.as_str()?)
+            if name.is_empty() { continue }
+            let backend = model_number(item, "pid")
+            let device = std.text.ascii_lower_str(text_field(item, "device"))
+            let mode = match device {
+                "gpu" => "GPU", "cpu" => "CPU", "npu" => "NPU", "hybrid" => "Hybrid", _ => ""
+            }
+            result.push(ResidentModel { name: move name, source: source.clone(), device: move mode,
+                busy: flag(item, "is_busy") || flag(item, "is_streaming"),
+                pid: if backend > 0.0 && backend < 4294967296.0 { backend.to_u32() } else { 0 },
+                estimate: model_number(item, "memory_used_bytes") })
+        } else if source == "Ollama" {
+            let name = model_label(text_field(item, "name"))
+            if name.is_empty() { name = model_label(item.field("model")?.as_str()?) }
+            if name.is_empty() { continue }
+            let total = model_number(item, "size")
+            let gpu = model_number(item, "size_vram")
+            let split = gpu >= 0.0 && total >= gpu
+            result.push(ResidentModel { name: move name, source: source.clone(), estimate: total,
+                ram: if split { total - gpu } else { -1.0 }, vram: if split { gpu } else { -1.0 } })
+        } else if source == "LM Studio" {
+            let instances = item.field("loaded_instances")?
+            while instances.next_elem()? is .Some(instance) {
+                let name = model_label(text_field(instance, "id"))
+                if name.is_empty() { name = model_label(item.field("key")?.as_str()?) }
+                if !name.is_empty() { result.push(ResidentModel { name: move name, source: source.clone() }) }
+            }
+        }
+    }
+    move result
+}
+
+fn ModelReport.record(mut report: ModelReport, source: str, code: i32, body: str, pid: u32) {
+    if code == 200 && (complete_record(body) ?? false) {
+        if (try resident_rows(source, body, pid)) is .Ok(rows) {
+            report.responding += 1
+            report.sources.push("$source  ·  ${rows.len()} loaded")
+            for row in rows { report.models.push(row.clone()) }
+            return
+        }
+    }
+    report.errors += 1
+    let reason = if code == 401 || code == 403 { "Sign-in required" }
+        else if code == 200 { "Invalid response" } else { "Unavailable" }
+    report.sources.push("$source  ·  $reason")
+}
+
+fn sample_models() -> ModelReport {
+    ModelReport { checked: true, responding: 2, sources: ["Lemonade  ·  1 loaded", "Ollama  ·  1 loaded"],
+        models: [
+            ResidentModel { name: "Qwen 27B  ·  Sample", source: "Lemonade", device: "GPU", busy: true, pid: 1,
+                vram: 10737418240.0, ram: 6979321856.0 },
+            ResidentModel { name: "Embedding model  ·  Sample", source: "Ollama", vram: 0.0, ram: 314572800.0 }
+        ] }
+}
+
+test "resident models exclude cloud, stopped and sleeping backends and retain estimated totals" {
+    let report = ModelReport {}
+    report.record("Lemonade", 200, "{\"all_models_loaded\":[{\"model_name\":\"Qwen\",\"device\":\"gpu\",\"pid\":42,\"memory_used_bytes\":500,\"is_busy\":true},{\"model_name\":\"proxy\",\"recipe\":\"cloud\"},{\"model_name\":\"old\",\"loaded\":false},{\"model_name\":\"idle\",\"backend_alive\":false}]}", 0)
+    assert report.models.len() == 1 && report.models[0].busy && report.models[0].pid == 42
+    assert report.models[0].estimate == 500.0 && report.models[0].vram < 0.0 && report.models[0].ram < 0.0
+    report.record("llama.cpp", 200, "{\"model_path\":\"D:/private/file.gguf\",\"is_sleeping\":true}", 16)
+    report.record("llama.cpp", 200, "{\"model_path\":\"D:/private/file.gguf\",\"is_sleeping\":false}", 17)
+    assert report.models.len() == 2 && report.models[1].name == "file.gguf" && report.models[1].pid == 17
+}
+
+test "memory allocation split comes from Ollama ps, never a catalog or invalid subtraction" {
+    let report = ModelReport {}
+    report.record("Ollama", 200, "{\"models\":[{\"name\":\"mixed\",\"size\":500,\"size_vram\":300},{\"name\":\"cpu\",\"size\":20,\"size_vram\":0},{\"name\":\"unknown\",\"size\":15,\"size_vram\":40}]}", 0)
+    assert report.models.len() == 3 && report.models[0].ram == 200.0 && report.models[0].vram == 300.0
+    assert report.models[1].ram == 20.0 && report.models[1].vram == 0.0
+    assert report.models[2].ram < 0.0 && report.models[2].vram < 0.0
+    report.record("LM Studio", 200, "{\"models\":[{\"key\":\"disk\",\"loaded_instances\":[]},{\"key\":\"active\",\"loaded_instances\":[{\"id\":\"running\"}]}]}", 0)
+    assert report.models.len() == 4 && report.models[3].name == "running" && report.models[3].estimate < 0.0
+}
+
+test "invalid responses and missing authorization are distinct from a successful empty poll" {
+    let report = ModelReport {}
+    report.record("Lemonade", 401, "private", 0)
+    report.record("Ollama", 200, "{}", 0)
+    report.record("Ollama", 200, "{\"models\":[]}", 0)
+    assert report.sources.len() == 3 && report.errors == 2 && report.responding == 1 && report.models.is_empty()
+    assert !report.sources[0].contains("private")
+}

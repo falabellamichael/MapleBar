@@ -1,0 +1,64 @@
+Package {
+    name: "maple"
+    version: "0.13.0"
+    toolchain: "0.0.23"
+    entry: "maple.main"
+    ffi: Ffi {
+        symbols: [
+            "maple_window_proc", "DefWindowProcW", "RegisterClassExW", "CreateWindowExW",
+            "GetModuleHandleW", "GetWindowRect", "GetClientRect", "DestroyWindow", "wcschr",
+            "GetMessageW", "TranslateMessage", "DispatchMessageW", "PostMessageW",
+            "SetProcessDpiAwarenessContext", "GetCurrentProcess", "GetGuiResources", "MessageBoxW",
+            "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW", "SendMessageW", "EnableWindow",
+            "ShowWindow", "SetWindowPos", "SetTimer", "KillTimer", "GetDpiForWindow",
+            "RegisterWindowMessageW", "SHAppBarMessage", "RegisterHotKey", "UnregisterHotKey",
+            "SetPropW", "RemovePropW", "CoCreateInstance", "IIDFromString", "@indirect",
+            "MonitorFromPoint", "GetMonitorInfoW", "LoadCursorW", "GetLastError",
+            "CreateMutexW", "CreateEventW", "OpenEventW", "SetEvent", "ResetEvent", "WaitForSingleObject",
+            "CloseHandle", "SystemParametersInfoW", "GetWindowLongPtrW", "SetWindowLongPtrW",
+            "GetDC", "ReleaseDC", "GetLocalTime", "InvalidateRect", "BeginPaint", "EndPaint",
+            "CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject", "DeleteObject",
+            "DeleteDC", "BitBlt", "GetDIBits", "StretchDIBits", "SetStretchBltMode",
+            "SaveDC", "RestoreDC", "IntersectClipRect", "GetStockObject", "SetDCBrushColor",
+            "SetBkColor", "GetPixel", "RoundRect",
+            "GetClipBox", "GdiplusStartup", "GdiplusShutdown", "GdipCreateFromHDC", "GdipDeleteGraphics",
+            "GdipSetClipRectI", "GdipSetPageUnit", "GdipSetSmoothingMode", "GdipSetPixelOffsetMode",
+            "GdipCreatePath", "GdipAddPathArcI", "GdipClosePathFigure", "GdipDeletePath",
+            "GdipCreateSolidFill", "GdipDeleteBrush", "GdipFillPath", "GdipCreatePen1", "GdipDeletePen",
+            "GdipSetPenLineJoin", "GdipDrawLinesI", "GdipCreateBitmapFromScan0", "GdipDisposeImage",
+            "GdipSetInterpolationMode", "GdipDrawImageRectRectI",
+            "SetBkMode", "DrawTextW", "SetTextColor", "CreateFontW", "CreateSolidBrush",
+            "FillRect", "GetSystemTimes", "GlobalMemoryStatusEx", "ShellExecuteW",
+            "CreateDIBSection", "GdiAlphaBlend", "memcpy", "GetModuleFileNameW",
+            "CreatePen", "MoveToEx", "LineTo", "AddFontResourceExW", "RemoveFontResourceExW",
+            "GetForegroundWindow", "GetShellWindow", "GetDesktopWindow", "FindWindowExW",
+            "GetClassNameW", "GetWindowThreadProcessId", "GetCurrentProcessId", "OpenProcess",
+            "GetWindow", "IsZoomed", "IsWindow", "ShowWindowAsync",
+            "QueryFullProcessImageNameW", "GetProcessTimes", "DwmGetWindowAttribute",
+            "DwmSetWindowAttribute", "IsWindowVisible", "IsIconic", "MonitorFromWindow",
+            "SendNotifyMessageW", "SetForegroundWindow", "SetFocus", "SetCapture",
+            "ReleaseCapture", "GetCursorPos", "GetKeyState", "GetTickCount64",
+            "PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhCloseQuery",
+            "PdhGetFormattedCounterArrayW", "PdhGetFormattedCounterValue", "GetIfTable2",
+            "GetExtendedTcpTable", "K32GetProcessMemoryInfo",
+            "FreeMibTable", "RtlMoveMemory", "memchr", "RegGetValueW",
+            "FileTimeToSystemTime", "SystemTimeToTzSpecificLocalTimeEx", "sqlite3_open_v2",
+            "sqlite3_busy_timeout", "sqlite3_prepare_v2", "sqlite3_step", "sqlite3_column_text",
+            "sqlite3_column_bytes", "sqlite3_column_int64", "sqlite3_finalize", "sqlite3_close",
+            "sqlite3_bind_int64", "CryptProtectData", "CryptUnprotectData", "LocalFree",
+            "memset", "CoCreateGuid", "StringFromGUID2", "GetSystemTimeAsFileTime",
+            "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSendRequest",
+            "WinHttpReceiveResponse", "WinHttpReadData", "WinHttpQueryHeaders", "WinHttpSetTimeouts",
+            "WinHttpCloseHandle", "WinHttpSetOption", "RegSetKeyValueW", "ReleaseMutex",
+            "SendMessageTimeoutW", "MoveFileW", "ReplaceFileW", "GetOpenFileNameW",
+            "GetSaveFileNameW", "SHBrowseForFolderW", "SHGetPathFromIDListEx", "CoTaskMemFree", "CoInitializeEx", "CoUninitialize",
+            "OpenClipboard", "EmptyClipboard", "SetClipboardData", "GetClipboardData", "CloseClipboard",
+            "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree",
+            "GetSystemFirmwareTable", "BCryptOpenAlgorithmProvider", "BCryptHash", "BCryptCloseAlgorithmProvider"
+        ]
+        windows: Link {
+            libs: ["user32", "kernel32", "shell32", "gdi32", "gdiplus", "dwmapi", "pdh", "iphlpapi",
+                "advapi32", "winsqlite3", "crypt32", "ole32", "winhttp", "comdlg32", "bcrypt"]
+        }
+    }
+}

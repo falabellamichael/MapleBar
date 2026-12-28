@@ -1,0 +1,147 @@
+namespace maple
+
+struct ReadRequest {
+    ticket: u64, month: i64 = 0, page: Page = .Notes, profile: str = "",
+    save: bool = false, title: str = "", body: str = "", id: str = "",
+    event: Entry = Entry { title: "" }, token: str = "", provider: i32 = -1
+}
+struct ReadResult { ticket: u64, items: Vec<Entry>, error: str, provider: i32 = -1 }
+struct RecentEvent { item: Entry, saved: u64 }
+
+fn merge_recent(mut data: Agenda, mut recent: Vec<RecentEvent>, now: u64) {
+    let keep: Vec<RecentEvent> = []
+    for saved in recent {
+        if now.saturating_sub(saved.saved) > 1800000000000 { continue }
+        let found = false
+        for e in data.items {
+            if e.title == saved.item.title && e.start == saved.item.start { found = true; break }
+        }
+        if !found {
+            data.items.push(saved.item.clone())
+            keep.push(RecentEvent { item: saved.item.clone(), saved: saved.saved })
+        }
+    }
+    recent = move keep
+    data.items.sort_by_key() { e => e.start }
+}
+
+fn read_loop(requests: std.sync.Channel<ReadRequest>, replies: std.sync.Channel<ReadResult>, notebook: str, local_app: str)
+    needs { Sources, Meters, Vault, Http, Appearance, std.sys.Clock, std.sys.Fs } {
+    let recent: Vec<RecentEvent> = []
+    while (try requests.recv()) is .Ok(value) {
+        let job = move value
+        if job.save && job.page == .Events {
+            let error = if !job.token.is_empty() && !ready_bridge(local_app) { BRIDGE_OFFLINE }
+                else { submit_event(BRIDGE, job.token, job.body) }
+            job.token.zeroize()
+            if error.is_empty() { recent.push(RecentEvent { item: job.event.clone(), saved: std.perf.now_ns() }) }
+            if replies.send(ReadResult { ticket: job.ticket, items: [], error: move error }) is .Err { break }
+            continue
+        }
+        if job.save {
+            let message = save_note(notebook, job.title, job.body, job.id)
+            if replies.send(ReadResult { ticket: job.ticket, items: [], error: move message }) is .Err { break }
+            continue
+        }
+        let copy = Agenda { page: job.page, month: job.month }
+        copy.read_profile(job.profile)
+        if job.page == .Events && !recent.is_empty() { merge_recent(mut copy, mut recent, std.perf.now_ns()) }
+        if job.page == .Notes {
+            if !load_book(notebook, mut copy.items) { copy.error = "Could not read the local notebook." }
+            else if !copy.items.is_empty() { copy.error = "" }
+        }
+        let response = ReadResult { ticket: job.ticket, items: move copy.items, error: move copy.error, provider: job.provider }
+        if replies.send(move response) is .Err { break }
+    }
+}
+
+fn Planner.refresh(mut v: Planner, isolated: bool) {
+    v.data.items.clear()
+    v.data.error = ""
+    v.ticket = std.sync.next_unique_id()
+    v.waiting = !isolated
+    if !isolated { v.data.error = "Reading Vivaldi…"; return }
+    let t = v.data.today * DAY_US
+    if v.data.page == .Events {
+        sample_calendar(mut v.data)
+
+    } else if v.data.page == .Notes {
+        v.data.items.push(Entry { title: "Sketchbook", body: "A note for the desktop check.", start: t })
+    } else { v.data.items.push(Entry { title: "Water the plants", start: t + DAY_US }) }
+}
+
+fn Planner.queue(mut v: Planner, requests: std.sync.Channel<ReadRequest>, profile: str) {
+    if !v.waiting { return }
+    let job = ReadRequest { ticket: v.ticket, month: v.data.month, page: v.data.page, profile: profile.clone() }
+    if requests.try_send(move job) is .Ok { v.waiting = false }
+}
+
+fn Planner.start(mut v: Planner, page: Page, isolated: bool) needs { Win } {
+    let t = LocalTime {}
+    Win.clock(mut t)
+    v.focus = -1
+    v.week = false
+    v.detail_scroll = 0
+    v.detail_limit = 0
+    v.wheel = 0
+    v.data.init(page, t)
+    v.refresh(isolated)
+}
+
+fn Planner.accept(mut v: Planner, move response: ReadResult) {
+    if v.ticket == response.ticket {
+        v.data.items = move response.items
+        v.data.error = move response.error
+    }
+}
+
+fn browser(h: u64, page: Page) needs { Win, Shell, std.sys.Env, std.sys.Fs } {
+    let address = if page == .Notes { "vivaldi://notes/" } else { "vivaldi://calendar/" }
+    if !open_vivaldi(h, address) { alert(h, "Open Vivaldi from Start to view or edit this item.") }
+}
+
+fn open_vivaldi(h: u64, address: str) -> bool needs { Win, Shell, std.sys.Env, std.sys.Fs } {
+    let args = wide("--profile-directory=Default $address")
+    for key in ["LOCALAPPDATA", "ProgramFiles"] {
+        let root = std.os.env(key) ?? ""
+        if root.is_empty() { continue }
+        let file = std.path.join(root, "Vivaldi/Application/vivaldi.exe")
+        if !(std.sys.Fs.exists(file) ?? false) { continue }
+        let ok = Shell.launch(h, 0, wide(file.replace("/", "\\")), Win.find_char(args, args[0]), 0, 1)
+        keep_name(args)
+        return ok > 32
+    }
+    false
+}
+
+fn Desktop.navigate(mut app: Desktop, side: bool, action: Nav)
+    needs { Shell, Win, Gdi, std.sys.Fs, std.sys.Env } {
+    if action is .Slot(stamp) { app.compose_event(side, stamp); return }
+    if action is .Compose(i) {
+        if side || app.personal.data.page == .Events { app.compose_event(side) }
+        else { app.compose(side, i) }
+        return
+    }
+    if action == .Browser {
+        let page = if side { app.panel.view.data.page } else { app.personal.data.page }
+        if !app.isolated { browser(app.top.window, page) }
+    } else if action == .Time { app.launch("ms-settings:dateandtime") }
+    else if action == .Notifications { app.launch("ms-actioncenter:") }
+    else if side {
+        let before = app.panel.view.data.month
+        app.panel.view.navigate(action)
+        if action == .Refresh || before != app.panel.view.data.month || action == .Shift(0) { app.panel.view.refresh(app.isolated) }
+    } else {
+        let before = app.personal.data.month
+        app.personal.navigate(action)
+        if action == .Refresh || before != app.personal.data.month || action == .Shift(0) { app.personal.refresh(app.isolated) }
+    }
+    app.dirty = true
+}
+
+test "out-of-order calendar reads never replace the latest month" {
+    let v = Planner { ticket: 4 }
+    v.accept(ReadResult { ticket: 4, error: "", items: [Entry { title: "Current" }] })
+    v.accept(ReadResult { ticket: 3, error: "Stale", items: [] })
+    assert v.data.items.len() == 1 && v.data.items[0].title == "Current" && v.data.error.is_empty()
+}

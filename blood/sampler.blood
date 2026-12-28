@@ -1,0 +1,88 @@
+namespace maple
+
+struct Reading {
+    sample: Sample, cpu: str, gpu: str, capacity: u64, adapter: str, micros: u64
+}
+
+// Keep all PDH objects on one worker. The UI never waits for a counter query.
+// One pending request at a time prevents a slow driver from building up a queue.
+fn sample_loop(request: std.sync.Channel<bool>, result: std.sync.Channel<Reading>) needs { Meters } {
+    let m = Metrics {}
+    defer m.close()
+    while request.recv() ?? false {
+        let start = std.perf.now_ns()
+        let s = m.sample()
+        let elapsed = (std.perf.now_ns() - start) / 1000
+        let reading = Reading {
+            sample: s, cpu: m.cpu_name.clone(), gpu: m.gpu_name.clone(), capacity: m.capacity,
+            adapter: m.adapter.clone(), micros: elapsed
+        }
+        if result.try_send(move reading) is .Err { break }
+    }
+}
+
+fn Desktop.sampling(mut app: Desktop) -> u8
+    needs { Meters, Sources, Vault, Http, Appearance, Mixer, Devices, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    let request = std.sync.Channel.new<bool>(1)
+    let result = std.sync.Channel.new<Reading>(1)
+    defer std.sync.Channel.release(move request)
+    defer std.sync.Channel.release(move result)
+    let requests = std.sync.Channel.new<ReadRequest>(2)
+    let replies = std.sync.Channel.new<ReadResult>(2)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let jobs = std.sync.Channel.new<Job>(2)
+    let output = std.sync.Channel.new<Delivery>(128)
+    let cancel = std.sync.Atomic.new<u64>(0)
+    defer std.sync.Channel.release(move jobs)
+    defer std.sync.Channel.release(move output)
+    let reports = std.sync.Channel.new<ThemeReport>(4)
+    defer std.sync.Channel.release(move reports)
+    let themes = std.sync.Channel.new<ThemeRequest>(2)
+    defer std.sync.Channel.release(move themes)
+    let revision = std.sync.Atomic.new<u64>(0)
+    let helper = if app.isolated { Helper {} } else { maple_helper(app.dir, app.options) }
+    app.chats.discord.start(helper, !app.isolated && discord_enabled(app.options))
+    let active = std.sync.Atomic.new<u64>(app.chats.discord.revision)
+    let events = std.sync.Channel.new<DiscordEvent>(16)
+    let choices = std.sync.Channel.new<Job>(2)
+    defer std.sync.Channel.release(move events)
+    defer std.sync.Channel.release(move choices)
+    let polls = std.sync.Channel.new<u64>(1)
+    let snapshots = std.sync.Channel.new<ModelReport>(1)
+    defer std.sync.Channel.release(move polls)
+    defer std.sync.Channel.release(move snapshots)
+    let settings = if app.isolated { ModelSettings {} } else { model_settings() }
+    defer settings.key.zeroize()
+    scope(max_concurrency = 7) {
+        let monitor = fork { resident_loop(settings, polls, snapshots) }
+        let listener = fork { discord_loop(helper, active, events, choices) }
+        let task = fork { sample_loop(request, result) }
+        let notebook = std.path.join(app.state, "notebook.dpapi")
+        let reader = fork { read_loop(requests, replies, notebook, helper.local_app) }
+        let sender = fork { provider_loop(jobs, output, cancel, helper.local_app) }
+        let appearance = fork { appearance_loop(themes, revision, reports) }
+        let code = app.loop(request, result, requests, replies, jobs, output, cancel, themes, revision, reports, active, events, choices, polls, snapshots)
+        polls.close()
+        snapshots.close()
+        std.tasks.Task.join_ok(move monitor)
+        active.store(0, .Release)
+        events.close()
+        choices.close()
+        revision.store(0, .Release)
+        reports.close()
+        themes.close()
+        std.tasks.Task.join_ok(move appearance)
+        jobs.close()
+        output.close()
+        std.tasks.Task.join_ok(move sender)
+        requests.close()
+        replies.close()
+        std.tasks.Task.join_ok(move reader)
+        request.close()
+        result.close()
+        std.tasks.Task.join_ok(move task)
+        std.tasks.Task.join_ok(move listener)
+        code
+    }
+}

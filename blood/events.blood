@@ -1,0 +1,890 @@
+namespace maple
+
+priv fn cycle(index: i32, count: i32, backwards: bool) -> i32 {
+    if count <= 0 { return -1 }
+    if index < 0 { return if backwards { count - 1 } else { 0 } }
+    (index + count + (if backwards { -1 } else { 1 })) % count
+}
+
+fn Desktop.key(mut app: Desktop, h: u64, key: u64) needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    if key == 27 && app.panel.dragging {
+        app.panel.dragging = false
+        app.panel.width = app.panel.start
+        if !app.hidden { let _ = Shell.release() }
+        app.fitting = true
+        app.dirty = true
+        return
+    }
+    if h == app.panel.window && app.panel.page == 1 {
+        if app.panel.view.shortcut(key) is .Some(action) { app.navigate(true, action); return }
+    } else if h == app.popup && app.menu.page == .Personal(.Events) {
+        if app.personal.shortcut(key) is .Some(action) { app.navigate(false, action); return }
+    }
+    if key == 27 && h == app.panel.window && app.panel.page == 0 && (app.chats.sheet.kind == .History || app.chats.sheet.kind == .Diagnostics) { app.close_sheet(); return }
+    if key == 27 && (h == app.panel.window || h == app.side.window) { app.hide_panel(); return }
+    if key == 27 {
+        app.dismiss()
+        app.focus = -1
+        app.side_focus = -1
+        app.dirty = true
+        return
+    }
+    if h == app.popup && app.menu.page == .Models {
+        let page = logical(app.fly.height, app.fly.dpi) - 34
+        let step = match key { 38 => -38, 40 => 38, 33 => -page, 34 => page, 36 => -app.menu.height, 35 => app.menu.height, _ => 0 }
+        app.menu.scroll = std.num.clamp(app.menu.scroll + step, 0, std.num.max(0i32, app.menu.height - page - 34))
+        if key == 116 || key == 13 || key == 32 { app.model_due = 0 }
+        app.dirty = true
+        return
+    }
+    let enter = key == 13 || key == 32
+    let backwards = key == 37 || key == 38 || (key == 9 && Shell.key_state(16) < 0)
+    if (h == app.popup && app.menu.page is .Personal) || (h == app.panel.window && app.panel.page > 0) {
+        let side = h == app.panel.window
+        let i = if side { app.panel.view.focus } else { app.personal.focus }
+        let count = if side { app.panel.view.buttons.len() } else { app.personal.buttons.len() }
+        if enter && i >= 0 && i.to_u64() < count {
+            let nav = if side { app.panel.view.buttons[i.to_u64()].action } else { app.personal.buttons[i.to_u64()].action }
+            app.navigate(side, nav)
+        } else if key == 9 || (key >= 37 && key <= 40) {
+            let j = cycle(i, count.to_i32(), backwards)
+            let events = if side { app.panel.view.data.page == .Events && !app.panel.view.week && app.panel.view.data.detail < 0 }
+                else { app.personal.data.page == .Events && !app.personal.week && app.personal.data.detail < 0 }
+            if events && i >= 0 && i < 42 && (key == 38 || key == 40) && count >= 42 {
+                j = std.num.clamp(i + (if key == 38 { -7 } else { 7 }), 0, 41)
+            }
+            if side { app.panel.view.focus = j } else { app.personal.focus = j }
+            app.dirty = true
+        }
+        return
+    }
+    if h == app.popup && app.menu.page != .Closed {
+        let i = app.menu.focus
+        if enter && i >= 0 && i.to_u64() < app.menu.rows.len() {
+            let action = app.menu.rows[i.to_u64()].choice
+            app.select(action)
+        } else if key == 9 || (key >= 37 && key <= 40) {
+            let j = cycle(i, app.menu.rows.len().to_i32(), backwards)
+            app.menu.focus = j
+            if j >= 0 {
+                let box = app.menu.rows[j.to_u64()].box
+                let height = logical(app.fly.height, app.fly.dpi)
+                if box.t < app.menu.scroll { app.menu.scroll = std.num.max(0i32, box.t - 6) }
+                if box.b > app.menu.scroll + height { app.menu.scroll = box.b + 6 - height }
+            }
+            app.dirty = true
+        }
+        return
+    }
+    if key == 40 && app.options.sidebar && h == app.top.window {
+        app.side_focus = 0
+        if !app.hidden { let _ = Shell.focus(app.side.window) }
+        app.dirty = true
+    } else if h == app.side.window {
+        if enter {
+            let page = app.side_focus
+            app.side_page(page)
+        } else if key == 38 || key == 40 || key == 9 {
+            app.side_focus = cycle(app.side_focus, 3, backwards)
+            app.dirty = true
+        }
+    } else if enter {
+        let focus = app.focus
+        app.trigger(focus)
+    } else if key == 9 || key == 37 || key == 39 {
+        app.focus = cycle(app.focus, app.layout.buttons.len().to_i32(), backwards)
+        app.dirty = true
+    }
+}
+
+fn Desktop.mouse(mut app: Desktop, m: Message) needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    let x = (m.l & 65535).to_i16().to_i32()
+    let y = ((m.l >> 16) & 65535).to_i16().to_i32()
+    let click = m.id == 0x202
+    if m.id == 0x20a && (m.window == app.panel.window && app.panel.page == 1 && !app.panel.dragging ||
+        m.window == app.popup && app.menu.page == .Personal(.Events)) {
+        app.scroll_calendar(m, m.window == app.panel.window, y)
+        return
+    }
+    if m.window == app.panel.window {
+        if app.panel.page == 0 && !app.panel.dragging {
+            let dpi = app.panel.surface.dpi
+            if app.transcript_mouse(m.id, logical(x, dpi), logical(y, dpi)) { return }
+            app.chat_mouse(m.id, logical(x, dpi), logical(y, dpi), ((m.w >> 16) & 65535).to_i16().to_i32())
+        }
+        app.panel_mouse(m.id, x, y)
+        return
+    }
+    if m.id == 0x205 { app.trigger(0); return }
+    if m.window == app.popup && app.menu.page != .Closed {
+        if m.id == 0x20a {
+            let delta = ((m.w >> 16) & 65535).to_i16().to_i32() / 2
+            let max_scroll = std.num.max(0i32, app.menu.height - logical(app.fly.height, app.fly.dpi))
+            app.menu.scroll = std.num.clamp(app.menu.scroll - delta, 0, max_scroll)
+            app.dirty = true
+            return
+        }
+        if app.menu.page == .Models {
+            if click && model_refresh(app.menu.scroll).contains(logical(x, app.fly.dpi), logical(y, app.fly.dpi)) { app.model_due = 0 }
+            return
+        }
+        if app.menu.page is .Personal {
+            let hit = app.personal.hit(x, y)
+            if m.id == 0x200 && app.personal.data.page == .Events && app.personal.week {
+                let stamp = if hit < 0 { app.personal.schedule.slot(logical(x, app.fly.dpi), logical(y, app.fly.dpi)) } else { 0 }
+                if stamp != app.personal.slot_hint { app.personal.slot_hint = stamp; app.dirty = true }
+            }
+            if click && hit < 0 && app.personal.data.page == .Events {
+                let stamp = app.personal.schedule.slot(logical(x, app.fly.dpi), logical(y, app.fly.dpi))
+                if stamp > 0 { app.navigate(false, .Slot(stamp)); return }
+            }
+            if hit != app.personal.focus { app.personal.focus = hit; app.dirty = true }
+            if click && hit >= 0 {
+                let action = app.personal.buttons[hit.to_u64()].action
+                app.navigate(false, action)
+            }
+            return
+        }
+        let i = app.menu.hit(x, y, app.fly.dpi)
+        if i != app.menu.focus { app.menu.focus = i; app.dirty = true }
+        if click && i >= 0 {
+            let choice = app.menu.rows[i.to_u64()].choice
+            app.select(choice)
+        }
+    } else if m.window == app.top.window {
+        if app.isolated && click && x >= app.bar.width - px(PREVIEW_CLOSE, app.bar.dpi) {
+            app.running = false
+            return
+        }
+        let found: i32 = -1
+        for i in 0..app.layout.buttons.len() {
+            if app.layout.buttons[i].area.contains(x, y) { found = i.to_i32(); break }
+        }
+        if app.focus != found { app.focus = found; app.dirty = true }
+        if click { app.trigger(found) }
+    } else if m.window == app.side.window {
+        let buttons = rail_buttons(app.rail.dpi)
+        let found: i32 = -1
+        for i in 0..buttons.len() {
+            if buttons[i].area.contains(x, y) { found = i.to_i32(); break }
+        }
+        if app.side_focus != found { app.side_focus = found; app.dirty = true }
+        if click { app.side_page(found) }
+    }
+}
+
+fn Desktop.handle(mut app: Desktop, m: Message) needs { Win, Shell, Gdi, std.sys.Fs, std.sys.Env } {
+    if app.editor.input(m) {
+        if app.editor.changed { app.dirty = true; app.editor.changed = false }
+        return
+    }
+    if m.id == EVENT_CAPTURE_LOST && m.window == app.panel.window {
+        app.chats.thumb_grab = -1
+        app.dirty = true
+        return
+    }
+    if app.chat_input(m) { return }
+    if m.id == EVENT_CLOSE {
+        if m.window == app.top.window { app.running = false }
+        else if m.window == app.panel.window { app.hide_panel() }
+        else { app.dismiss() }
+    } else if m.id == 0x312 && m.w == JUMP.to_u64() {
+        app.dismiss()
+        if !app.isolated {
+            let _ = Shell.activate(app.top.window)
+            let _ = Shell.focus(app.top.window)
+        }
+        app.key(app.top.window, 39)
+    } else if m.id == 0x100 {
+        app.key(m.window, m.w)
+    } else if (m.id >= 0x200 && m.id <= 0x203) || m.id == 0x205 || m.id == 0x20a {
+        app.mouse(m)
+    } else if m.id == EVENT_MOVE {
+        app.fitting = true
+    } else if m.id == EVENT_SHELL {
+        if m.w == app.taskbar.to_u64() && !app.isolated {
+            let work = display().work
+            app.top.restarted(work)
+            app.side.restarted(work)
+            app.schedule_theme(false)
+            app.fitting = true
+        } else if m.w == app.top.callback.to_u64() && (m.l == 1 || m.l == 2) {
+            app.fitting = true
+        }
+    } else if m.id == EVENT_FOREGROUND && !app.hidden {
+        if m.window == app.popup && m.w == 6 && (m.l & 65535) == 0 && Shell.foreground() != app.popup {
+            app.dismiss()
+        }
+        if (m.window == app.top.window && app.top.registered) || (m.window == app.side.window && app.side.registered) {
+            let data = if m.window == app.top.window { app.top.data() } else { app.side.data() }
+            let _ = Win.appbar(if m.w == 6 { 6 } else { 9 }, mut data)
+        }
+    } else {
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+    }
+}
+
+priv fn pending(d: Dock, now: u64) -> bool { !d.registered && !d.rusty && now >= d.next_attempt }
+
+fn Desktop.tick(mut app: Desktop, request: std.sync.Channel<bool>, result: std.sync.Channel<Reading>)
+    needs { Win, Shell } {
+    if app.stop != 0 && Win.wait(app.stop, 0) == 0 { app.running = false; return }
+    let now = Shell.tick()
+    if app.window_action.ticket != 0 { app.confirm_window(now) }
+    if result.try_recv() is .Ok(reading) {
+        app.pending = false
+        app.history.append(reading.sample)
+        app.machine = Machine { latest: reading.sample, adapter: reading.adapter.clone(),
+            cpu: reading.cpu.clone(), gpu: reading.gpu.clone(), capacity: reading.capacity }
+        app.sample_count += 1
+        app.sample_time = now
+        app.dirty = true
+    }
+    if now >= app.next_sample {
+        if !app.pending { app.pending = request.try_send(true) is .Ok }
+        app.next_sample = now + 1000
+        app.dirty = true
+        if !app.isolated {
+            let behind = primary_fullscreen()
+            if behind != app.behind { app.behind = behind; app.fitting = true; app.force = true }
+            if app.top.registered && !reserved(.Top, app.top.slot, display().work) { app.fitting = true }
+            if app.side.registered && !reserved(app.side.edge, app.side.slot, display().work) { app.fitting = true }
+        }
+    }
+    if !app.isolated && (pending(app.top, now) || (app.options.sidebar && pending(app.side, now))) { app.fitting = true }
+    if app.panel.due != 0 && now >= app.panel.due { app.fitting = true; app.panel.due = 0 }
+    if app.fitting { app.refit(now) }
+}
+
+// Send actual mouse and keyboard messages to hidden windows. No named handles,
+// global shortcuts, work-area changes, preference writes or external launches.
+fn Desktop.probe(mut app: Desktop) -> bool needs { Win } {
+    if app.top.registered || app.side.registered || app.claim.active || app.hotkey ||
+        app.stop != 0 || Win.get_long(app.top.window, USER_DATA) != app.bar.dc { return false }
+    let i = app.probe_step
+    if i >= 210 { return false }
+    app.probe_step += 1
+    let top = app.top.window
+    let pop = app.popup
+    if i == 0 { return Win.post(top, 0x205, 0, 0) != 0 }
+    if i == 1 {
+        if app.menu.page != .Maple { return false }
+        let r = app.menu.area(0, app.fly.dpi)
+        return Win.post(pop, 0x202, 0, ((r.t + 2).to_u64() << 16) | (r.l + 2).to_u64()) != 0
+    }
+    if i == 2 {
+        if app.menu.page != .Themes { return false }
+        let r = app.menu.area(1, app.fly.dpi)
+        return Win.post(pop, 0x202, 0, ((r.t + 2).to_u64() << 16) | (r.l + 2).to_u64()) != 0
+    }
+    if i == 3 {
+        if app.options.theme() != 4 || app.menu.page != .Maple { return false }
+        let _ = Win.post(pop, 0x100, 27, 0)
+        let r = app.layout.buttons[6].area
+        return Win.post(top, 0x202, 0, ((r.t + 2).to_u64() << 16) | (r.l + 2).to_u64()) != 0
+    }
+    if i == 4 {
+        if app.menu.page != .Meter(0) { return false }
+        return Win.post(app.side.window, 0x202, 0, (px(45, app.rail.dpi).to_u64() << 16) | 3) != 0
+    }
+    let panel = app.panel.window
+    let dpi = app.rail.dpi
+    if i == 5 {
+        if app.panel.page != 1 || app.panel.view.buttons.len() < 45 { return false }
+        let r = app.panel.view.buttons[10].r
+        return Win.post(panel, 0x202, 0, ((r.t + 2).to_u64() << 16) | (r.l + 2).to_u64()) != 0
+    }
+    if i == 6 {
+        if app.panel.view.data.selected == 0 { return false }
+        let _ = Win.post(panel, 0x201, 1, px(420, dpi).to_u64())
+        let _ = Win.post(panel, 0x200, 1, px(509, dpi).to_u64())
+        return Win.post(panel, 0x202, 0, px(509, dpi).to_u64()) != 0
+    }
+    if i == 7 {
+        if (app.options.width - 515).abs() > 1 { return false }
+        let _ = Win.post(panel, 0x203, 0, px(507, dpi).to_u64())
+        return Win.post(top, 0x202, 0, (px(10, dpi).to_u64() << 16) | (app.layout.buttons[4].area.l + 2).to_u64()) != 0
+    }
+    if i == 8 {
+        if app.options.width != 426 || app.menu.page != .Personal(.Notes) || app.personal.data.items.len() != 1 { return false }
+        if app.panel.view.data.selected == 0 { return false }
+        return Win.post(panel, 0x100, 27, 0) != 0
+    }
+    if i < 9 || (i == 9 && app.panel.page >= 0) { return false }
+    if i == 9 { return Win.post(app.side.window, 0x202, 0, (px(85, dpi).to_u64() << 16) | 3) != 0 }
+    if i == 10 {
+        if !app.editor.opened || app.editor.fields.len() != 2 { return false }
+        let input = app.editor.fields[1]
+        if Win.set_text(input, wide("Maple 🍁 draft")) == 0 || read_field(input) != "Maple 🍁 draft" { return false }
+        return Win.post(input, 0x100, 27, 0) != 0
+    }
+    if i <= 15 && app.editor.opened { return false }
+    if i == 11 { return Win.post(app.side.window, 0x202, 0, (px(16, dpi).to_u64() << 16) | 3) != 0 }
+    if app.probe_calendar >= 201 && app.probe_calendar <= 217 { return app.probe_usage() }
+    if app.probe_calendar >= 120 && app.probe_calendar < 138 { return app.probe_planner() }
+    if app.probe_calendar >= 138 && app.probe_calendar < 149 { return app.probe_scroll() }
+    if app.probe_calendar == 149 {
+        if app.layout.buttons[1].action != .Terminal || app.layout.buttons[2].action != .Models { return false }
+        let terminal = app.layout.buttons[1].area
+        let models = app.layout.buttons[2].area
+        app.probe_calendar += 1
+        return Win.post(top, 0x202, 0, (3u64 << 16) | (terminal.l + 3).to_u64()) != 0 &&
+            Win.post(top, 0x202, 0, (3u64 << 16) | (models.l + 3).to_u64()) != 0
+    }
+    if app.probe_calendar == 150 {
+        if app.menu.page != .Models || app.menu.residency.models.len() != 2 || app.model_waiting { return false }
+        app.probe_calendar += 1
+        return Win.post(pop, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 151 && (app.menu.page != .Closed || !app.menu.residency.models.is_empty()) { return false }
+    if i >= 12 && (app.panel.page != 0 || app.chats.input == 0) { return false }
+    let select_y = px(74, dpi).to_u64() << 16
+    if i == 12 {
+        let _ = Win.set_text(app.chats.input, wide("REACH draft"))
+        return Win.post(panel, 0x202, 0, select_y | px(120, dpi).to_u64()) != 0
+    }
+    if i == 13 {
+        if app.chats.active != CODEX || !read_field(app.chats.input).is_empty() { return false }
+        let _ = Win.set_text(app.chats.input, wide("synthetic 🍁"))
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    if i == 14 { return Win.post(panel, 0x202, 0, select_y | px(40, dpi).to_u64()) != 0 }
+    if (app.probe_calendar <= 22 && app.chats.active != REACH) ||
+        (app.probe_calendar <= 12 && read_field(app.chats.input) != "REACH draft") { return false }
+    if app.chats.threads[1].pending != 0 {
+        if i > 80 { return false }
+        return true
+    }
+    if app.chats.threads[1].messages.len() != 2 || app.chats.threads[1].messages[1].content != "Synthetic reply" { return false }
+    if app.probe_calendar == 0 {
+        app.probe_calendar = 1
+        let r = app.layout.buttons[app.layout.buttons.len() - 1].area
+        return Win.post(top, 0x202, 0, ((r.t + 2).to_u64() << 16) | (r.l + 2).to_u64()) != 0
+    }
+    if app.probe_calendar == 1 {
+        if app.menu.page != .Personal(.Events) { return false }
+        for b in app.personal.buttons {
+            if b.action is .Compose {
+                app.probe_calendar = 2
+                return Win.post(pop, 0x202, 0, ((b.r.t + 2).to_u64() << 16) | (b.r.l + 2).to_u64()) != 0
+            }
+        }
+        return false
+    }
+    if app.probe_calendar == 2 {
+        if !app.editor.calendar || app.editor.fields.len() != 7 { return false }
+        let _ = Win.set_text(app.editor.fields[0], wide("Fixture"))
+        let _ = Win.set_text(app.editor.fields[3], wide("2024-02-29"))
+        let _ = Win.set_text(app.editor.fields[4], wide("2024-02-29"))
+        app.probe_calendar = 3
+        return Win.post(app.editor.window, 0x202, 0, (px(435, dpi).to_u64() << 16) | px(40, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 3 {
+        let value = app.editor.event_value()
+        if !value.all_day || value.title != "Fixture" || value.start != wall_time("2024-02-29", "00:00") ||
+            value.end != wall_time("2024-03-01", "00:00") { return false }
+        app.probe_calendar = 4
+        return Win.post(app.editor.fields[4], 0x100, 27, 0) != 0
+    }
+    if app.editor.opened { return false }
+    let height = logical(app.panel.surface.height, dpi)
+    if app.probe_calendar == 4 {
+        app.probe_calendar = 5
+        let paste = 19 + (app.panel.width - 135) * 5 / 8
+        return Win.post(panel, 0x202, 0, (px(height - 30, dpi).to_u64() << 16) | px(paste, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 5 {
+        if app.chats.sheet.kind != .Preview || !app.chats.threads[0].attachment.is_empty() ||
+            read_field(app.chats.preview) != "Synthetic clipboard 🍁" { return false }
+        app.probe_calendar = 6
+        let confirm = px(app.panel.width - 90, dpi).to_u64()
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | confirm) != 0
+    }
+    if app.probe_calendar == 6 {
+        if app.chats.sheet.kind != .Closed || app.chats.threads[0].attachment != "Synthetic clipboard 🍁" ||
+            app.chats.threads[0].request("").contains("Synthetic clipboard") { return false }
+        app.probe_calendar = 7
+        return Win.post(panel, 0x202, 0, (px(height - 155, dpi).to_u64() << 16) | px(app.panel.width - 36, dpi).to_u64()) != 0
+    }
+    if !app.chats.threads[0].attachment.is_empty() { return false }
+    if app.probe_calendar == 7 || app.probe_calendar == 9 {
+        if !app.chats.threads[0].proposal.name.is_empty() || app.chats.sheet.kind != .Closed { return false }
+        app.probe_calendar += 1
+        app.chats.command = "/tool pc_status {}"
+        return true
+    }
+    if app.probe_calendar == 8 || app.probe_calendar == 10 {
+        if app.chats.threads[0].proposal.name != "pc_status" || app.chats.sheet.kind != .Approval { return false }
+        let x = if app.probe_calendar == 8 { 42 } else { app.panel.width - 90 }
+        app.probe_calendar += 1
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(x, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 11 {
+        if app.chats.sheet.kind != .Preview || app.chats.sheet.result_index < 0 || read_field(app.chats.preview) != "Synthetic PC readings" ||
+            !app.chats.threads[0].proposal.name.is_empty() { return false }
+        app.probe_calendar = 12
+        return Win.post(app.chats.preview, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 12 {
+        if app.chats.sheet.kind != .Closed { return false }
+        app.probe_calendar = 13
+        let _ = Win.set_text(app.chats.input, wide("List windows"))
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 13 {
+        if app.chats.sheet.kind != .Approval || app.chats.threads[0].proposal.name != "pc_window" ||
+            app.chats.threads[0].pending != 0 || app.chats.threads[0].request("") != "[]" { return false }
+        app.probe_calendar = 14
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(40, dpi).to_u64()) != 0
+    }
+    let badge = (px(26, dpi).to_u64() << 16) | px(app.panel.width - 204, dpi).to_u64()
+    if app.probe_calendar == 14 {
+        if app.chats.sheet.kind != .Closed || !app.chats.threads[0].proposal.name.is_empty() { return false }
+        app.probe_calendar = 15
+        return Win.post(panel, 0x202, 0, badge) != 0
+    }
+    if app.probe_calendar == 15 {
+        if app.chats.sheet.kind != .Mode || app.options.yolo { return false }
+        app.probe_calendar = 16
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(app.panel.width - 90, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 16 {
+        if !app.options.yolo || app.chats.sheet.kind != .Closed { return false }
+        app.probe_calendar = 17
+        let _ = Win.set_text(app.chats.input, wide("Compare PC status and running apps"))
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 17 {
+        if app.chats.busy() { return true }
+        let thread = app.chats.threads[0]
+        let n = thread.messages.len()
+        if app.chats.sheet.kind != .Closed || n < 6 ||
+            thread.messages[n - 1].content != "The sample PC check found one app running." ||
+            !thread.messages[n - 2].trace.shared || !thread.messages[n - 4].trace.shared ||
+            thread.request("").contains("PID 123") || thread.request("").contains("Synthetic PC readings") { return false }
+        app.probe_calendar = 18
+        return Win.post(panel, 0x202, 0, badge) != 0
+    }
+    if app.probe_calendar == 18 {
+        if app.options.yolo || app.chats.sheet.kind != .Closed { return false }
+        app.probe_calendar = 19
+        let _ = Win.set_text(app.chats.input, wide("Check my PC status"))
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 19 {
+        if app.chats.busy() { return true }
+        if app.chats.sheet.kind != .Approval || app.chats.threads[0].proposal.name != "pc_status" { return false }
+        app.probe_calendar = 20
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(40, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 20 {
+        if app.chats.sheet.kind != .Closed || !app.chats.threads[0].proposal.name.is_empty() { return false }
+        app.probe_calendar = 21
+        let _ = Win.set_text(app.chats.input, wide("/usage"))
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 21 {
+        app.probe_calendar = 201
+        return app.probe_usage()
+    }
+    if app.probe_calendar == 22 {
+        app.probe_calendar = 23
+        return Win.post(panel, 0x202, 0, select_y | px(app.panel.width / 2, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar < 59 && app.chats.active != DEVIN { return false }
+    if app.probe_calendar == 23 {
+        if app.chats.threads[2].loading != 0 { return true }
+        app.probe_calendar = 24
+        return Win.post(panel, 0x202, 0, badge) != 0
+    }
+    if app.probe_calendar == 24 {
+        if app.chats.sheet.kind != .Mode { return false }
+        app.probe_calendar = 25
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(app.panel.width - 90, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 25 {
+        if app.chats.sheet.kind != .Closed || !app.options.yolo { return false }
+        let rows = quick_rows(app.panel.width, height, app.options.art)
+        if rows.is_empty() { return false }
+        let _ = Win.set_text(app.chats.input, wide("Keep this draft"))
+        app.chats.threads[2].attachment = "Keep this attachment"
+        app.probe_calendar = 26
+        return Win.post(panel, 0x202, 0, (px(rows[0].t + 8, dpi).to_u64() << 16) | px(75, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 26 {
+        if app.chats.busy() { return true }
+        let thread = app.chats.threads[2]
+        if thread.messages.len() != 2 || !thread.messages[0].trace.shortcut ||
+            thread.messages[1].content != "The sample PC check completed." ||
+            thread.attachment != "Keep this attachment" || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.probe_calendar = 27
+        return Win.post(panel, 0x202, 0, badge) != 0
+    }
+    // Manual review through provider setup. The final Discord check enables
+    // YOLO and still requires a destination review for the proposed post.
+    if app.options.yolo != (app.probe_calendar >= 68) { return false }
+    if app.probe_calendar == 27 {
+        if app.chats.sheet.kind != .Closed { return false }
+        app.chats.threads[2].detach()
+        app.probe_calendar = 28
+        app.chats.command = "/open"
+        return true
+    }
+    if app.probe_calendar == 28 {
+        if app.chats.sheet.kind != .Document || !read_field(app.chats.work.body).contains("Hello, Maple 🍁") { return false }
+        let _ = Win.set_text(app.chats.work.command, wide("/replace Maple 🍁 => Blood 🍁"))
+        app.probe_calendar = 29
+        return Win.post(app.chats.work.command, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 29 {
+        if !app.chats.documents[2].dirty() || !read_field(app.chats.work.body).contains("Hello, Blood 🍁") ||
+            app.chats.threads[2].request("").contains("Hello, Blood") || app.confirm_edits(true) { return false }
+        app.probe_calendar = 30
+        app.chats.command = "/undo"
+        return true
+    }
+    if app.probe_calendar == 30 {
+        if app.chats.documents[2].dirty() || !read_field(app.chats.work.body).contains("Hello, Maple 🍁") { return false }
+        app.probe_calendar = 31
+        app.chats.command = "/find Maple 🍁"
+        return true
+    }
+    if app.probe_calendar == 31 {
+        if app.chats.documents[2].frame.source() != "Maple 🍁" { return false }
+        app.probe_calendar = 32
+        return Win.post(panel, 0x202, 0, (px(117, dpi).to_u64() << 16) | px(20 + (app.panel.width - 40) * 7 / 10, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 32 {
+        if app.chats.sheet.kind != .Preview || read_field(app.chats.preview) != "Maple 🍁" ||
+            !app.chats.threads[2].attachment.is_empty() || app.chats.work.body != 0 { return false }
+        app.probe_calendar = 33
+        return Win.post(app.chats.preview, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 33 {
+        if app.chats.sheet.kind != .Closed || read_field(app.chats.input) != "Keep this draft" ||
+            app.chats.documents[2].frame.source() != "Maple 🍁" || !app.chats.documents[0].frame.text.is_empty() { return false }
+        app.probe_calendar = 34
+        app.chats.command = "/rewrite"
+        return true
+    }
+    if app.probe_calendar == 34 {
+        if app.chats.sheet.kind != .Writing || read_field(app.chats.work.body) != "Maple 🍁" ||
+            !read_field(app.chats.work.command).contains("Rewrite") { return false }
+        app.probe_calendar = 35
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(app.panel.width - 90, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 35 {
+        if app.chats.busy() || app.chats.edits.is_empty() { return true }
+        if app.chats.sheet.kind != .Closed || app.chats.edits.len() != 1 { return false }
+        let r = app.chats.edits[0].rect
+        app.probe_calendar = 36
+        return Win.post(panel, 0x202, 0, (px(r.t + 12, dpi).to_u64() << 16) | px(r.l + 14, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 36 {
+        if app.chats.sheet.kind != .Document || !app.chats.documents[2].dirty() ||
+            !read_field(app.chats.work.body).contains("Hello, Blood 🍁") { return false }
+        app.probe_calendar = 37
+        app.chats.command = "/undo"
+        return true
+    }
+    if app.probe_calendar == 37 {
+        if app.chats.documents[2].dirty() || !read_field(app.chats.work.body).contains("Hello, Maple 🍁") { return false }
+        app.probe_calendar = 38
+        return Win.post(app.chats.work.body, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 38 {
+        if app.chats.sheet.kind != .Closed || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.probe_calendar = 39
+        app.chats.command = "/results pc_status"
+        return true
+    }
+    if app.probe_calendar == 39 {
+        if app.chats.sheet.kind != .History || app.chats.sheet.history.rows.len() != 1 { return false }
+        app.probe_calendar = 40
+        return Win.post(panel, 0x202, 0, (px(158, dpi).to_u64() << 16) | px(48, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 40 {
+        if app.chats.sheet.kind != .Preview || app.chats.sheet.result_index < 0 || read_field(app.chats.preview) != "Synthetic PC readings" ||
+            !app.chats.threads[2].attachment.is_empty() { return false }
+        app.probe_calendar = 41
+        return Win.post(app.chats.preview, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 41 {
+        if app.chats.sheet.kind != .Closed || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.probe_calendar = 42
+        return Win.post(panel, 0x202, 0, (px(height - 32, dpi).to_u64() << 16) | px(38, dpi).to_u64()) != 0
+    }
+    let query = app.chats.work.command
+    if app.probe_calendar == 42 {
+        if app.chats.sheet.kind != .Commands || read_field(query) != "/tools" ||
+            app.chats.launcher.rows.len() != quick_tools().len() + 51 { return false }
+        app.probe_calendar = 43
+        return Win.post(query, 0x100, 40, 0) != 0
+    }
+    if app.probe_calendar == 43 {
+        if app.chats.launcher.selected != 1 || !app.chats.launcher.navigated { return false }
+        app.probe_calendar = 44
+        let _ = Win.set_text(query, wide("/mail re"))
+        let _ = Win.send(query, 0xb1, 8, 8)
+        return Win.post(query, 0x102, 99, 0) != 0
+    }
+    if app.probe_calendar == 44 {
+        if app.chats.launcher.rows.len() != 1 || app.chats.launcher.query != "/mail rec" { return false }
+        app.probe_calendar = 45
+        return Win.post(query, 0x100, 9, 0) != 0
+    }
+    if app.probe_calendar == 45 {
+        if read_field(query) != "/mail recent " { return false }
+        app.probe_calendar = 46
+        return Win.post(query, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 46 || app.probe_calendar == 47 {
+        if app.chats.sheet.kind != .ToolForm || app.chats.form.boxes.len() != 1 ||
+            !app.chats.threads[2].proposal.name.is_empty() { return false }
+        let box = app.chats.form.boxes[0]
+        if app.probe_calendar == 47 && (app.chats.form.error.is_empty() || read_field(box) != "0") { return false }
+        let _ = Win.set_text(box, wide(if app.probe_calendar == 46 { "0" } else { "5" }))
+        app.probe_calendar += 1
+        return Win.post(box, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 48 {
+        if app.chats.sheet.kind != .Approval || app.chats.threads[2].proposal.name != "vivaldi_mail_recent" ||
+            app.chats.threads[2].proposal.args != "{\"n\":5}" || !app.chats.form.boxes.is_empty() { return false }
+        app.probe_calendar = 49
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(app.panel.width - 90, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 49 {
+        // A worker reply is drained before this probe. advance_task opens the
+        // result sheet at the end of the same iteration.
+        if app.chats.busy() || !app.chats.threads[2].result_name.is_empty() { return true }
+        if app.chats.sheet.kind != .Preview || !read_field(app.chats.preview).contains("Sample message") ||
+            app.chats.threads[2].request("").contains("Sample message") { return false }
+        app.probe_calendar = 50
+        return Win.post(app.chats.preview, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 50 {
+        if app.chats.sheet.kind != .Closed || read_field(app.chats.input) != "Keep this draft" { return false }
+        app.probe_calendar = 51
+        let _ = Win.set_text(app.chats.input, wide("/window clos"))
+        let _ = Win.send(app.chats.input, 0xb1, 12, 12)
+        return Win.post(app.chats.input, 0x102, 101, 0) != 0
+    }
+    if app.probe_calendar == 51 {
+        if app.chats.launcher.rows.len() != 1 || app.chats.launcher.query != "/window close" { return false }
+        let box = command_layout(app.panel.width, height, false)
+        app.probe_calendar = 52
+        return Win.post(panel, 0x202, 0, (px(box.start + 19, dpi).to_u64() << 16) | px(box.l + 43, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 52 {
+        if app.chats.sheet.kind != .ToolForm || app.chats.form.boxes.len() != 2 || !app.chats.form.confirm { return false }
+        let _ = Win.set_text(app.chats.form.boxes[1], wide("123"))
+        app.chats.threads[2].tool_revision += 1
+        app.probe_calendar = 53
+        return Win.post(app.chats.form.boxes[1], 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 53 {
+        if app.chats.sheet.kind != .ToolForm || !app.chats.form.error.contains("changed") ||
+            !app.chats.threads[2].proposal.name.is_empty() { return false }
+        app.probe_calendar = 54
+        return Win.post(app.chats.form.boxes[1], 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 54 {
+        if app.chats.sheet.kind != .Closed || read_field(app.chats.input) != "/window close" { return false }
+        app.probe_calendar = 55
+        return Win.post(panel, 0x202, 0, badge) != 0
+    }
+    if app.probe_calendar == 55 {
+        if app.chats.sheet.kind != .Mode { return false }
+        app.probe_calendar = 56
+        return Win.post(panel, 0x202, 0, (px(144, dpi).to_u64() << 16) | px(65, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 56 || app.probe_calendar == 60 || app.probe_calendar == 64 {
+        if app.chats.sheet.kind != .Connections || app.chats.links.ticket != 0 { return false }
+        let index = if app.probe_calendar == 64 { COHERE } else { API }
+        let r = connection_row(index, app.panel.width, height)
+        app.probe_calendar += 1
+        return Win.post(panel, 0x202, 0, (px(r.t + 10, dpi).to_u64() << 16) | px(65, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 57 {
+        let pass = app.chats.links.password
+        if app.chats.sheet.kind != .Connect || app.chats.links.provider != API || pass == 0 ||
+            Win.send(pass, 0x00d2, 0, 0) == 0 || read_field(app.chats.links.url) != "https://example.test/v1" { return false }
+        app.probe_calendar = 58
+        return Win.post(pass, 0x102, 120, 0) != 0
+    }
+    if app.probe_calendar == 58 {
+        if read_field(app.chats.links.password) != "sample-only" { return false }
+        app.probe_calendar = 59
+        return Win.post(app.chats.links.password, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 59 {
+        if app.chats.links.ticket != 0 { return true }
+        if app.chats.active != API || !app.chats.demo_keys[1] || app.chats.links.password != 0 ||
+            app.chats.threads[4].model != "sample-chat" || app.chats.threads[2].draft != "/window close" ||
+            !read_field(app.chats.input).is_empty() || !app.state.is_empty() { return false }
+        app.probe_calendar = 60
+        app.chats.command = "/connections"
+        return true
+    }
+    if app.probe_calendar == 61 || app.probe_calendar == 62 {
+        if !app.chats.links.saved || !app.chats.demo_keys[1] || app.chats.sheet.kind != .Connect ||
+            app.chats.links.confirm_forget != (app.probe_calendar == 62) { return false }
+        app.probe_calendar += 1
+        return Win.post(panel, 0x202, 0, (px(height - 130, dpi).to_u64() << 16) | px(66, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar == 63 {
+        if app.chats.sheet.kind != .Connections || app.chats.demo_keys[1] || !app.chats.threads[4].catalog.ids.is_empty() { return false }
+        app.probe_calendar = 64
+        return true
+    }
+    if app.probe_calendar == 65 {
+        if app.chats.sheet.kind != .Connect || app.chats.links.url != 0 || app.chats.links.password == 0 { return false }
+        app.probe_calendar = 66
+        return Win.post(app.chats.links.password, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 66 {
+        if app.chats.sheet.kind != .Connections || app.chats.links.password != 0 { return false }
+        app.probe_calendar = 67
+        return Win.post(panel, 0x100, 27, 0) != 0
+    }
+    if app.probe_calendar == 67 {
+        if app.chats.sheet.kind != .Closed || app.chats.active != API || app.chats.demo_keys[0] ||
+            app.chats.discord.enabled || app.chats.discord.revision != 0 || !app.update_busy() { return false }
+        app.options.yolo = true
+        let _ = Win.set_text(app.chats.input, wide("Discord send #sample synthetic draft 🍁"))
+        app.probe_calendar = 68
+        return Win.post(app.chats.input, 0x100, 13, 0) != 0
+    }
+    if app.probe_calendar == 68 {
+        if app.chats.busy() { return true }
+        if app.chats.sheet.kind != .Approval || !app.chats.sheet.text.contains("Example / #sample") ||
+            !app.chats.sheet.text.contains("synthetic draft") || !app.chats.sheet.text.contains("444444444444") { return false }
+        app.probe_calendar = 69
+        return Win.post(panel, 0x202, 0, (px(height - 39, dpi).to_u64() << 16) | px(50, dpi).to_u64()) != 0
+    }
+    if app.probe_calendar >= 69 && app.probe_calendar < 75 { return app.probe_media() }
+    if app.probe_calendar >= 75 && app.probe_calendar < 93 { return app.probe_hardware() }
+    if app.probe_calendar >= 93 && app.probe_calendar < 99 { return app.probe_commands() }
+    if app.probe_calendar >= 99 && app.probe_calendar < 113 { return app.probe_goals() }
+    if app.probe_calendar >= 113 && app.probe_calendar < 120 { return app.probe_diagnostics() }
+
+    if app.chats.sheet.kind != .Closed || app.chats.active != API || app.chats.demo_keys[0] ||
+        !app.chats.threads[4].proposal.name.is_empty() || app.chats.busy() { return false }
+    if app.sample_count >= 2 && app.machine.latest.cpu.is_finite() && app.machine.latest.ram.is_finite() {
+        return Win.post(top, 0x202, 0, (px(12, dpi).to_u64() << 16) | (app.bar.width - 9).to_u64()) != 0
+    }
+    true
+}
+
+fn Desktop.loop(mut app: Desktop, request: std.sync.Channel<bool>, result: std.sync.Channel<Reading>,
+    requests: std.sync.Channel<ReadRequest>, replies: std.sync.Channel<ReadResult>,
+    jobs: std.sync.Channel<Job>, output: std.sync.Channel<Delivery>, cancel: std.sync.Atomic<u64>,
+    themes: std.sync.Channel<ThemeRequest>, revision: std.sync.Atomic<u64>, reports: std.sync.Channel<ThemeReport>,
+    active: std.sync.Atomic<u64>, events: std.sync.Channel<DiscordEvent>, choices: std.sync.Channel<Job>,
+    polls: std.sync.Channel<u64>, snapshots: std.sync.Channel<ModelReport>)
+    -> u8 needs { Win, Shell, Gdi, Meters, Vault, Sources, Devices, std.sys.Fs, std.sys.Env } {
+    app.refit(Shell.tick())
+    if !app.paint() { return 9 }
+    if Win.timer(app.top.window, 1, 100, 0) == 0 { return 10 }
+    app.tick(request, result)
+    let published: u64 = 0
+    let history: u64 = 0
+    let listener: u64 = 0
+    let glow_timer = false
+    while app.running {
+        let m = Message {}
+        let status = Win.get(mut m, 0, 0, 0)
+        if status < 0 { return 11 }
+        if status == 0 { break }
+        if m.id == 0x113 && m.w == GLOW_TIMER && m.window == app.panel.window {
+            if glow_timer { glow_timer = app.animate_composer() }
+            continue
+        }
+        if m.id == 0x113 && m.w == 1 && m.window == app.top.window {
+            app.tick(request, result)
+            app.poll_models(polls, snapshots, Shell.tick())
+            app.discord_events(events, choices)
+            while reports.try_recv() is .Ok(report) { app.theme_result(report) }
+            if !app.isolated {
+                let busy: u64 = if app.update_busy() { 2 } else { 1 }
+                let chat: u64 = if app.chats.has_history() { 2 } else { 1 }
+                if chat != history && Win.property(app.top.window, wide("MapleBar.ChatState"), chat) != 0 { history = chat }
+                let state: u64 = match app.chats.discord.status {
+                    "Replies off" => 1, "Connecting…" | "Disconnected · retrying" => 2,
+                    "Online · your DMs and @mentions" => 3, "Replying…" => 4, _ => 5
+                }
+                if busy != published && Win.property(app.top.window, wide("MapleBar.UpdateState"), busy) != 0 { published = busy }
+                if state != listener && Win.property(app.top.window, wide("MapleBar.DiscordState"), state) != 0 { listener = state }
+            }
+            while output.try_recv() is .Ok(d) {
+                if d.link != .None { app.connection_result(d) }
+                else if d.catalog { app.model_result(d) }
+                else if !d.tool.is_empty() { app.tool_result(d) }
+                else {
+                    let id = d.provider.to_u64()
+                    let visible = app.chats.active == d.provider && app.chats.input != 0
+                    let completed = d.final && app.chats.threads[id].pending == d.ticket
+                    if visible && completed { app.draft() }
+                    let restore = visible && completed && app.chats.threads[id].draft.is_empty()
+                    app.chats.threads[id].receive(d)
+                    if visible && completed { app.chats.finish_glow(d.ticket, std.perf.now_ns()) }
+                    if visible && completed && app.panel.page == 0 && !app.chats.threads[id].proposal.name.is_empty() &&
+                        app.chats.threads[id].run.step == .Idle { app.review_tool() }
+                    if restore && !app.chats.threads[id].draft.is_empty() {
+                        let _ = Win.set_text(app.chats.input, wide(app.chats.threads[id].draft))
+                    }
+                }
+                app.dirty = true
+            }
+            app.personal.queue(requests, app.profile)
+            app.panel.view.queue(requests, app.profile)
+            while replies.try_recv() is .Ok(response) {
+                if response.provider >= 0 && response.provider < 5 {
+                    app.tool_result(Delivery { ticket: response.ticket, provider: response.provider, tool: "Recent notes",
+                        delta: latest_notes(response.items), issue: response.error.clone(), final: true })
+                } else if app.editor.ticket != 0 && app.editor.ticket == response.ticket {
+                    app.editor.ticket = 0
+                    let _ = Win.enable(app.editor.window, 1)
+                    if response.error.is_empty() { app.saved() }
+                    else { app.editor.error = response.error.clone() }
+                }
+                else if response.ticket == app.personal.ticket { app.personal.accept(move response) }
+                else if response.ticket == app.panel.view.ticket { app.panel.view.accept(move response) }
+                app.dirty = true
+            }
+            if app.hidden && !app.probe() { return 12 }
+        } else { app.handle(m) }
+        if active.load(.Acquire) != app.chats.discord.revision { active.store(app.chats.discord.revision, .Release) }
+        if !app.running {
+            let _ = app.read_document()
+            if !app.confirm_edits(true) {
+                if app.stop != 0 { let _ = Win.reset_event(app.stop) }
+                app.running = true
+                app.dirty = true
+            }
+        }
+        if !app.chats.command.is_empty() {
+            let command = app.chats.command.clone()
+            app.chats.command = ""
+            app.command(command, false)
+        }
+        app.advance_task(jobs, requests, cancel)
+        app.log_tools()
+        if app.running {
+            app.load_models(jobs)
+            app.flush_theme(themes, revision)
+        }
+        if app.editor.submit {
+            app.editor.submit = false
+            if !app.isolated && app.running { app.editor.save(requests); app.dirty = true }
+            else if app.isolated { app.editor.error = "Preview only. No changes were saved."; app.dirty = true }
+        }
+        if app.dirty && app.running {
+            glow_timer = app.sync_glow(glow_timer)
+            if !app.paint() { return 13 }
+        }
+    }
+    if app.hidden && (app.sample_count < 2 || app.probe_calendar != 151) { return 14 }
+    0
+}

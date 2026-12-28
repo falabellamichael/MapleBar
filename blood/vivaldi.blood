@@ -1,0 +1,133 @@
+namespace maple
+
+shareable extern service Sources {
+    fn utc(t: FileTime, mut result: LocalTime) -> i32 = "FileTimeToSystemTime";
+    fn local(zone: u64, utc: LocalTime, mut result: LocalTime) -> i32 = "SystemTimeToTzSpecificLocalTimeEx";
+    fn open(@ptr path: [u8], mut db: Handle, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2";
+    fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
+    fn prepare(db: u64, @ptr sql: [u8], bytes: i32, mut statement: Handle, tail: u64) -> i32 = "sqlite3_prepare_v2";
+    fn bind(stmt: u64, index: i32, n: i64) -> i32 = "sqlite3_bind_int64";
+    fn step(stmt: u64) -> i32 = "sqlite3_step";
+    fn text(stmt: u64, col: i32) -> u64 = "sqlite3_column_text";
+    fn length(stmt: u64, col: i32) -> i32 = "sqlite3_column_bytes";
+    fn number(stmt: u64, col: i32) -> i64 = "sqlite3_column_int64";
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize";
+    fn close(db: u64) -> i32 = "sqlite3_close";
+}
+
+priv fn stamp(raw: i64, floating: bool) -> i64 needs { Sources } {
+    if raw <= 0 || raw > MAX_STAMP { return 0 }
+    if floating { return raw }
+    let utc = LocalTime {}
+    let local = LocalTime {}
+    if Sources.utc(FileTime { value: raw.to_u64() * 10 }, mut utc) == 0 || Sources.local(0, utc, mut local) == 0 { return 0 }
+    local_stamp(local) + raw % 1000000
+}
+
+priv fn column(stmt: u64, col: i32) -> str needs { Sources, Meters } {
+    let ptr = Sources.text(stmt, col)
+    if ptr == 0 { return "" }
+    let length = Sources.length(stmt, col)
+    if length <= 0 || length > 32768 { return "" }
+    let data = Vec.filled<u8>(length.to_u64(), 0)
+    Meters.copy(mut data, ptr, length.to_u64())
+    std.text.trim(std.text.from_utf8_lossy(data))
+}
+
+priv fn read_calendar(mut a: Agenda, path: str) -> bool needs { Sources, Meters } {
+    let db = Handle {}
+    // SQLITE_OPEN_READONLY. Never create or change a browser database.
+    let opened = Sources.open("$path\0", mut db, 1, 0)
+    defer { if db.value != 0 { let _ = Sources.close(db.value) } }
+    if opened != 0 || Sources.timeout(db.value, 200) != 0 { return false }
+    let tasks = a.page == .Tasks
+    let sql = "SELECT substr(e.title,1,250),substr(e.description,1,8192),e.start,e.end,e.all_day,e.timezone,e.complete,e.due,substr(e.location,1,350)"
+    sql.push(" FROM events e JOIN calendar c ON c.id=e.calendar_id WHERE coalesce(e.trash,0)=0 AND coalesce(e.delete_pending,0)=0")
+    sql.push(" AND coalesce(e.is_template,0)=0 AND c.active<>0 AND coalesce(c.hidden,0)=0")
+    sql.push(" AND upper(coalesce(e.status,'')) NOT IN ('CANCELLED','CANCELED')")
+    if tasks { sql.push(" AND e.task=1 ORDER BY e.complete,e.last_modified DESC,e.id") }
+    else { sql.push(" AND e.task=0 AND (e.start>=?1 OR e.end>?1) AND e.start<?2 ORDER BY e.start,e.id") }
+    let stmt = Handle {}
+    if Sources.prepare(db.value, "$sql\0", -1, mut stmt, 0) != 0 { return false }
+    let q = stmt.value
+    defer { let _ = Sources.finalize(q) }
+    if !tasks && (Sources.bind(q, 1, (a.month - 8) * DAY_US) != 0 ||
+        Sources.bind(q, 2, (a.month + 76) * DAY_US) != 0) { return false }
+    loop {
+        let status = Sources.step(q)
+        if status == 101 { return true }
+        if status != 100 { return false }
+        let all_day = Sources.number(q, 4) != 0
+        let floating = all_day || column(q, 5) == "X-VIVALDI-FLOATING"
+        let start = stamp(Sources.number(q, 2), floating)
+        let end = stamp(Sources.number(q, 3), floating)
+        if tasks {
+            let due = stamp(Sources.number(q, 7), floating)
+            if due != 0 { start = due } else if end != 0 { start = end }
+            if civil(start / DAY_US).year <= 1970 { start = 0 }
+            end = 0
+        } else if start == 0 { continue }
+        let title = column(q, 0)
+        if title.is_empty() { title = if tasks { "Untitled task" } else { "Untitled event" } }
+        a.items.push(Entry { title: move title, body: column(q, 1), start, end, all_day,
+            done: Sources.number(q, 6) != 0, place: column(q, 8) })
+    }
+}
+
+priv fn text_field(item: std.json.Cursor, key: str) -> str {
+    let field = item.field(key) ?? std.json.Cursor.new("null")
+    field.as_str() ?? ""
+}
+
+fn clipped(s: str, chars: u64) -> str {
+    if s.len() <= chars { return s.clone() }
+    let i: u64 = 0
+    for _ in 0..chars {
+        if i >= s.len() { break }
+        i = std.text.next_grapheme(s, i)
+    }
+    if i >= s.len() { return s.clone() }
+    let short = s[..i].clone()
+    short.push("…")
+    move short
+}
+
+priv fn visit_notes(item: std.json.Cursor, mut entries: Vec<Entry>, depth: i32)
+    needs { Sources } fails { std.json.Bad } {
+    if depth > 64 { return }
+    let kind = text_field(item, "type")
+    if kind == "trash" { return }
+    if kind == "note" {
+        let body = std.text.trim(text_field(item, "content"))
+        let title = std.text.trim(text_field(item, "subject"))
+        if title.is_empty() {
+            let split = std.num.min(std.text.find(body, "\r") ?? body.len(), std.text.find(body, "\n") ?? body.len())
+            title = body[..split].clone()
+        }
+        if title.is_empty() { title = "Untitled note" }
+        let raw = std.num.parse_i64(text_field(item, "last_modified")) ?? (std.num.parse_i64(text_field(item, "date_added")) ?? 0)
+        entries.push(Entry { title: clipped(title, 250), body: clipped(body, 8192), start: stamp(raw, false) })
+    } else if item.get_field("children")? is .Some(children) {
+        let cursor = children
+        while cursor.next_elem()? is .Some(child) { visit_notes(child, mut entries, depth + 1)? }
+    }
+}
+
+fn Agenda.read_profile(mut a: Agenda, profile: str) needs { std.sys.Fs, Sources, Meters } {
+    a.items.clear()
+    a.error = ""
+    let path = std.path.join(profile, if a.page == .Notes { "Notes" } else { "Calendar" })
+    if profile.is_empty() || !(std.sys.Fs.exists(path) ?? false) { a.error = "No local Vivaldi data found"; return }
+    let success = false
+    if a.page == .Notes {
+        let data = std.sys.Fs.read_regular_bounded(path, 33554432) ?? std.bytes.Bytes.new()
+        if !data.is_empty() {
+            let root = std.json.Cursor.new(data.view_of())
+            success = (try visit_notes(root, mut a.items, 0)) is .Ok
+        }
+    } else { success = read_calendar(mut a, path) }
+    if !success {
+        a.items.clear()
+        a.error = "Vivaldi data unavailable. Try refreshing."
+    }
+}

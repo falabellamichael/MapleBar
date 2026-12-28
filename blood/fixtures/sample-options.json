@@ -1,0 +1,22 @@
+{
+  "Dusk": true,
+  "CherryBlossom": false,
+  "TokyoNight": false,
+  "DrinkFamily": "Nature",
+  "Graphs": true,
+  "Seconds": false,
+  "Clock24": false,
+  "Bits": true,
+  "ShowDate": true,
+  "Artwork": true,
+  "Sidebar": true,
+  "SidebarRight": false,
+  "Pinned": true,
+  "SidePanelWidth": 547,
+  "YoloMode": false,
+  "DiscordReplies": false,
+  "DiscordOwnerId": "",
+  "DiscordBotId": "",
+  "LastProvider": 1,
+  "Models": { "Codex": "example-model", "REACH": "example-model" }
+}

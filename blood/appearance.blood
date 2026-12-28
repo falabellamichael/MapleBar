@@ -1,0 +1,202 @@
+namespace maple
+
+fn Desktop.schedule_theme(mut app: Desktop, refresh: bool) needs { Shell } {
+    if app.isolated { return }
+    app.theme_revision += 1
+    app.theme_operation = .Sync
+    app.theme_busy = false
+    app.theme_refresh = refresh
+    app.theme_due = Shell.tick() + 350
+}
+
+fn Desktop.flush_theme(mut app: Desktop, requests: std.sync.Channel<ThemeRequest>, revision: std.sync.Atomic<u64>)
+    needs { Shell, std.sys.Env } {
+    if app.isolated { return }
+    let now = Shell.tick()
+    if app.theme_due == 0 {
+        if app.next_inspect == 0 || now < app.next_inspect || app.theme_busy { return }
+        app.theme_operation = .Inspect
+        app.theme_refresh = false
+        app.theme_due = now
+    }
+    if revision.load(.Acquire) != app.theme_revision { revision.store(app.theme_revision, .Release) }
+    if now < app.theme_due { return }
+    let job = theme_job(app.dir, app.options.theme(), app.theme_revision, app.theme_operation, app.theme_refresh)
+    if requests.try_send(move job) is .Ok {
+        app.theme_due = 0
+        app.next_inspect = now + 20000
+    }
+}
+
+fn Desktop.offer_repair(mut app: Desktop, dock: bool) needs { Win } {
+    if app.isolated || app.theme_busy || !app.chats.theme_report.enabled() { return }
+    if app.theme_due != 0 || app.chats.theme_report.revision != app.theme_revision {
+        alert(app.top.window, "Maple is finishing the current theme. Try again when it finishes.")
+        return
+    }
+    if dock && app.chats.theme_report.live != .Different { return }
+    let title = if dock { "Repair RustyFiles themes" } else { "Repair theme sync" }
+    let prompt = if dock {
+        "RustyFiles is missing live refresh. Check for a matching repair? Maple may download a matching build from GitHub for portable 1.3.4 x64. Other versions may require a local build.\n\nOnly proceed if RustyFiles runs beside Windows Explorer. Finish file operations first. The repair asks again before restarting RustyFiles. Automatic updates stay enabled."
+    } else {
+        let name = palette(app.options.theme()).name
+        "Reapply $name to enabled Windows, Windhawk and RustyFiles settings and refit the desktop?\n\nDisabled integrations stay off. Existing custom palettes are preserved."
+    }
+    if Win.alert(app.top.window, wide(prompt), wide(title), 0x124) != 6 { return }
+    app.theme_operation = if dock { .Kit } else { .Repair }
+    app.theme_refresh = !dock
+    app.theme_revision += 1
+    app.theme_due = 1
+    app.theme_busy = true
+    app.dirty = true
+}
+
+fn Desktop.theme_result(mut app: Desktop, report: ThemeReport) needs { Win, Shell, Devices, std.sys.Fs } {
+    if app.isolated || report.revision != app.theme_revision || report.theme != app.options.theme() { return }
+    app.chats.theme_report = report.clone()
+    app.chats.theme_report.kit = ""
+    app.dirty = true
+    if report.operation == .Repair || report.operation == .Kit {
+        if !app.theme_busy { return }
+        app.theme_busy = false
+        if report.operation == .Repair {
+            app.force = true
+            app.fitting = true
+            app.refit(Shell.tick())
+            let text = if report.drift() { "Some enabled settings still differ." } else { "Enabled color settings match Maple." }
+            let _ = Win.alert(app.top.window, wide("$text\n\n${report.details()}"), wide("Repair theme sync"), 0x40)
+        } else if report.live != .Different {
+            let note = if report.live == .Match { "RustyFiles live refresh is already installed." }
+                else { "Could not verify this RustyFiles installation. No repair started." }
+            alert(app.top.window, note)
+        } else {
+            let folder = std.path.parent(report.kit.replace("\\", "/")) ?? ""
+            if report.kit.is_empty() || !verified_kit(folder) {
+                alert(app.top.window, "The repair kit was missing or changed. Reinstall Maple Bar.")
+                return
+            }
+            app.launch(report.kit)
+        }
+    }
+}
+
+const HKCU: u64 = 0xffffffff80000001
+const HKLM: u64 = 0xffffffff80000002
+const MAPLE_OPTIONS: str = "Software\\MapleBar"
+const PERSONALIZE: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+const MODS: str = "SOFTWARE\\Windhawk\\Engine\\Mods"
+
+shareable extern service Appearance {
+    fn set(root: u64, @ptr sub: [u16], @ptr name: [u16], kind: u32,
+        @ptr data: [u16], size: u32) -> i32 = "RegSetKeyValueW";
+    fn broadcast(h: u64, msg: u32, w: u64, @ptr area: [u16], flags: u32,
+        timeout: u32, mut result: Handle) -> u64 = "SendMessageTimeoutW";
+    fn mutex(attr: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn release(h: u64) -> i32 = "ReleaseMutex";
+    fn wait(handle: u64, millis: u32) -> u32 = "WaitForSingleObject";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn rename(@ptr from: [u16], @ptr to: [u16]) -> i32 = "MoveFileW";
+    fn replace(@ptr original: [u16], @ptr temp: [u16], backup: u64, flags: u32,
+        reserved: u64, exclude: u64) -> i32 = "ReplaceFileW";
+}
+
+fn registry_text(root: u64, path: str, key: str) -> str needs { Meters } {
+    let bytes = Vec.filled<u8>(131072, 0)
+    let length = Number { value: 131072 }
+    if Meters.value(root, wide(path), wide(key), 2, 0, mut bytes, mut length) != 0 { return "" }
+    utf16_field(bytes, 0, length.value.to_u64())
+}
+
+fn registry_number(root: u64, path: str, key: str) -> i64 needs { Meters } {
+    let bytes = [0u8, 0, 0, 0]
+    let length = Number { value: 4 }
+    if Meters.value(root, wide(path), wide(key), 16, 0, mut bytes, mut length) != 0 { return -1 }
+    std.bytes.load_u32_le(bytes, 0).to_i64()
+}
+
+priv fn mode_value(key: str, value: u16) -> bool needs { Meters, Appearance } {
+    if registry_number(HKCU, PERSONALIZE, key) == value.to_i64() { return false }
+    Appearance.set(HKCU, wide(PERSONALIZE), wide(key), 4, [value, 0u16], 4) == 0
+}
+
+fn sync_windows(theme: i32, refresh: bool) needs { Meters, Appearance } {
+    if registry_number(HKCU, MAPLE_OPTIONS, "SyncWindowsColors") == 0 { return }
+    let system = mode_value("SystemUsesLightTheme", 0)
+    let apps = mode_value("AppsUseLightTheme", if night(theme) { 0 } else { 1 })
+    if system || apps || refresh {
+        let result = Handle {}
+        let _ = Appearance.broadcast(65535, 0x001a, 0, wide("ImmersiveColorSet"), 2, 250, mut result)
+    }
+}
+
+priv fn create_or_replace(path: str, text: str, original: str, exists: bool) -> bool
+    needs { Appearance, Vault, std.sys.Fs } {
+    let id = fresh_id()
+    if id.is_empty() { return false }
+    let tmp = "$path.$id.tmp"
+    if (try std.sys.write_text(tmp, text)) is .Err { return false }
+    defer { let _ = try std.sys.Fs.remove(tmp) }
+    let to = wide(path.replace("/", "\\"))
+    let from = wide(tmp.replace("/", "\\"))
+    if !exists { return Appearance.rename(from, to) != 0 }
+    let prior: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(before) = prior else { return false }
+    if before != original { return false }
+    Appearance.replace(to, from, 0, 0, 0, 0) != 0
+}
+
+priv fn publish_profile(root: str, theme: i32, colors: str, addon_material: str) -> str
+    needs { Appearance, Vault, std.sys.Fs } {
+    let file = std.path.join(root, "settings.toml")
+    let gate = Appearance.mutex(0, 0, wide(lock_name(file)))
+    if gate == 0 { return "" }
+    defer { let _ = Appearance.close(gate) }
+    let code = Appearance.wait(gate, 1000)
+    if code != 0 && code != 128 { return "" }
+    defer { let _ = Appearance.release(gate) }
+    let present = std.sys.Fs.exists(file) ?? true
+    let text = if present { std.sys.Fs.read_text(file) ?? "" } else { "" }
+    let backdrop = addon_material.clone()
+    let next = ""
+    if addon_material.is_empty() {
+        let patch = rusty_patch(text, theme)
+        if !patch.valid { return "" }
+        next = patch.text.clone()
+        backdrop = patch.backdrop.clone()
+    } else {
+        if present && !managed_addon(text) { return "independent" }
+        next = addon_text(theme, backdrop)
+    }
+    let folder = std.path.join(std.path.join(root, "themes"), palette(theme).name)
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err { return "" }
+    let theme_path = std.path.join(folder, "theme.toml")
+    if !(std.sys.Fs.exists(theme_path) ?? true) && !create_or_replace(theme_path, colors, "", false) { return "" }
+    if next != text && !create_or_replace(file, next, text, present) { return "" }
+    move backdrop
+}
+
+fn apply_rusty(root: str, addon: str, dir: str, theme: i32) -> bool needs { Appearance, Vault, std.sys.Fs } {
+    let colors = std.sys.Fs.read_text(std.path.join(dir, "Art/$theme.toml")) ?? ""
+    let p = palette(theme)
+    if !colors.starts_with("# Maple Bar  |  ${p.name}\n") || !colors.contains("accent = \"${rgb(p.accent)}\"") { return false }
+    let backdrop = publish_profile(root, theme, colors, "")
+    if backdrop.is_empty() { return false }
+    if addon.is_empty() { return true }
+    !publish_profile(addon, theme, colors, backdrop).is_empty()
+}
+
+struct ThemeRequest {
+    operation: ThemeOperation = .Sync,
+    revision: u64, theme: i32, refresh: bool, dir: str, program_files: str,
+    system: str, local: str, roaming: str
+}
+
+fn sync_rusty(req: ThemeRequest) needs { Meters, Appearance, Vault, std.sys.Fs, std.sys.Clock } {
+    let base = rusty_portable(req.local)
+    if base.is_empty() { return }
+    let addon = if req.roaming.is_empty() { "" } else { std.path.join(req.roaming, "rustyfiles") }
+    for i in 0..4 {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(i.to_i64() * 150)) }
+        if apply_rusty(std.path.join(base, "data"), addon, req.dir, req.theme) { return }
+    }
+}

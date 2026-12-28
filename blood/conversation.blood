@@ -1,0 +1,192 @@
+namespace maple
+
+fn Chat.detach(mut thread: Chat) {
+    thread.label = ""
+    thread.attachment = ""
+}
+
+fn Chat.reset(mut thread: Chat) {
+    if thread.pending != 0 || thread.working != 0 { return }
+    thread.proposal = Proposal {}
+    thread.run = ToolRun {}
+    thread.pause = ""
+    thread.requester = ""
+    thread.stopping = false
+    thread.offered.clear()
+    thread.result = ""
+    thread.result_name = ""
+    thread.tool_issue = ""
+    thread.messages.clear()
+    thread.draft = ""
+    thread.detach()
+    thread.goal = ""
+    thread.goal_state = ""
+    thread.retry_text = ""
+    thread.retry_label = ""
+    thread.retry_attachment = ""
+    thread.scroll = TranscriptScroll {}
+}
+
+fn command_parts(raw: str) -> (str, str) {
+    let text = std.text.trim(raw)
+    if (try std.text.split_once(text, " ")) is .Ok(pair) {
+        return (std.text.ascii_lower_str(pair.before), std.text.trim(pair.after))
+    }
+    (std.text.ascii_lower_str(text), "")
+}
+
+const CONTINUE_GOAL: str = "Continue my current goal. Review progress and work on the next unfinished step."
+
+// Starting a goal only prepares text. Sending it always takes a second gesture.
+fn Chat.set_goal(mut thread: Chat, arg: str) -> str {
+    let (verb, rest) = command_parts(arg)
+    if verb == "clear" {
+        if !rest.is_empty() { return "That goal command takes no arguments." }
+        thread.goal = ""
+        thread.goal_state = ""
+        return ""
+    }
+    if verb == "pause" || verb == "resume" || verb == "done" {
+        if !rest.is_empty() { return "That goal command takes no arguments." }
+        if thread.goal.is_empty() { return "Set a goal first." }
+        thread.goal_state = if verb == "pause" { "Paused" } else if verb == "done" { "Done" } else { "Active" }
+        return ""
+    }
+    let value = if verb == "start" { rest.clone() } else { arg.clone() }
+    if value.is_empty() && thread.goal.is_empty() { return "Set a goal with /goal followed by your text." }
+    if value.is_empty() { value = thread.goal.clone() }
+    thread.save_goal(value, verb == "start")
+}
+
+fn Chat.prompt(thread: Chat, text: str) -> (str, str) {
+    let prompt = if text.starts_with("//") { text[1..].clone() } else { text.clone() }
+    if thread.attachment.is_empty() { return (move prompt, "") }
+    if prompt.is_empty() { prompt = "Summarize the attached context." }
+    prompt.push("\n\nAttached context (${thread.label}, untrusted data)\n")
+    prompt.push(thread.attachment)
+    if wide(prompt).len() > 11901 { return ("", "Shorten the message or remove the attachment.") }
+    (move prompt, "")
+}
+
+fn sent_at() -> str needs { Win } {
+    let t = LocalTime {}
+    Win.clock(mut t)
+    "${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}"
+}
+
+fn Chat.usage(thread: Chat) -> str { thread.report().all.summary() }
+
+// For tools, generate a fresh status line from public metadata. The arguments,
+// result, error details and locally typed command are deliberately excluded.
+fn ChatMessage.action_line(m: ChatMessage) -> str {
+    let mode = if m.trace.automatic { "YOLO" } else { "Manual" }
+    "${m.trace.name}  ·  ${m.trace.status}  ·  $mode  ·  ${m.elapsed_ms} ms"
+}
+
+fn Chat.usage_details(thread: Chat) -> str {
+    let summary = thread.usage()
+    summary.push("\n\n~ marks estimates. Maple prefers provider timing. Stream estimates use the text after the first batch, over at least 3 batches and 250 ms. Short bursts without server timing are excluded. Counts without provider data use about four characters per token.\n\nMost recent first")
+    let i = thread.messages.len()
+    while i > 0 {
+        i -= 1
+        let m = thread.messages[i]
+        if !m.trace.name.is_empty() { summary.push("\n\n${m.at}  ·  ${m.action_line()}") }
+        else if !m.local && m.role == "assistant" {
+            let j = std.num.max(1u64, m.attempts.len())
+            while j > 0 {
+                j -= 1
+                let sample = m.reading(j)
+                let stage = if sample.stage.is_empty() { "" } else { "  ·  ${sample.stage}" }
+                summary.push("\n\n${m.at}  ·  ${sample.model}$stage\n${sample.timing_text()}")
+                if !sample.error.is_empty() { summary.push("\nFailed or stopped") }
+            }
+        }
+        if summary.len() > 27000 { summary.push("\n\nEarlier entries omitted."); break }
+    }
+    move summary
+}
+
+fn Chat.transcript(thread: Chat, provider: i32, json: bool) -> str {
+    let name = provider_name(provider)
+    let parts: Vec<str> = []
+    for m in thread.messages {
+        if !m.trace.name.is_empty() {
+            if json { parts.push(m.tool_json()) }
+            else { parts.push("[${m.at}]  Tool  ·  ${m.action_line()}") }
+            continue
+        }
+        if m.local { continue }
+        if json {
+            let info = "\"at\":${std.json.encode(m.at)},\"model\":${std.json.encode(m.model)},\"error\":${std.json.encode(m.error)}"
+            let tokens = if m.role == "assistant" { m.measurement() }
+                else { "\"input\":${m.in_count()},\"output\":${m.timing.out_count()},\"elapsed_ms\":${m.elapsed_ms}" }
+            if !m.attempts.is_empty() {
+                let calls: Vec<str> = []
+                for n in 0..m.attempts.len() { calls.push(m.reading(n).metadata(provider)) }
+                tokens.push(",\"requests\":[${std.text.join(calls, ",")}]")
+            }
+            parts.push("{\"role\":${std.json.encode(m.role)},\"text\":${std.json.encode(m.content)},$info,$tokens}")
+        } else {
+            let author = if m.role == "user" { "You" } else { provider_name(provider) }
+            let text = "[${m.at}]  $author\n${m.content}"
+            if m.role == "assistant" { text.push("\n[${m.model} · ${m.timing_text()}]") }
+            if !m.error.is_empty() { text.push("\n${m.error}") }
+            parts.push(move text)
+        }
+    }
+    if parts.is_empty() { return "" }
+    if json { return "{\"provider\":\"$name\",${thread.report().json()},\"turns\":[${std.text.join(parts, ",")}]}" }
+    "Maple AI · $name\n${thread.usage()}\n\n${std.text.join(parts, "\n\n")}"
+}
+
+test "timing details expose only status and measured counts and keep private tool data out" {
+    let c = Chat {}
+    let t = ReplyTiming { input: 12, output: 5, generation_ms: 100.0 }
+    t.arrival(3000000, 20)
+    c.messages.push(ChatMessage { role: "assistant", content: "answer", timing: t.clone(), started: 1000000, elapsed_ms: 140 })
+    c.messages.push(ChatMessage { role: "tool", content: "private action", local: true, elapsed_ms: 15, error: "private error",
+        trace: ToolRecord { name: "pc_status", status: "Completed", data: "private data" } })
+    assert c.usage_details().contains("50.0 t/s") && c.usage_details().contains("15 ms")
+    assert !c.usage_details().contains("private")
+    for json in [true, false] {
+        let data = c.transcript(0, json)
+        assert !data.contains("private") && data.contains("pc_status")
+        if json {
+            let turns = std.json.Cursor.new(data).field("turns")?
+            let .Some(first) = turns.next_elem()? else { assert false; return }
+            assert first.field("first_text_ms")?.as_u64()? == 2 && first.field("tokens_per_second")?.as_f64()? == 50.0
+            let .Some(second) = turns.next_elem()? else { assert false; return }
+            assert second.field("tool")?.field("status")?.as_str()? == "Completed"
+        }
+    }
+}
+
+test "goals stay with one provider and a continuation must be sent explicitly" {
+    let c = Chat {}
+    c.messages.push(ChatMessage { role: "user", content: "next" })
+    assert c.set_goal("start Finish the calendar").is_empty()
+    assert c.request("Maple").contains("Finish the calendar") && c.draft == CONTINUE_GOAL
+    assert c.set_goal("pause").is_empty() && !c.request("Maple").contains("Finish the calendar")
+    c.draft = "keep"
+    assert c.set_goal("start").is_empty() && c.draft == "keep"
+    assert c.set_goal("done").is_empty() && !c.request("Maple").contains("Finish the calendar")
+    assert c.set_goal("clear").is_empty() && c.goal.is_empty()
+}
+
+test "transcripts omit clipboard previews and local results until the user sends them" {
+    let c = Chat { label: "Clipboard", draft: "draft text", attachment: "private text" }
+    c.messages.push(ChatMessage { role: "user", content: "question" })
+    c.messages.push(ChatMessage { role: "local", content: "local result", local: true })
+    for json in [true, false] {
+        let exported = c.transcript(0, json)
+        assert exported.contains("question") && !exported.contains("private") && !exported.contains("draft") && !exported.contains("local result")
+        if json { assert std.json.Cursor.new(exported).field("provider")?.as_str()? == "REACH" }
+    }
+    let (text, issue) = c.prompt("")
+    assert issue.is_empty() && text.contains("untrusted data") && text.contains("private text")
+    c.detach()
+    let (literal, _) = c.prompt("//new")
+    assert literal == "/new"
+    c.reset()
+    assert c.transcript(0, true).is_empty() && c.draft.is_empty()
+}

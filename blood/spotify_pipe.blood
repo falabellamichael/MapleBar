@@ -1,0 +1,138 @@
+namespace maple
+
+const PLAYER_INIT: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"MapleBar\",\"version\":\"9\"}}}\n"
+const PLAYER_READY: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+const PLAYER_MISSING: str = "The local OpenCode Spotify connector or Node.js is missing."
+
+priv fn player_text(line: str) -> (str, str) fails { std.json.Bad } {
+    let result = std.json.Cursor.new(line).field("result")?
+    let content = result.field("content")?
+    let .Some(row) = content.next_elem()? else { return ("", SPOTIFY_FAILED) }
+    let data = row.field("text")?.as_str()?
+    if (result.field("isError") ?? std.json.Cursor.new("false")).as_bool()? {
+        // Only show the connector's known user-facing failures. Never print
+        // child stderr, credentials, protocol dumps or environment details.
+        if data.starts_with("No unique Spotify Connect player") { return ("", "Choose a unique Spotify device ID.") }
+        if data.starts_with("No current item to compare") { return ("", "There is no current Spotify item to skip.") }
+        return ("", SPOTIFY_FAILED)
+    }
+    if data.contains("\0") || std.text.trim(data).is_empty() { return ("", SPOTIFY_FAILED) }
+    (move data, "")
+}
+
+fn first_spotify_uri(data: str, kind: str) -> str fails { std.json.Bad } {
+    let hits = std.json.Cursor.new(data)
+    let .Some(first) = hits.next_elem()? else { return "" }
+    let uri = text_field(first, "uri")
+    if uri.starts_with("spotify:") && spotify_uri(uri, kind) { move uri } else { "" }
+}
+
+// One server process per action. Initialize once, optionally resolve a query,
+// then send one tools/call for the requested action. Never retry a write.
+fn spotify_pipe(h: Helper, server: str, plan: SpotifyPlan, stopped: () -> bool) -> (str, str)
+    needs { std.sys.Process, std.sys.Fs } {
+    if !plan.issue.is_empty() || plan.method.is_empty() { return ("", SPOTIFY_INVALID) }
+    if server.is_empty() || h.node.is_empty() || !(std.sys.Fs.exists(server) ?? false) || !(std.sys.Fs.exists(h.node) ?? false) {
+        return ("", PLAYER_MISSING)
+    }
+    if stopped() { return ("", "Request stopped.") }
+    let cmd = std.sys.argv_command([h.node.clone(), server.clone()])
+    cmd.cwd = std.path.parent(server.replace("\\", "/")) ?? ""
+    cmd.env = .Some(h.environment.clone())
+    let .Ok(child) = try std.sys.spawn_io(cmd, helper_pipes()) else { return ("", PLAYER_MISSING) }
+    let pipe = move child
+    defer std.sys.IoChild.abort(move pipe)
+    let start = std.perf.now_ns()
+    if (try pipe.write_all(PLAYER_INIT)) is .Err { return ("", SPOTIFY_FAILED) }
+    let id: u64 = 1
+    let searching = !plan.search.is_empty()
+    let raw = std.bytes.Bytes.new()
+    let buffer: Vec<u8> = []
+    loop {
+        if stopped() || std.perf.now_ns() - start >= 60000000000 { return ("", SPOTIFY_FAILED) }
+        raw.clear()
+        if (try pipe.read_stdout_within(mut raw, 150000000)) is .Err(err) {
+            if err.kind is .TimedOut { continue }
+            return ("", SPOTIFY_FAILED)
+        }
+        if raw.is_empty() { return ("", SPOTIFY_FAILED) }
+        for byte in raw.view_of() {
+            if byte != 10 {
+                if buffer.len() >= 2000000 { return ("", "Spotify response is too large.") }
+                buffer.push(byte)
+                continue
+            }
+            let line = std.text.from_utf8_slice(buffer) ?? ""
+            buffer.clear()
+            let response = std.json.Cursor.new(line)
+            let seq = response.field("id") ?? std.json.Cursor.new("null")
+            let current = seq.as_u64() ?? (std.num.parse_u64(seq.as_str() ?? "") ?? 0)
+            if current != id { continue }
+            if !(unique_fields(response, 0) ?? false) || (try response.field("result")) is .Err ||
+                (try response.field("error")) is .Ok { return ("", SPOTIFY_FAILED) }
+            let uri = ""
+            if id == 1 {
+                if (try pipe.write_all(PLAYER_READY)) is .Err { return ("", SPOTIFY_FAILED) }
+            } else {
+                let (text, issue) = player_text(line) ?? ("", SPOTIFY_FAILED)
+                if !issue.is_empty() { return ("", move issue) }
+                if !searching { return spotify_verified(plan, text) }
+                uri = first_spotify_uri(text, plan.kind) ?? ""
+                if uri.is_empty() { return ("", "Spotify found no matching item. Playback and queue are unchanged.") }
+                searching = false
+            }
+            id += 1
+            let call = if searching {
+                rpc_payload("search", "{\"query\":${std.json.encode(plan.search)},\"type\":\"${plan.kind}\",\"limit\":1}", id)
+            } else { rpc_payload(plan.method, plan.params(uri), id) }
+            if stopped() || std.perf.now_ns() - start >= 60000000000 || (try pipe.write_all("$call\n")) is .Err {
+                return ("", SPOTIFY_FAILED)
+            }
+        }
+    }
+}
+
+// Only route volume to the Windows session when exactly one active Spotify
+// player is local and it matches the requested target.
+priv fn local_player(h: Helper, device: str) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
+    if h.local_app.is_empty() { return (false, "") }
+    let cli = std.path.join(h.local_app, "Microsoft/WindowsApps/spotify_cli.exe")
+    if !(std.sys.Fs.exists(cli) ?? false) { return (false, "") }
+    let issue = "Could not check the active Spotify player. No volume change was requested."
+    let cmd = std.sys.argv_command([cli, "devices", "list", "--format", "json"])
+    cmd.timeout_ns = 8000000000
+    cmd.env = .Some(h.environment.clone())
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    let .Ok(reply) = try std.sys.run_bytes(cmd, 1048576) else { return (false, issue) }
+    if reply.status != (std.sys.Exit.Code { code: 0 }) || reply.timed_out || reply.truncated { return (false, issue) }
+    let text = std.text.from_utf8_slice(reply.stdout) ?? ""
+    let .Ok(target) = try spotify_target(text, device) else { return (false, issue) }
+    if target.ambiguous { return (false, "Multiple active Spotify players. Select one before changing volume.") }
+    (target.local, "")
+}
+
+fn spotify_action(job: Job, stopped: () -> bool) -> (str, str) needs { std.sys.Fs, std.sys.Process, Mixer } {
+    let plan = spotify_plan(job.tool, job.messages) ?? SpotifyPlan { issue: SPOTIFY_INVALID }
+    if !plan.issue.is_empty() { return ("", plan.issue.clone()) }
+    if job.isolated {
+        return match plan.method {
+            "devices" => ("[{\"name\":\"Sample PC\",\"device_type\":\"computer\",\"is_active\":true,\"volume\":42}]", ""),
+            "now_playing" => ("{\"currently_playing\":{\"description\":\"Example · Sample player\",\"is_playing\":false}}", ""),
+            "search" => ("[{\"name\":\"Example\",\"uri\":\"spotify:track:Sample\"}]", ""),
+            "queue_list" => ("Sample queue · Example", ""),
+            _ => ("Preview · No playback, queue or volume settings were changed.", "")
+        }
+    }
+    if plan.op == "volume" {
+        let (local, issue) = local_player(job.helper, plan.device)
+        if !issue.is_empty() { return ("", move issue) }
+        if local {
+            let r = mix_audio(AudioRequest { app: "Spotify", op: "volume", level: plan.level }, 0, stopped)
+            if !r.issue.is_empty() { return ("", r.issue.clone()) }
+            let value = "{\"requested_level\":${plan.level},\"actual_volume\":${r.level},\"mixer\":\"Windows\",\"muted\":${r.muted},\"verified_after_write\":true}"
+            return (move value, "")
+        }
+    }
+    spotify_pipe(job.helper, spotify_server(job.helper.local_app), plan, stopped)
+}

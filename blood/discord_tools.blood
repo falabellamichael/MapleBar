@@ -1,0 +1,136 @@
+namespace maple
+
+const DISCORD_ONLINE: str = "Online · your DMs and @mentions"
+const DISCORD_HELP: str = "Maple AI · !status · !new · !search topic · !fetch https://example.com/ · Or just ask a question."
+const WEB_ISSUE: str = "Maple couldn’t read that public page or search. Try a different link or query."
+
+struct Helper {
+    node: str = "", dir: str = "", environment: Vec<str> = [], local_app: str = "",
+    bot: str = "", owner: str = ""
+}
+
+fn snow(id: str) -> bool {
+    if id.len() < 10 || id.len() > 22 { return false }
+    for i in 0..id.len() { if id.byte(i) < 48 || id.byte(i) > 57 { return false } }
+    true
+}
+
+fn Helper.paired(h: Helper) -> bool {
+    h.owner != h.bot && snow(h.owner) && snow(h.bot)
+}
+
+// Carry only the directories needed by Windows and the installed connector.
+// The connector retrieves its own bot token. Neither helper inherits model keys.
+fn maple_helper(dir: str, options: Options) -> Helper needs { std.sys.Env } {
+    let root = std.os.env("ProgramFiles") ?? ""
+    let owner = options.fields.get("DiscordOwnerId") ?? "null"
+    let bot = options.fields.get("DiscordBotId") ?? "null"
+    let h = Helper { dir: dir.clone(), owner: std.json.Cursor.new(owner).as_str() ?? "",
+        bot: std.json.Cursor.new(bot).as_str() ?? "" }
+    if !root.is_empty() { h.node = std.path.join(root, "nodejs/node.exe") }
+    h.local_app = std.os.env("LOCALAPPDATA") ?? ""
+    for key in ["APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "USERPROFILE"] {
+        let value = std.os.env(key) ?? ""
+        if !value.is_empty() { h.environment.push("$key=$value") }
+    }
+    move h
+}
+
+fn discord_problem(code: str) -> str {
+    match code {
+        "studio" => "Turn off Discord chat in REACH Studio to prevent duplicate replies.",
+        "binding" => "Check the linked REACH Studio bot and Discord owner.",
+        "channel" => "Choose an exact Discord channel name or ID.",
+        "guild" => "Choose an exact Discord server name or ID.",
+        "forbidden" => "Discord denied access. Check the bot’s channel permissions.",
+        "gateway" | "auth" => "Discord rejected the connection. Check the bot and gateway intents.",
+        "busy" => "Discord rate limit reached. Try later.",
+        "unconfirmed" => "Delivery unconfirmed. Check Discord before retrying.",
+        _ => "Check the local SignalREACH connector and Discord connection."
+    }
+}
+
+fn Helper.command(h: Helper, mode: str) -> std.sys.Command {
+    let file = if mode.is_empty() { "MapleWeb.mjs" } else { "MapleDiscord.mjs" }
+    let args: Vec<str> = [h.node.clone(), std.path.join(h.dir, file)]
+    if !mode.is_empty() { args.push(mode.clone()) }
+    let cmd = std.sys.argv_command(args)
+    cmd.cwd = h.dir.clone()
+    cmd.env = .Some(h.environment.clone())
+    move cmd
+}
+
+fn helper_pipes() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+}
+
+fn Helper.call(h: Helper, mode: str, payload: str, stopped: () -> bool) -> (str, str) needs { std.sys.Process } {
+    let web = mode.is_empty()
+    let issue = if web { WEB_ISSUE } else { discord_problem("") }
+    if stopped() || h.node.is_empty() || h.dir.is_empty() || payload.len() > 30000 { return ("", move issue) }
+    let .Ok(child) = try std.sys.spawn_io(h.command(mode), helper_pipes()) else { return ("", move issue) }
+    let pipe = move child
+    let started = std.perf.now_ns()
+    if (try pipe.write_all("$payload\n")) is .Err {
+        std.sys.IoChild.abort(move pipe)
+        return ("", move issue)
+    }
+    pipe.close_stdin()
+    let raw = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        if stopped() || std.perf.now_ns() - started >= 35000000000 || raw.len() > 524288 {
+            std.sys.IoChild.abort(move pipe)
+            return ("", move issue)
+        }
+        chunk.clear()
+        if (try pipe.read_stdout_within(mut chunk, 200000000)) is .Err(err) {
+            if err.kind is .TimedOut { continue }
+            std.sys.IoChild.abort(move pipe)
+            return ("", move issue)
+        }
+        if chunk.is_empty() { break }
+        raw.push_bytes(chunk.view_of())
+    }
+    if (pipe.wait_within(2000000000) ?? .None) is .None {
+        std.sys.IoChild.abort(move pipe)
+        return ("", move issue)
+    }
+    let exit = std.sys.IoChild.close_exit(move pipe) ?? std.sys.Exit.Unknown
+    let data = raw.to_str() ?? ""
+    if exit == (std.sys.Exit.Code { code: 0 }) && !data.is_empty() { return (move data, "") }
+    if !web { issue = discord_problem(text_field(std.json.Cursor.new(data), "code")) }
+    ("", move issue)
+}
+
+fn web_tools() -> Vec<ToolSpec> {
+    [
+        ToolSpec { name: "web_search", fields: ["query"], local: true, read_only: true, summary: "Search the public web with a short non-sensitive query" },
+        ToolSpec { name: "web_fetch", fields: ["url"], local: true, read_only: true, summary: "Read a public HTTP or HTTPS page without credentials" }
+    ]
+}
+
+fn web_command(input: str) -> Proposal {
+    let lower = std.text.ascii_lower_str(input)
+    for prefix in ["!search ", "web search ", "!fetch ", "web fetch "] {
+        if !lower.starts_with(prefix) { continue }
+        let value = std.text.trim(input[prefix.len()..])
+        if value.is_empty() || value.contains("\n") || value.contains("\r") { return Proposal {} }
+        if prefix.ends_with("search ") {
+            return Proposal { name: "web_search", local: true, args: "{\"query\":${std.json.encode(value)}}" }
+        }
+        if value.contains(" ") || value.contains("\t") { return Proposal {} }
+        return Proposal { name: "web_fetch", local: true, args: "{\"url\":${std.json.encode(value)}}" }
+    }
+    Proposal {}
+}
+
+fn Helper.web(h: Helper, action: Proposal, stopped: () -> bool) -> (str, str) needs { std.sys.Process } {
+    let doc = std.json.Cursor.new(action.args)
+    let key = if action.name == "web_fetch" { "url" } else { "query" }
+    let value = std.text.trim(text_field(doc, key))
+    let limit: u64 = if key == "url" { 2048 } else { 350 }
+    if (action.name != "web_fetch" && action.name != "web_search") || value.is_empty() ||
+        value.contains("\0") || wide(value).len() > limit + 1 { return ("", WEB_ISSUE) }
+    h.call("", "{\"action\":\"${action.name}\",\"$key\":${std.json.encode(value)}}", stopped)
+}

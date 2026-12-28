@@ -1,0 +1,195 @@
+namespace maple
+
+// Match complete words. No arguments come from the recognizer. Only exact,
+// unambiguous lists advertised as parameter-free readers can skip a model call.
+priv fn phrase(text: str, term: str) -> bool { " $text ".contains(" $term ") }
+
+priv fn begins(text: str, choices: Vec<str>) -> bool {
+    for choice in choices { if text == choice || text.starts_with("$choice ") { return true } }
+    false
+}
+
+priv fn any_term(text: str, terms: str) -> bool {
+    for word in std.text.split(terms, " ") { if phrase(text, word) { return true } }
+    false
+}
+
+priv fn clean_request(raw: str) -> str {
+    if raw.len() > 2000 || raw.contains("\n") || raw.contains("\r") { return "" }
+    let text = std.text.join(std.text.split_whitespace(std.text.ascii_lower_str(raw)), " ").replace("’", "'")
+    for word in ["hey", "hi", "hello"] {
+        if text.starts_with("$word ") || text.starts_with("$word,") || text.starts_with("$word!") {
+            text = std.text.trim(text[word.len() + 1..])
+            if text.starts_with("maple,") || text.starts_with("maple ") || text.starts_with("maple!") {
+                text = std.text.trim(text[6..])
+            }
+            break
+        }
+    }
+    for prefix in ["can you ", "could you ", "will you ", "would you "] {
+        if text.starts_with(prefix) { text = text[prefix.len()..].clone(); break }
+    }
+    if text.starts_with("please ") { text = text[7..].clone() }
+    if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") { text = text[..text.len() - 1].clone() }
+    if begins(text, ["why", "explain", "describe", "teach", "say", "quote", "write", "translate", "pretend",
+        "simulate", "imagine", "if", "do not", "don't", "never"]) { return "" }
+    for word in ["how to", "how do i", "how can i", "without running", "without using", "without executing", "as an example"] {
+        if phrase(text, word) { return "" }
+    }
+    move text
+}
+
+fn listed_reader(text: str, tools: Vec<ToolSpec>) -> str {
+    let (verb, rest) = command_parts(text)
+    if verb != "list" && verb != "show" && verb != "check" { return "" }
+    if rest.is_empty() || rest.len() > 130 || any_term(rest, "and then before after also or except using without right now") { return "" }
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b != 32 && !(b >= 48 && b <= 57 || b >= 97 && b <= 122) { return "" }
+    }
+    let resource: Map<str, bool> = []
+    let browser = false
+    for term in std.text.split(rest, " ") {
+        if term == "browser" { browser = true }
+        else if !phrase("my the all open current me", term) { resource.insert(term.clone(), true) }
+    }
+    if browser && resource.len() == 1 { resource.insert("vivaldi", true) }
+    if resource.len() < 2 { return "" }
+    let found = ""
+    for spec in tools {
+        if !spec.read_only || !spec.fields.is_empty() { continue }
+        let parts = std.text.split(spec.name, "_")
+        if parts.len() != resource.len() + 1 { continue }
+        let seen: Map<str, bool> = []
+        let list = false
+        for part in parts {
+            if part == "list" { list = true }
+            else if resource.contains(part) { seen.insert(part.clone(), true) }
+        }
+        if list && seen.len() == resource.len() {
+            if !found.is_empty() { return "" }
+            found = spec.name.clone()
+        }
+    }
+    move found
+}
+
+priv fn pc_reader(text: str) -> str {
+    if begins(text, ["list", "show", "which", "what", "check", "running", "open apps", "open applications"]) &&
+        any_term(text, "apps applications programs") && !any_term(text, "install installed store mobile download launch") {
+        return "pc_apps"
+    }
+    if !begins(text, ["send", "give", "show", "get", "run", "do", "provide", "check", "review", "tell", "assess",
+        "report on", "analyze", "analyse", "what is", "what's", "how is", "how's", "pc", "my", "cpu", "gpu", "ram"]) { return "" }
+    if any_term(text, "pc computer desktop system laptop") && any_term(text, "health status performance usage doing") ||
+        any_term(text, "cpu gpu ram memory disk network") && any_term(text, "usage load utilization utilisation activity") {
+        return "pc_status"
+    }
+    ""
+}
+
+fn ToolRun.recognize(mut run: ToolRun, raw: str) -> bool {
+    let text = clean_request(raw)
+    if text.is_empty() { return false }
+    let (verb, rest) = command_parts(text)
+    if phrase("run use call invoke execute", verb) {
+        let (name, _) = command_parts(if rest.starts_with("the ") { rest[4..].clone() } else { rest.clone() })
+        if tool_index(run.tools, name) is .Some {
+            run.focus = move name
+            run.needs_call = true
+            return false
+        }
+    }
+    let city = weather_city(raw)
+    if !city.is_empty() && tool_index(run.tools, "weather_now") is .Some {
+        run.native.city = move city
+        run.focus = "weather_now"
+        run.single = true
+        run.needs_call = true
+        return false
+    }
+    let simple = text.len() <= 130 && !any_term(text, "and then before after also or except using without") &&
+        !text.contains(",") && !text.contains(";") && !text.contains("&")
+    if simple {
+        let question = one_of(["what tabs are open in vivaldi", "what tabs do i have open in vivaldi",
+            "which tabs are open in vivaldi", "what are my vivaldi tabs", "what's open in vivaldi"], text)
+        let list = listed_reader(if question { "list vivaldi tabs" } else { text.clone() }, run.tools)
+        if !list.is_empty() {
+            run.focus = move list
+            run.single = true
+            run.needs_call = true
+            return true
+        }
+        let reader = pc_reader(text)
+        if !reader.is_empty() && tool_index(run.tools, reader) is .Some {
+            run.focus = move reader
+            run.single = true
+            run.needs_call = true
+            return false
+        }
+    }
+    let live = any_term(text, "current currently latest today now live desktop windows clipboard browser tab tabs bookmark bookmarks spotify discord vivaldi calendar meeting meetings event events inbox mailbox emails email mail folders folder files file volume gpu cpu ram pc apps notes")
+    run.needs_call = phrase("run execute launch start open close minimize maximize mute unmute pause resume play skip benchmark restart reboot download upload install uninstall schedule reschedule archive unarchive forward delete rename move save paste fetch retrieve sync refresh search browse", verb) ||
+        begins(text, ["look up", "navigate to", "switch to", "go to", "turn on", "turn off", "shut down"]) ||
+        live && phrase("send post publish reply copy mark flag unflag create add set update change clear remove edit cancel pin unpin restore check read scan inspect review list show get find summarize summarise", verb) ||
+        live && any_term(text, "my currently latest today now live") && begins(text, ["what's", "what is", "what are", "which", "how many", "when is"])
+    false
+}
+
+// Reject unsubstantiated completion and progress text. Clarification and a
+// genuine statement that the operation is unavailable are valid responses.
+fn promise_only(reply: str) -> bool {
+    if reply.len() > 320 { return false }
+    let text = std.text.ascii_lower_str(std.text.trim(reply)).replace("’", "'")
+    for prefix in ["sure thing", "absolutely", "of course", "sure", "okay", "ok", "certainly", "yes", "alright", "on it"] {
+        if text.starts_with("$prefix,") || text.starts_with("$prefix!") || text.starts_with("$prefix.") || text.starts_with("$prefix ") {
+            text = std.text.trim(text[prefix.len() + 1..])
+            break
+        }
+    }
+    while text.ends_with(".") || text.ends_with("!") || text.ends_with("…") {
+        text = std.text.trim_end(text[..text.len() - if text.ends_with("…") { 3 } else { 1 }])
+    }
+    if text.contains(".") || text.contains("!") || text.contains("?") || text.contains(":") || text.contains("\n") { return false }
+    if text == "one moment" || text == "give me a moment" || text == "please wait" { return true }
+    for prefix in ["let me ", "i'll ", "i will ", "i'm going to "] {
+        if text.starts_with(prefix) {
+            text = text[prefix.len()..].clone()
+            if begins(text, ["just", "quickly", "now"]) { let (_, rest) = command_parts(text); text = move rest }
+            return begins(text, ["check", "look", "review", "read", "fetch", "pull", "find", "search", "run", "open",
+                "scan", "inspect", "summarize", "summarise", "retrieve", "get", "take a look"])
+        }
+    }
+    if text.starts_with("i'm ") { text = text[4..].clone() }
+    begins(text, ["checking", "reviewing", "fetching", "pulling", "searching", "scanning", "looking up", "running"])
+}
+
+fn ToolRun.missing_call(run: ToolRun, reply: str, follow: bool) -> bool {
+    if promise_only(reply) { return true }
+    let text = std.text.ascii_lower_str(std.text.trim(reply)).replace("’", "'")
+    if follow { return text.ends_with("underway.") || text.ends_with("in progress.") || text.ends_with("running…") }
+    let plain = text.replace(".", " ").replace("!", " ").replace(",", " ").replace("*", " ").replace("#", " ")
+    plain = std.text.join(std.text.split_whitespace(plain), " ")
+    if begins(plain, ["done", "completed", "finished", "sent", "saved", "successfully", "all set", "on it"]) { return true }
+    let verb = plain.clone()
+    for prefix in ["i've ", "i have ", "i "] {
+        if verb.starts_with(prefix) {
+            verb = verb[prefix.len()..].clone()
+            if verb.starts_with("just ") { verb = verb[5..].clone() }
+            if begins(verb, ["ran", "started", "opened", "sent", "saved", "created", "deleted", "scheduled", "updated",
+                "launched", "moved", "changed", "posted", "executed", "copied"]) { return true }
+            break
+        }
+    }
+    if !run.needs_call { return false }
+    if text.len() <= 500 && text.ends_with("?") && begins(plain, ["which", "what", "who", "when", "where", "could",
+        "would", "can", "do", "did", "should", "is", "are", "please"]) { return false }
+    if plain.starts_with("sorry ") { plain = plain[6..].clone() }
+    for prefix in ["i am ", "i ", "maple ", "i'm ", "this tool is ", "this action is "] {
+        if plain.starts_with(prefix) { plain = plain[prefix.len()..].clone(); break }
+    }
+    !begins(plain, ["cannot", "can't", "couldn't", "could not", "unable to", "not available", "unavailable", "unsupported",
+        "not supported", "not connected", "no access", "don't have", "do not have", "not allowed", "not permitted", "won't",
+        "need more", "need your", "need the", "please provide", "please specify", "please confirm", "please choose",
+        "please select", "please connect", "please sign in"])
+}

@@ -1,0 +1,137 @@
+namespace maple
+
+@repr(C)
+struct DataBlob { size: u32 = 0, address: u64 = 0 }
+@repr(C)
+struct Guid { first: u64 = 0, last: u64 = 0 }
+
+shareable extern service Vault {
+    fn protect(data: DataBlob, description: u64, entropy: u64, reserved: u64, prompt: u64,
+        flags: u32, mut encrypted: DataBlob) -> i32 = "CryptProtectData";
+    fn unprotect(data: DataBlob, description: u64, entropy: u64, reserved: u64, prompt: u64,
+        flags: u32, mut plain: DataBlob) -> i32 = "CryptUnprotectData";
+    fn release(address: u64) -> u64 = "LocalFree";
+    fn clear(address: u64, value: i32, size: u64) -> u64 = "memset";
+    fn id(mut guid: Guid) -> i32 = "CoCreateGuid";
+    fn format(guid: Guid, @ptr mut output: [u16], len: i32) -> i32 = "StringFromGUID2";
+    fn now(mut t: FileTime) = "GetSystemTimeAsFileTime";
+}
+
+const BOOK_LIMIT: u64 = 67108864
+
+// Match ProtectedData.CurrentUser with no optional entropy. DPAPI owns the
+// returned allocation until LocalFree. Copy only the reported byte count.
+fn protected_bytes(data: [u8], encrypt: bool) -> Vec<u8> needs { Vault, Meters } {
+    if data.is_empty() || data.len() > BOOK_LIMIT { return [] }
+    let address = Meters.address(data, data[0].to_i32(), 1)
+    if address == 0 { return [] }
+    let input = DataBlob { size: data.len().to_u32(), address }
+    let output = DataBlob {}
+    let ok = if encrypt { Vault.protect(input, 0, 0, 0, 0, 1, mut output) }
+        else { Vault.unprotect(input, 0, 0, 0, 0, 1, mut output) }
+    if ok == 0 || output.address == 0 { return [] }
+    let size = output.size.to_u64()
+    defer {
+        if !encrypt { let _ = Vault.clear(output.address, 0, size) }
+        let _ = Vault.release(output.address)
+    }
+    if size == 0 || size > BOOK_LIMIT { return [] }
+    let bytes = Vec.filled<u8>(size, 0)
+    Meters.copy(mut bytes, output.address, size)
+    move bytes
+}
+
+fn fresh_id() -> str needs { Vault } {
+    let id = Guid {}
+    let buffer = Vec.filled<u16>(39, 0)
+    if Vault.id(mut id) != 0 || Vault.format(id, mut buffer, 39) != 39 { return "" }
+    std.text.ascii_lower_str(std.sys.utf16_slice_to_utf8(buffer[1..37]) ?? "")
+}
+
+priv fn read_book(bytes: [u8], mut notes: Vec<Entry>) -> bool needs { Sources } fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    while c.next_elem()? is .Some(item) {
+        let title = item.field("Title")?.as_str()?
+        let body = item.field("Body")?.as_str()?
+        let id = item.field("LocalId")?.as_str()?
+        let when = item.field("Start")?.as_str()?
+        if id.len() != 36 { return false }
+        let instant = std.time.parse_rfc3339(when) ?? std.time.Timestamp { ns: 0 }
+        let start = stamp(instant.ns / 1000 + EPOCH_DAYS * DAY_US, false)
+        notes.push(Entry { title: move title, body: move body, start, local_id: move id })
+    }
+    c.at_end()
+}
+
+fn load_book(path: str, mut notes: Vec<Entry>) -> bool needs { std.sys.Fs, Vault, Meters, Sources } {
+    if !(std.sys.Fs.exists(path) ?? true) { return true }
+    let sealed = std.sys.Fs.read_regular_bounded(path, BOOK_LIMIT) ?? std.bytes.Bytes.new()
+    let raw = protected_bytes(sealed.view_of(), false)
+    defer raw.zeroize()
+    if raw.is_empty() { return false }
+    let local: Vec<Entry> = []
+    if !(read_book(raw, mut local) ?? false) { return false }
+    notes.append_move(move local)
+    true
+}
+
+priv fn splice_note(bytes: [u8], id: str, record: str, mut out: str) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    let found = false
+    out.push("[")
+    out.push(record)
+    while c.next_elem()? is .Some(item) {
+        let existing = item.field("LocalId")?.as_str()?
+        if existing.len() != 36 { return false }
+        let _ = item.field("Title")?.as_str()?
+        let _ = item.field("Body")?.as_str()?
+        if !id.is_empty() && existing == id {
+            if found { return false }
+            found = true
+            continue
+        }
+        out.push(",")
+        let raw = std.text.from_utf8_slice(item.raw()?) ?? ""
+        if raw.is_empty() { return false }
+        out.push(raw)
+        raw.zeroize()
+    }
+    out.push("]")
+    c.at_end() && (id.is_empty() || found)
+}
+
+fn save_note(path: str, title: str, body: str, id: str) -> str needs { Vault, Meters, std.sys.Fs } {
+    let name = std.text.trim(title)
+    let text = std.text.trim(body)
+    if name.is_empty() && text.is_empty() { return "Write a title or a note first." }
+    if wide(name).len() > 201 || wide(text).len() > 32001 { return "Use up to 200 title characters and 32,000 note characters." }
+    if name.is_empty() {
+        let end = std.num.min(std.text.find(text, "\r") ?? text.len(), std.text.find(text, "\n") ?? text.len())
+        let first = text[..end].clone()
+        name = clipped(first, 90).clone()
+    }
+    let key = if id.is_empty() { fresh_id() } else { id.clone() }
+    if key.len() != 36 { return "Could not create a note identifier." }
+    let time = FileTime {}
+    Vault.now(mut time)
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: (time.value.to_i64() - EPOCH_DAYS * DAY_US * 10) * 100 })
+    let record = "{\"Title\":${std.json.encode(name)},\"Body\":${std.json.encode(text)},\"Start\":\"$now\",\"End\":null,\"AllDay\":false,\"Done\":false,\"Place\":\"\",\"LocalId\":${std.json.encode(key)}}"
+    defer record.zeroize()
+    let present = std.sys.Fs.exists(path) ?? true
+    let before = if present { std.sys.Fs.read_regular_bounded(path, BOOK_LIMIT) ?? std.bytes.Bytes.new() } else { std.bytes.Bytes.new() }
+    let raw: Vec<u8> = if present { protected_bytes(before.view_of(), false) } else { [91u8, 93u8] }
+    defer raw.zeroize()
+    let json = ""
+    defer json.zeroize()
+    if raw.is_empty() || !(splice_note(raw, id, record, mut json) ?? false) {
+        return "Cannot update this notebook. Reopen Notes and try again."
+    }
+    let encrypted = protected_bytes(json, true)
+    if encrypted.is_empty() { return "Windows could not protect the notebook." }
+    if present {
+        let latest = std.sys.Fs.read_regular_bounded(path, BOOK_LIMIT) ?? std.bytes.Bytes.new()
+        if !std.bytes.eq(before.view_of(), latest.view_of()) { return "Notebook changed. Reopen Notes." }
+    } else if std.sys.Fs.exists(path) ?? true { return "Notebook changed. Reopen Notes." }
+    if (try std.sys.Fs.write_atomic(path, encrypted)) is .Err { return "Could not save the notebook." }
+    ""
+}

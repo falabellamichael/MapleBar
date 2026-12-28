@@ -1,0 +1,184 @@
+namespace maple
+
+// Retain numbers only. Never keep a raw provider frame for diagnostics.
+struct ReplyTiming {
+    input: i64 = -1, output: i64 = -1, total: i64 = -1, server_tokens: i64 = -1,
+    generation_ms: f64 = 0.0, rate: f64 = 0.0, estimated: bool = false,
+    first_ns: u64 = 0, last_ns: u64 = 0, window_ns: u64 = 0,
+    windows: u64 = 0, chunks: u64 = 0, first_chars: u64 = 0, chars: u64 = 0
+}
+
+struct RateSample {
+    tokens: f64 = 0.0, ms: f64 = 0.0, estimated: bool = false, server: bool = false
+}
+
+priv fn read_count(obj: std.json.Cursor, keys: Vec<str>, fallback: i64) -> i64 {
+    for key in keys {
+        if (try obj.field(key)) is .Ok(value) {
+            let number = value.as_i64() ?? -1
+            if number >= 0 && number <= 1000000000000 { return number }
+        }
+    }
+    fallback
+}
+
+priv fn positive_number(obj: std.json.Cursor, keys: Vec<str>, fallback: f64) -> f64 {
+    for key in keys {
+        if (try obj.field(key)) is .Ok(value) {
+            let n = value.as_f64() ?? 0.0
+            if n.is_finite() && n >= 0.000001 && n <= 1000000.0 { return n }
+        }
+    }
+    fallback
+}
+
+fn ReplyTiming.observe(mut t: ReplyTiming, item: std.json.Cursor) {
+    if (try item.field("timings")) is .Ok(server) {
+        let source = text_field(server, "token_count_source")
+        if !source.is_empty() { t.estimated = source == "estimated" }
+        t.server_tokens = read_count(server, ["output_tokens", "predicted_n", "estimated_output_tokens"], t.server_tokens)
+        if t.output < 0 { t.output = read_count(server, ["predicted_n"], -1) }
+        if t.output < 0 && source == "provider" { t.output = read_count(server, ["output_tokens"], -1) }
+        t.generation_ms = positive_number(server, ["generation_ms", "predicted_ms"], t.generation_ms)
+        t.rate = positive_number(server, ["predicted_per_second"], t.rate)
+    }
+    let outer = item.field("usage") ?? std.json.Cursor.new("null")
+    if (outer.kind() ?? .Null) == .Null {
+        let .Ok(delta) = try item.field("delta") else { return }
+        let .Ok(usage) = try delta.field("usage") else { return }
+        outer = usage
+    }
+    if t.rate == 0.0 { t.rate = positive_number(outer, ["generation_tokens_per_second", "output_tokens_per_second"], 0.0) }
+    if t.generation_ms == 0.0 { t.generation_ms = positive_number(outer, ["generation_duration"], 0.0) * 1000.0 }
+    let tokens = outer.field("tokens") ?? outer
+    t.input = read_count(tokens, ["input_tokens", "prompt_tokens", "inputTokens"], t.input)
+    t.output = read_count(tokens, ["output_tokens", "completion_tokens", "outputTokens"], t.output)
+    t.total = read_count(tokens, ["total_tokens", "totalTokens"], t.total)
+}
+
+// Timestamp arrivals on the transport thread. The UI drains its queue on a
+// timer, which would quantize the result if timings were collected there.
+fn ReplyTiming.arrival(mut t: ReplyTiming, now: u64, chars: u64) {
+    if chars == 0 { return }
+    if t.windows == 0 { t.first_ns = now }
+    if t.windows == 0 || now.saturating_sub(t.window_ns) >= 40000000 {
+        t.window_ns = now
+        t.windows += 1
+    }
+    if t.windows == 1 { t.first_chars += chars }
+    t.chars += chars
+    t.chunks += 1
+    t.last_ns = now
+}
+
+fn ReplyTiming.span(t: ReplyTiming) -> f64 { t.last_ns.saturating_sub(t.first_ns).to_f64() / 1000000.0 }
+
+fn ReplyTiming.delivery(t: ReplyTiming) -> str {
+    if t.windows == 0 { return "No text" }
+    if t.windows == 1 { return "One batch" }
+    if t.windows >= 3 && t.span() >= 250.0 { "Streamed" } else { "Burst" }
+}
+
+fn ReplyTiming.visible(t: ReplyTiming) -> RateSample {
+    if t.windows < 3 || t.span() < 250.0 { return RateSample {} }
+    let tokens = if t.output == t.chunks.to_i64() && t.chunks == t.windows { (t.chunks - 1).to_f64() }
+        else { (t.chars - t.first_chars).to_f64() / 4.0 }
+    RateSample { tokens, ms: t.span(), estimated: true }
+}
+
+fn ReplyTiming.out_count(t: ReplyTiming) -> u64 {
+    if t.output >= 0 { t.output.to_u64() } else if t.server_tokens >= 0 { t.server_tokens.to_u64() } else { (t.chars + 3) / 4 }
+}
+
+fn ReplyTiming.sample(t: ReplyTiming) -> RateSample {
+    let tokens = if t.server_tokens >= 0 { t.server_tokens.to_f64() } else { t.out_count().to_f64() }
+    let estimated = t.estimated || t.output < 0
+    if tokens > 0.0 {
+        if t.rate > 0.0 { return RateSample { tokens, ms: 1000.0 * tokens / t.rate, estimated, server: true } }
+        if t.generation_ms > 0.0 && (t.server_tokens > 0 || t.output > 0) {
+            return RateSample { tokens, ms: t.generation_ms, estimated, server: true }
+        }
+    }
+    t.visible()
+}
+
+fn RateSample.add(mut total: RateSample, sample: RateSample) {
+    if sample.ms <= 0.0 || sample.tokens <= 0.0 { return }
+    total.ms += sample.ms
+    total.tokens += sample.tokens
+    total.estimated = total.estimated || sample.estimated
+}
+
+fn RateSample.display(s: RateSample) -> str {
+    if s.ms <= 0.0 || s.tokens <= 0.0 { return "— t/s" }
+    let prefix = if s.estimated { "~" } else { "" }
+    "$prefix${tenths(1000.0 * s.tokens / s.ms, false)} t/s"
+}
+
+fn prompt_stats(messages: str) -> (u64, u64) {
+    let rows = std.json.Cursor.new(messages)
+    let count: u64 = 0
+    let total: u64 = 0
+    while (rows.next_elem() ?? .None) is .Some(row) {
+        count += 1
+        total += wide(text_field(row, "content")).len() - 1
+    }
+    (total, count)
+}
+
+fn ChatMessage.in_count(m: ChatMessage) -> u64 {
+    if m.timing.input >= 0 { m.timing.input.to_u64() } else { (m.prompt_chars + 3) / 4 }
+}
+
+fn ChatMessage.latency(m: ChatMessage) -> str {
+    if m.timing.windows == 0 || m.started == 0 || m.timing.first_ns < m.started { return "—" }
+    "${(m.timing.first_ns - m.started) / 1000000} ms"
+}
+
+fn token_count(n: u64, estimated: bool) -> str { if estimated { "~$n" } else { "$n" } }
+
+fn ChatMessage.timing_text(m: ChatMessage) -> str {
+    let t = m.timing
+    let sample = t.sample()
+    let origin = if sample.server { "Server" } else if sample.ms > 0.0 { "Stream" } else { "Speed unavailable" }
+    let rate = if sample.ms > 0.0 { "$origin  ${sample.display()}" } else { origin.clone() }
+    if sample.server && t.visible().ms > 0.0 { rate.push("  ·  Visible  ${t.visible().display()}") }
+    let input = token_count(m.in_count(), t.input < 0)
+    let output = token_count(t.out_count(), t.output < 0 || t.estimated)
+    "$input in  ·  $output out  ·  ${t.delivery()}\nFirst text  ${m.latency()}  ·  Total  ${m.elapsed_ms} ms\n$rate"
+}
+
+test "worker timestamps group arrivals and ignore first text delay, short bursts and the first batch" {
+    let t = ReplyTiming {}
+    t.arrival(5000000000, 8)
+    t.arrival(5010000000, 12)
+    assert t.windows == 1 && t.sample().ms == 0.0
+    t.arrival(5100000000, 12)
+    assert t.delivery() == "Burst" && t.sample().ms == 0.0
+    t.arrival(5500000000, 8)
+    assert t.delivery() == "Streamed" && t.sample().display() == "~10.0 t/s"
+    assert t.first_chars == 20 && t.chars == 40
+    let m = ChatMessage { role: "assistant", content: "", started: 1000000000, timing: t.clone() }
+    assert m.latency() == "4000 ms"
+    let single = ReplyTiming { output: 3 }
+    for ms in [0u64, 75, 250] { single.arrival(ms * 1000000, 22) }
+    assert single.visible().display() == "~8.0 t/s"
+}
+
+test "use server generation timing, combine by active time and preserve split usage counters" {
+    let t = ReplyTiming {}
+    t.observe(std.json.Cursor.new("{\"timings\":{\"predicted_n\":100,\"predicted_ms\":2000},\"usage\":{\"prompt_tokens\":16}}"))
+    t.observe(std.json.Cursor.new("{\"usage\":{\"completion_tokens\":100}}"))
+    assert t.input == 16 && t.output == 100 && t.sample().display() == "50.0 t/s"
+    let total = t.sample()
+    let cohere = ReplyTiming {}
+    cohere.observe(std.json.Cursor.new("{\"delta\":{\"usage\":{\"tokens\":{\"input_tokens\":0,\"output_tokens\":20},\"generation_duration\":0.5}}}"))
+    assert cohere.input == 0 && cohere.sample().display() == "40.0 t/s"
+    total.add(cohere.sample())
+    total.add(RateSample {})
+    assert total.display() == "48.0 t/s"
+    t.observe(std.json.Cursor.new("{\"timings\":{\"predicted_per_second\":32.5,\"token_count_source\":\"estimated\"}}"))
+    assert t.sample().display() == "~32.5 t/s"
+    t.observe(std.json.Cursor.new("{\"usage\":{\"input_tokens\":99999999999999,\"output_tokens\":-10}}"))
+    assert t.input == 16 && t.output == 100
+}

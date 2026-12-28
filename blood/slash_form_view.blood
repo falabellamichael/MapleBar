@@ -1,0 +1,183 @@
+namespace maple
+
+fn ArgumentForm.close_boxes(mut form: ArgumentForm) needs { Win } {
+    for h in form.boxes { if h != 0 { let _ = Win.destroy(h) } }
+    form.boxes.clear()
+}
+
+fn ArgumentForm.capture(mut form: ArgumentForm) -> bool needs { Win } {
+    for i in 0..form.boxes.len() {
+        let h = form.boxes[i]
+        let value = read_field(h)
+        if h == 0 || value.is_empty() && Win.text_size(h) > 0 {
+            form.error = "Check the text in this field."
+            return false
+        }
+        form.values.insert(form.rules[form.first + i].name.clone(), move value)
+    }
+    true
+}
+
+fn form_capacity(height: i32) -> u64 {
+    std.num.clamp((height - 258) / 70, 1i32, 6i32).to_u64()
+}
+
+fn FieldRule.multiline(rule: FieldRule) -> bool {
+    rule.kind == "array" || rule.kind == "object" || rule.name == "text" || rule.name == "body" || rule.name == "description" || rule.name == "command"
+}
+
+fn ArgumentForm.bounds(form: ArgumentForm, width: i32, height: i32, row: u64) -> Rect {
+    let n = std.num.min(form_capacity(height), form.rules.len() - form.first)
+    let top = 171 + row.to_i32() * 70
+    // Give multi-line scripts room while leaving their directory visible.
+    if form.entry.tool == "pc_powershell" && n == 2 {
+        let extra = std.num.clamp(height - 390, 0i32, 146i32)
+        if row == 1 { top += extra }
+        return Rect { l: 33, t: top, r: width - 33, b: top + 24 + if row == 0 { extra } else { 0 } }
+    }
+    let last = row + 1 == n
+    let bottom = if last && form.rules[form.first + row].multiline() { std.num.min(height - 122, top + 160) } else { top + 24 }
+    Rect { l: 33, t: top, r: width - 33, b: bottom }
+}
+
+fn position_input(h: u64, bounds: Rect, p: Palette, dpi: u32) needs { Win } {
+    field_colors(h, p)
+    let _ = Win.position(h, 0, px(bounds.l, dpi), px(bounds.t, dpi), px(bounds.width(), dpi), px(bounds.height(), dpi), 0x0054)
+}
+
+fn Desktop.show_arguments(mut app: Desktop, height: i32, dpi: u32) needs { Win } {
+    let width = app.panel.width
+    let n = std.num.min(form_capacity(height), app.chats.form.rules.len() - app.chats.form.first)
+    if n != app.chats.form.boxes.len() {
+        if !app.chats.form.capture() { return }
+        app.chats.form.close_boxes()
+    }
+    for i in 0..n {
+        let rect = app.chats.form.bounds(width, height, i)
+        if i >= app.chats.form.boxes.len() {
+            let rule = app.chats.form.rules[app.chats.form.first + i]
+            let h = edit_field(app.panel.window, app.chats.font, dpi, rect, 11000, rule.multiline())
+            let value = app.chats.form.values.get(rule.name) ?? ""
+            if h == 0 || Win.set_text(h, wide(value)) == 0 {
+                if h != 0 { let _ = Win.destroy(h) }
+                app.close_sheet()
+                app.chats.notice = "Could not open the tool fields."
+                return
+            }
+            app.chats.form.boxes.push(h)
+        }
+        position_input(app.chats.form.boxes[i], rect, palette(app.options.theme()), dpi)
+    }
+}
+
+fn Desktop.form_page(mut app: Desktop, forward: bool) needs { Win } {
+    let count = form_capacity(logical(app.panel.surface.height, app.panel.surface.dpi))
+    let start = app.chats.form.first
+    let next = if forward { start + count } else { start.saturating_sub(count) }
+    if next == start || next >= app.chats.form.rules.len() || !app.chats.form.capture() { return }
+    app.chats.form.close_boxes()
+    app.chats.form.first = next
+    app.panel.active = true
+    app.dirty = true
+}
+
+fn Desktop.submit_arguments(mut app: Desktop) needs { Win } {
+    if app.chats.sheet.kind != .ToolForm || app.chats.busy() { return }
+    let id = app.chats.active.to_u64()
+    app.dirty = true
+    if app.chats.form.revision != app.chats.threads[id].tool_revision {
+        app.chats.form.error = "Tools changed. Reopen this command."
+        return
+    }
+    if !app.chats.form.capture() { return }
+    app.chats.form.error = ""
+    let (action, issue) = app.chats.form.bind(app.chats.threads[id].tools)
+    if !issue.is_empty() { app.chats.form.error = move issue; return }
+    let auto = app.options.yolo && !app.chats.form.confirm
+    if app.chats.form.inline {
+        app.chats.threads[id].draft = ""
+        let _ = Win.set_text(app.chats.input, wide(""))
+    }
+    app.close_sheet()
+    app.chats.threads[id].begin_turn(.Direct, auto)
+    app.chats.threads[id].proposal = move action
+    app.new_proposal()
+}
+
+fn Desktop.form_input(mut app: Desktop, m: Message) -> bool needs { Win, Shell } {
+    if app.chats.sheet.kind != .ToolForm { return false }
+    let panel = m.window == app.panel.window
+    if panel && m.id != 0x100 || !panel && !app.chats.form.boxes.contains(m.window) { return false }
+    if m.id == 0x100 {
+        if m.w == 27 { app.close_sheet(); return true }
+        if m.w == 33 || m.w == 34 { app.form_page(m.w == 34); return true }
+        if m.w == 13 && (panel || Shell.key_state(17) < 0) { app.submit_arguments(); return true }
+        let n = app.chats.form.boxes.len()
+        for i in 0..n {
+            if m.window != app.chats.form.boxes[i] { continue }
+            if m.w == 9 {
+                let next = if Shell.key_state(16) < 0 { (i + n - 1) % n } else { (i + 1) % n }
+                let _ = Shell.focus(app.chats.form.boxes[next])
+                return true
+            }
+            if m.w == 13 && !app.chats.form.rules[app.chats.form.first + i].multiline() {
+                if i + 1 < n { let _ = Shell.focus(app.chats.form.boxes[i + 1]) }
+                else if app.chats.form.first + n < app.chats.form.rules.len() { app.form_page(true) }
+                else { app.submit_arguments() }
+                return true
+            }
+        }
+    }
+    if panel { return false }
+    let _ = Win.translate(m)
+    let _ = Win.dispatch(m)
+    true
+}
+
+fn Desktop.form_mouse(mut app: Desktop, msg: u32, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    if msg != 0x202 { return }
+    if y >= 64 && y < 104 && x >= w - 83 && x < w - 18 { app.close_sheet() }
+    else if y >= h - 120 && y < h - 90 && x >= w - 130 && x < w - 18 { app.form_page(x >= w - 74) }
+    else if y >= h - 58 && y < h - 19 {
+        if x >= w - 190 && x < w - 19 { app.submit_arguments() }
+        else if x >= 19 && x < w - 200 { app.close_sheet() }
+    }
+}
+
+fn draw_arguments(c: Canvas, p: Palette, form: ArgumentForm, yolo: bool) needs { Gdi } {
+    let d = c.dpi
+    let w = logical(c.width, d)
+    let h = logical(c.height, d)
+    let n = std.num.min(form_capacity(h), form.rules.len() - form.first)
+    c.label(scaled(21, 64, w - 83, 102, d), "/${form.entry.path}", p.text, 17, 0, true)
+    c.label(scaled(w - 83, 64, w - 22, 102, d), "Close", p.accent, 12, 2)
+    c.label(scaled(22, 99, w - 23, 127, d), form.entry.hint, p.soft, 12, 0, false, false)
+    for i in 0..n {
+        let rule = form.rules[form.first + i]
+        let r = form.bounds(w, h, i)
+        let label = if rule.required { "${rule.name} *" } else { rule.name.clone() }
+        let help = if rule.kind == "string" && rule.description.is_empty() && rule.choices.is_empty() {
+            if rule.required { "Required" } else { "Optional" }
+        } else { rule.help() }
+        c.label(scaled(23, r.t - 34, w / 2, r.t - 9, d), label, p.text, 13, 0)
+        c.label(scaled(w / 2, r.t - 34, w - 23, r.t - 9, d), help, p.soft, 12, 2, false, false)
+        c.rounded(22, r.t - 6, w - 22, r.b + 6, 8, p.stroke)
+        c.rounded(23, r.t - 5, w - 23, r.b + 5, 7, p.well)
+    }
+    if n == 0 { c.label(scaled(22, 147, w - 22, 177, d), "No arguments needed.", p.text, 13, 0) }
+    if n < form.rules.len() {
+        let range = "${form.first + 1}–${form.first + n} of ${form.rules.len()}"
+        c.label(scaled(22, h - 120, w - 144, h - 90, d), range, p.soft, 12, 0)
+        if form.first > 0 { c.label(scaled(w - 130, h - 120, w - 74, h - 90, d), "Prev", p.accent, 12, 1) }
+        if form.first + n < form.rules.len() { c.label(scaled(w - 74, h - 120, w - 19, h - 90, d), "Next", p.accent, 12, 1) }
+    }
+    let review = form.confirm || !yolo
+    let note = if form.entry.tool == "pc_window" { "Choose one app name or PID." }
+        else if review { "Check the arguments before approval." } else { "YOLO is on. This runs immediately." }
+    c.label(scaled(22, h - 90, w - 22, h - 61, d), if form.error.is_empty() { note } else { form.error.clone() },
+        if form.error.is_empty() { p.soft } else { p.accent }, 12, 0)
+    c.rounded(19, h - 58, w - 200, h - 19, 8, p.well)
+    c.label(scaled(19, h - 58, w - 200, h - 19, d), "Cancel", p.text, 13, 1)
+    c.rounded(w - 190, h - 58, w - 19, h - 19, 8, p.accent)
+    c.label(scaled(w - 190, h - 58, w - 19, h - 19, d), if review { "Review action" } else { "Run tool" }, p.panel, 13, 1)
+}

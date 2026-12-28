@@ -1,0 +1,238 @@
+namespace maple
+
+@repr(C)
+struct Ram {
+    length: u32 = 64, load: u32 = 0, total: u64 = 0, available: u64 = 0,
+    pages: u64 = 0, free_pages: u64 = 0, address: u64 = 0, free_address: u64 = 0, extended: u64 = 0
+}
+@repr(C)
+struct Counter { status: u32 = 0, value: f64 = 0.0 }
+
+shareable extern service Meters {
+    fn listeners(@ptr mut data: [u8], mut size: Number, sort: i32, family: u32, kind: i32, reserved: u32) -> u32 = "GetExtendedTcpTable";
+    fn working_set(handle: u64, @ptr mut counters: [u8], size: u32) -> i32 = "K32GetProcessMemoryInfo";
+    fn times(mut idle: FileTime, mut kernel: FileTime, mut user: FileTime) -> i32 = "GetSystemTimes";
+    fn memory(mut ram: Ram) -> i32 = "GlobalMemoryStatusEx";
+    fn open(source: u64, context: u64, mut query: Handle) -> u32 = "PdhOpenQueryW";
+    fn add(query: u64, @ptr path: [u16], context: u64, mut counter: Handle) -> u32 = "PdhAddEnglishCounterW";
+    fn collect(query: u64) -> u32 = "PdhCollectQueryData";
+    fn close(query: u64) -> u32 = "PdhCloseQuery";
+    fn single(counter: u64, format: u32, kind: u64, mut item: Counter) -> u32 = "PdhGetFormattedCounterValue";
+    fn many(counter: u64, format: u32, mut size: Number, mut count: Number,
+        @ptr mut buffer: [u8]) -> u32 = "PdhGetFormattedCounterArrayW";
+    fn address(@ptr buffer: [u8], first: i32, n: u64) -> u64 = "memchr";
+    fn interfaces(mut table: Handle) -> u32 = "GetIfTable2";
+    fn free(table: u64) = "FreeMibTable";
+    fn copy(@ptr mut dest: [u8], source: u64, n: u64) = "RtlMoveMemory";
+    fn value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64,
+        @ptr mut bytes: [u8], mut n: Number) -> i32 = "RegGetValueW";
+}
+
+@derive(Copy)
+struct Traffic { down: u64, up: u64 }
+struct Metrics {
+    started: bool = false, query: u64 = 0, idle: u64 = 0, read: u64 = 0, write: u64 = 0,
+    gpu: u64 = 0, video: u64 = 0, buffer: Vec<u8> = [], old_idle: u64 = 0, old_total: u64 = 0,
+    last: Map<u64, Traffic> = [], nanos: u64 = 0, adapter: str = "Offline",
+    cpu_name: str = "Processor", gpu_name: str = "Graphics", capacity: u64 = 0
+}
+
+priv fn utf16_field(data: [u8], offset: u64, limit: u64) -> str {
+    let units: Vec<u16> = []
+    let pos = offset
+    while pos + 2 <= limit {
+        let unit = std.bytes.load_u16_le(data, pos)
+        if unit == 0 { return std.sys.utf16_slice_to_utf8(units) ?? "" }
+        units.push(unit)
+        pos += 2
+    }
+    ""
+}
+
+priv fn property(key: str, name: str) -> str needs { Meters } {
+    let data = Vec.filled<u8>(2048, 0)
+    let n = Number { value: 2048 }
+    if Meters.value(0xffffffff80000002, wide(key), wide(name), 2, 0, mut data, mut n) != 0 { return "" }
+    std.text.trim(utf16_field(data, 0, n.value.to_u64()))
+}
+
+fn Metrics.identify(mut m: Metrics) needs { Meters } {
+    let cpu = property("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString")
+    if !cpu.is_empty() { m.cpu_name = move cpu }
+    let base = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\00"
+    for i in 0..100 {
+        let key = "$base${two(i.to_u16())}"
+        let data = Vec.filled<u8>(8, 0)
+        let n = Number { value: 8 }
+        if Meters.value(0xffffffff80000002, wide(key), wide("HardwareInformation.qwMemorySize"), 64,
+            0, mut data, mut n) != 0 || n.value != 8 { continue }
+        let size = std.bytes.load_u64_le(data, 0)
+        if size <= m.capacity { continue }
+        let name = property(key, "DriverDesc")
+        if name.is_empty() { continue }
+        m.gpu_name = move name
+        m.capacity = size
+    }
+}
+
+priv fn add_counter(query: u64, path: str) -> u64 needs { Meters } {
+    let h = Handle {}
+    if Meters.add(query, wide(path), 0, mut h) == 0 { h.value } else { 0 }
+}
+
+fn Metrics.start(mut m: Metrics) needs { Meters } {
+    m.started = true
+    m.identify()
+    let h = Handle {}
+    if Meters.open(0, 0, mut h) != 0 { return }
+    m.query = h.value
+    m.idle = add_counter(h.value, "\\PhysicalDisk(_Total)\\% Idle Time")
+    m.read = add_counter(h.value, "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec")
+    m.write = add_counter(h.value, "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec")
+    m.gpu = add_counter(h.value, "\\GPU Engine(*)\\Utilization Percentage")
+    m.video = add_counter(h.value, "\\GPU Adapter Memory(*)\\Dedicated Usage")
+    m.buffer = Vec.filled<u8>(65536, 0)
+}
+
+fn Metrics.close(mut m: Metrics) needs { Meters } {
+    if m.query != 0 { let _ = Meters.close(m.query) }
+    m.query = 0
+    m.started = false
+}
+
+priv fn single_counter(h: u64) -> f64 needs { Meters } {
+    let c = Counter {}
+    if h != 0 && Meters.single(h, 0x8200, 0, mut c) == 0 && c.status <= 1 { return c.value }
+    std.f64.NAN
+}
+
+// A PDH_FMT_COUNTERVALUE_ITEM_W occupies 24 bytes on Windows x64. Names point
+// inside this buffer. Decode by checked offsets while the allocation is stable.
+priv fn busiest(data: [u8], start: u64, count: u64, engine: bool) -> f64 {
+    if count > data.len() / 24 { return std.f64.NAN }
+    let peak = std.f64.NAN
+    let totals: Map<str, f64> = []
+    for i in 0..count {
+        let at = i * 24
+        if std.bytes.load_u32_le(data, at + 8) > 1 { continue }
+        let n = std.f64.from_bits(std.bytes.load_u64_le(data, at + 16))
+        if !n.is_finite() { continue }
+        if !peak.is_finite() { peak = 0.0 }
+        if n <= 0.0 { continue }
+        if engine {
+            let addr = std.bytes.load_u64_le(data, at)
+            if addr < start || addr - start >= data.len() || (addr - start) % 2 != 0 { continue }
+            let name = std.text.ascii_lower_str(utf16_field(data, addr - start, data.len()))
+            let index = std.text.find(name, "luid_") ?? name.len()
+            if index == name.len() { continue }
+            let key = name[index..]
+            n += totals.get(key) ?? 0.0
+            totals.insert_str_view(key, n)
+        }
+        peak = std.f64.max(peak, n)
+    }
+    if engine && peak > 100.0 { 100.0 } else { peak }
+}
+
+fn counter_rows(h: u64, mut data: Vec<u8>) -> (u64, u64) needs { Meters } {
+    if h == 0 { return (0, 0) }
+    for _ in 0..3 {
+        let bytes = Number { value: data.len().to_u32() }
+        let n = Number {}
+        let status = Meters.many(h, 0x8200, mut bytes, mut n, mut data)
+        let size = bytes.value.to_u64()
+        if status == 0x800007d2 && size > 0 && size <= 16777216 {
+            data.resize_u8(std.num.min(size + 8192, 16777216), 0)
+            continue
+        }
+        if status != 0 || size > data.len() || size == 0 { break }
+        return (size, n.value.to_u64())
+    }
+    (0, 0)
+}
+
+priv fn many_counters(h: u64, engine: bool, mut data: Vec<u8>) -> f64 needs { Meters } {
+    let (size, count) = counter_rows(h, mut data)
+    if size == 0 { return std.f64.NAN }
+    let start = Meters.address(data, data[0].to_i32(), 1)
+    busiest(data[..size], start, count, engine)
+}
+
+priv fn physical(kind: u32, description: str) -> bool {
+    if kind != 6 && kind != 71 && kind != 117 && kind != 62 && kind != 69 { return false }
+    let s = std.text.ascii_lower_str(description)
+    for word in ["virtual", "wireguard", "vpn", "wan miniport", "loopback", "tailscale", "wfp ",
+        "filter", "packet scheduler", "tap-windows", "vmware", "hyper-v"] {
+        if std.text.contains(s, word) { return false }
+    }
+    true
+}
+
+fn Metrics.network(mut m: Metrics, now: u64) -> (f64, f64) needs { Meters } {
+    let ptr = Handle {}
+    if Meters.interfaces(mut ptr) != 0 || ptr.value == 0 { return (std.f64.NAN, std.f64.NAN) }
+    defer Meters.free(ptr.value)
+    // SDK netioapi.h, Windows x64. The OS owns the table until FreeMibTable.
+    let row = Vec.filled<u8>(1352, 0)
+    Meters.copy(mut row, ptr.value, 4)
+    let count = std.bytes.load_u32_le(row, 0).to_u64()
+    if count > 65536 { return (std.f64.NAN, std.f64.NAN) }
+    let next: Map<u64, Traffic> = []
+    let names: Vec<str> = []
+    let down: u64 = 0
+    let up: u64 = 0
+    for i in 0..count {
+        Meters.copy(mut row, ptr.value + 8 + i * 1352, 1352)
+        if std.bytes.load_u32_le(row, 1156) != 1 ||
+            !physical(std.bytes.load_u32_le(row, 1128), utf16_field(row, 542, 1056)) { continue }
+        names.push(utf16_field(row, 28, 542))
+        let key = std.bytes.load_u64_le(row, 0)
+        let value = Traffic { down: std.bytes.load_u64_le(row, 1208), up: std.bytes.load_u64_le(row, 1280) }
+        if m.last.get_cloned(key) is .Some(prev) {
+            down += value.down.saturating_sub(prev.down)
+            up += value.up.saturating_sub(prev.up)
+        }
+        next.insert(key, value)
+    }
+    m.last = move next
+    m.adapter = if names.is_empty() { "Offline" } else { std.text.join(names, " + ") }
+    let dt = now.saturating_sub(m.nanos).to_f64() / 1000000000.0
+    m.nanos = now
+    if dt <= 0.0 { return (0.0, 0.0) }
+    (down.to_f64() / dt, up.to_f64() / dt)
+}
+
+fn Metrics.sample(mut m: Metrics) -> Sample needs { Meters } {
+    if !m.started { m.start() }
+    let s = Sample {}
+    let memory = Ram {}
+    if Meters.memory(mut memory) != 0 && memory.total > 0 {
+        s.used = memory.total.saturating_sub(memory.available).to_f64()
+        s.total = memory.total.to_f64()
+        s.ram = s.used * 100.0 / s.total
+    }
+    let idle = FileTime {}
+    let kernel = FileTime {}
+    let user = FileTime {}
+    if Meters.times(mut idle, mut kernel, mut user) != 0 {
+        let total = kernel.value + user.value
+        if m.old_total != 0 && total > m.old_total {
+            let pct = 100.0 * idle.value.saturating_sub(m.old_idle).to_f64() / (total - m.old_total).to_f64()
+            s.cpu = std.f64.max(0.0, 100.0 - pct)
+        }
+        m.old_idle = idle.value
+        m.old_total = total
+    }
+    let (down, up) = m.network(std.perf.now_ns())
+    s.down = down
+    s.up = up
+    if m.query != 0 && Meters.collect(m.query) == 0 {
+        let x = single_counter(m.idle)
+        if x.is_finite() { s.disk = std.f64.max(0.0, std.f64.min(100.0, 100.0 - x)) }
+        s.read = single_counter(m.read)
+        s.write = single_counter(m.write)
+        s.gpu = many_counters(m.gpu, true, mut m.buffer)
+        s.video = many_counters(m.video, false, mut m.buffer)
+    }
+    s
+}

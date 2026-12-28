@@ -1,0 +1,192 @@
+namespace maple
+
+// Windows x64 ABI. Handles and the two message parameters are pointer-sized.
+@repr(C)
+struct WindowClass {
+    size: u32 = 80, style: u32 = 8, procedure: u64, class_extra: i32 = 0,
+    window_extra: i32 = 0, instance: u64, icon: u64 = 0, cursor: u64,
+    background: u64 = 0, menu_name: u64 = 0, name: u64, small_icon: u64 = 0
+}
+@repr(C)
+struct Message {
+    window: u64 = 0, id: u32 = 0, w: u64 = 0, l: u64 = 0, time: u32 = 0,
+    x: i32 = 0, y: i32 = 0, internal: u32 = 0
+}
+@repr(C)
+struct PaintData {
+    dc: u64 = 0, erase: i32 = 0, dirty: Rect = Rect {}, restore: i32 = 0,
+    update: i32 = 0, reserved_a: u64 = 0, reserved_b: u64 = 0,
+    reserved_c: u64 = 0, reserved_d: u64 = 0
+}
+@repr(C)
+struct Display {
+    size: u32 = 40, screen: Rect = Rect {}, work: Rect = Rect {}, flags: u32 = 0
+}
+@repr(C)
+struct BarData {
+    size: u32 = 48, window: u64, callback: u32, side: u32, area: Rect = Rect {}, param: u64 = 0
+}
+@repr(C)
+struct LocalTime {
+    year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0,
+    hour: u16 = 0, minute: u16 = 0, second: u16 = 0, millis: u16 = 0
+}
+
+extern service Win {
+    fn pick_file(mut dialog: FileDialog) -> i32 = "GetOpenFileNameW";
+    fn save_file(mut dialog: FileDialog) -> i32 = "GetSaveFileNameW";
+    fn folder(dialog: FolderDialog) -> u64 = "SHBrowseForFolderW";
+    fn folder_path(id: u64, @ptr mut path: [u16], n: u32, flags: u32) -> i32 = "SHGetPathFromIDListEx";
+    fn task_free(p: u64) = "CoTaskMemFree";
+    fn initialize_com(p: u64, flags: u32) -> i32 = "CoInitializeEx";
+    fn close_com() = "CoUninitialize";
+    fn clip_open(owner: u64) -> i32 = "OpenClipboard";
+    fn clip_empty() -> i32 = "EmptyClipboard";
+    fn clip_set(kind: u32, data: u64) -> u64 = "SetClipboardData";
+    fn clip_get(kind: u32) -> u64 = "GetClipboardData";
+    fn clip_close() -> i32 = "CloseClipboard";
+    fn allocate(flags: u32, n: u64) -> u64 = "GlobalAlloc";
+    fn lock(h: u64) -> u64 = "GlobalLock";
+    fn unlock(h: u64) -> i32 = "GlobalUnlock";
+    fn block_size(h: u64) -> u64 = "GlobalSize";
+    fn free(h: u64) -> u64 = "GlobalFree";
+    fn copy_wide(@ptr mut target: [u16], source: u64, n: u64) = "RtlMoveMemory";
+    fn put_wide(target: u64, @ptr source: [u16], n: u64) -> u64 = "memcpy";
+    @c_symbol("maple_window_proc")
+    fn procedure() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn dpi_mode(mode: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn set_text(h: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW";
+    fn text_size(h: u64) -> i32 = "GetWindowTextLengthW";
+    fn property(h: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
+    fn clear_property(h: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
+    fn text(h: u64, @ptr mut data: [u16], n: i32) -> i32 = "GetWindowTextW";
+    fn send(h: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW";
+    fn selection(h: u64, msg: u32, mut start: Number, mut end: Number) -> u64 = "SendMessageW";
+    fn reset_event(h: u64) -> i32 = "ResetEvent";
+    fn enable(h: u64, enabled: i32) -> i32 = "EnableWindow";
+    fn this_process() -> u64 = "GetCurrentProcess";
+    fn resources(h: u64, flag: u32) -> u32 = "GetGuiResources";
+    fn alert(h: u64, @ptr text: [u16], @ptr caption: [u16], flags: u32) -> i32 = "MessageBoxW";
+    fn find_char(@ptr text: [u16], ch: u16) -> u64 = "wcschr";
+    fn arrow(instance: u64, id: u64) -> u64 = "LoadCursorW";
+    fn register(info: WindowClass) -> u16 = "RegisterClassExW";
+    fn create(ex: u32, class_id: u64, @ptr title: [u16], style: u32,
+        x: i32, y: i32, width: i32, height: i32, parent: u64,
+        menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn destroy(h: u64) -> i32 = "DestroyWindow";
+    fn show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn position(h: u64, after: i64, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn rect(h: u64, mut r: Rect) -> i32 = "GetWindowRect";
+    fn client(h: u64, mut r: Rect) -> i32 = "GetClientRect";
+    fn dpi(h: u64) -> u32 = "GetDpiForWindow";
+    fn get(mut m: Message, window: u64, low: u32, high: u32) -> i32 = "GetMessageW";
+    fn translate(m: Message) -> i32 = "TranslateMessage";
+    fn dispatch(m: Message) -> u64 = "DispatchMessageW";
+    fn post(h: u64, id: u32, w: u64, l: u64) -> i32 = "PostMessageW";
+    fn default_proc(h: u64, id: u32, w: u64, l: u64) -> u64 = "DefWindowProcW";
+    fn timer(h: u64, id: u64, ms: u32, proc_addr: u64) -> u64 = "SetTimer";
+    fn stop_timer(h: u64, id: u64) -> i32 = "KillTimer";
+    fn hotkey(h: u64, id: i32, modifiers: u32, key: u32) -> i32 = "RegisterHotKey";
+    fn unhook(h: u64, id: i32) -> i32 = "UnregisterHotKey";
+    fn message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn appbar(msg: u32, mut data: BarData) -> u64 = "SHAppBarMessage";
+    fn monitor(point: u64, flags: u32) -> u64 = "MonitorFromPoint";
+    fn display(monitor: u64, mut info: Display) -> i32 = "GetMonitorInfoW";
+    fn error() -> u32 = "GetLastError";
+    fn mutex(attr: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn event(attr: u64, manual: i32, initial: i32, @ptr name: [u16]) -> u64 = "CreateEventW";
+    fn open_event(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenEventW";
+    fn signal(handle: u64) -> i32 = "SetEvent";
+    fn wait(handle: u64, millis: u32) -> u32 = "WaitForSingleObject";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn clock(mut data: LocalTime) = "GetLocalTime";
+    fn get_long(h: u64, key: i32) -> u64 = "GetWindowLongPtrW";
+    fn set_long(h: u64, key: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn invalidate(h: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect";
+    fn invalidate_area(h: u64, rect: Rect, erase: i32) -> i32 = "InvalidateRect";
+    fn client_effects(action: u32, param: u32, mut value: Number, flags: u32) -> i32 = "SystemParametersInfoW";
+    fn begin(h: u64, mut data: PaintData) -> u64 = "BeginPaint";
+    fn end(h: u64, data: PaintData) -> i32 = "EndPaint";
+    fn blit(dc: u64, x: i32, y: i32, width: i32, height: i32,
+        src: u64, sx: i32, sy: i32, op: u32) -> i32 = "BitBlt";
+}
+
+fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+const EVENT_CLOSE: u32 = 0x8001
+const EVENT_SHELL: u32 = 0x8002
+const EVENT_MOVE: u32 = 0x8003
+const EVENT_FOREGROUND: u32 = 0x8004
+const EVENT_CAPTURE_LOST: u32 = 0x8005
+const USER_DATA: i32 = -21
+
+// Keep application state in the owner loop. Synchronous Windows notifications
+// may re-enter us during SHAppBarMessage. Only the GDI handle crosses that boundary.
+@c_fn("maple_window_proc")
+priv fn window_proc(h: u64, id: u32, w: u64, l: u64) -> u64 {
+    provide { Win, Gdi } {
+        if (id == 0x0133 || id == 0x0138) && l != 0 {
+            let colors = Win.get_long(l, USER_DATA)
+            if colors != 0 {
+                let bg = (colors & 0xffffff).to_u32()
+                let _ = Gdi.color(w, (colors >> 32).to_u32())
+                let _ = Gdi.background(w, bg)
+                let _ = Gdi.brush_color(w, bg)
+                return Gdi.stock(18)
+            }
+        }
+        if id == 0x000f {
+            let paint = PaintData {}
+            let dc = Win.begin(h, mut paint)
+            let source = Win.get_long(h, USER_DATA)
+            let r = paint.dirty
+            if dc != 0 && source != 0 && r.width() > 0 && r.height() > 0 {
+                let _ = Win.blit(dc, r.l, r.t, r.width(), r.height(), source, r.l, r.t, 0x00cc0020)
+            }
+            let _ = Win.end(h, paint)
+            return 0
+        }
+        if id == 0x0014 { return 1 }
+        if id == 0x0215 { let _ = Win.post(h, EVENT_CAPTURE_LOST, 0, 0) }
+        if id == 0x0010 {
+            let _ = Win.post(h, EVENT_CLOSE, 0, 0)
+            return 0
+        }
+        if id >= 0xc000 && id <= 0xffff {
+            let _ = Win.post(h, EVENT_SHELL, id.to_u64(), w)
+        }
+        if id == 0x007e || id == 0x02e0 || (id == 0x001a && w == 0x002f) {
+            let _ = Win.post(h, EVENT_MOVE, 0, 0)
+        }
+        if id == 0x0006 || id == 0x0047 {
+            let _ = Win.post(h, EVENT_FOREGROUND, id.to_u64(), w)
+        }
+        Win.default_proc(h, id, w, l)
+    }
+}
+
+fn register_windows() -> u64 needs { Win } {
+
+    let name = wide("MapleBar.Blood.Desktop")
+    let wc = WindowClass {
+        procedure: Win.procedure().raw(), instance: Win.module(0),
+        // wcschr returns the address of the first unit for this nonempty name.
+        cursor: Win.arrow(0, 32512), name: Win.find_char(name, name[0])
+    }
+    let atom = Win.register(wc)
+    keep_name(name)
+    atom.to_u64()
+}
+
+priv fn keep_name(_units: Vec<u16>) {}
+
+fn new_window(atom: u64, title: str, parent: u64) -> u64 needs { Win } {
+    Win.create(0x80, atom, wide(title), 0x82000000, 0, 0, 1, 1, parent, 0, Win.module(0), 0)
+}
+
+fn display() -> Display needs { Win } {
+    let info = Display {}
+    let _ = Win.display(Win.monitor(0, 1), mut info)
+    move info
+}

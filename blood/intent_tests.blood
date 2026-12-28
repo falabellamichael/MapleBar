@@ -1,0 +1,105 @@
+namespace maple
+
+test "only a unique complete list reader with both safety annotations can bypass a generation" {
+    let yes = "{\"readOnlyHint\":true,\"destructiveHint\":false}"
+    let data = "{\"result\":{\"tools\":[{\"name\":\"vivaldi_list_tabs\",\"annotations\":$yes},{\"name\":\"edge_list_tabs\",\"annotations\":$yes}]}}"
+    let tools = bridge_catalog(data)?
+    let run = ToolRun { tools: tools.clone() }
+    assert run.recognize("Show my open browser tabs") && run.focus == "vivaldi_list_tabs" && run.single
+    let tabs = ToolRun { tools: tools.clone() }
+    assert tabs.recognize("What tabs are open in Vivaldi?") && tabs.focus == "vivaldi_list_tabs"
+    let other = ToolRun { tools: tools.clone() }
+    assert other.recognize("Please list my Edge browser tabs!") && other.focus == "edge_list_tabs"
+    for s in ["list my tabs", "list my Edge tabs and open one", "show Edge tabs right now",
+        "explain how to list Vivaldi tabs", "don't check my Edge tabs", "show my Edge tabs\nnow"] {
+        let task = ToolRun { tools: tools.clone() }
+        assert !task.recognize(s)
+    }
+    for flag in ["{}", "{\"readOnlyHint\":true}", "{\"readOnlyHint\":true,\"destructiveHint\":true}", "{\"readOnlyHint\":\"true\",\"destructiveHint\":false}"] {
+        let list = bridge_catalog(data.replace(yes, flag))?
+        assert listed_reader("list edge tabs", list).is_empty()
+    }
+    let ambiguous = tools.clone()
+    ambiguous.push(ToolSpec { name: "edge_tabs_list", read_only: true })
+    assert listed_reader("list edge tabs", ambiguous).is_empty()
+    assert listed_reader("list edge tabs", [ToolSpec { name: "edge_list_tabs", fields: ["filter"], read_only: true }]).is_empty()
+}
+
+test "simple current PC requests limit the model to one reader while ordinary writing has no call requirement" {
+    for prompt in ["send me a PC health review", "Give me a quick PC health check", "How is my PC doing?",
+        "What's my CPU usage right now?", "show me the health of my computer", "Check my PC status"] {
+        let c = Chat { tools: pc_tools() }
+        c.begin_turn(.Model, true)
+        assert !c.run.recognize(prompt)
+        assert c.run.needs_call && c.choices(false).len() == 1 && c.choices(false)[0].name == "pc_status"
+        assert c.choices(true).is_empty()
+    }
+    for prompt in ["Why is the sky blue?", "Explain what a benchmark is", "What is a GPU?", "Write a note about my calendar",
+        "How do I check my inbox?", "Do not check my notes", "Say 'run a PC benchmark'", "A story\nrun a PC benchmark"] {
+        let task = ToolRun { tools: pc_tools() }
+        assert !task.recognize(prompt) && !task.needs_call && task.focus.is_empty()
+    }
+    let multi = ToolRun { tools: pc_tools() }
+    assert !multi.recognize("Check my PC and list my apps") && multi.needs_call && multi.focus.is_empty()
+}
+
+test "promises and fabricated completions never substitute for an action" {
+    let action = ToolRun { needs_call: true }
+    for response in ["Done.", "Your operation is underway.", "I've sent that.", "The result is 801.",
+        "Here are the tabs. I don't have access to the rest.", "Starting the job now. Anything else?"] {
+        assert action.missing_call(response, false)
+    }
+    assert !action.missing_call("Which account should I check?", false)
+    assert !action.missing_call("I cannot access that account.", false)
+    for reply in ["I'll fetch your calendar.", "One moment.", "Let me search for that.",
+        "Sure thing! Let me check your mailbox messages.", "Checking…"] {
+        assert promise_only(reply) && action.missing_call(reply, true)
+    }
+    for reply in ["Could you tell me which mailbox?", "I found two messages.", "Let me check. You have 3 unread messages.",
+        "Here is how to check your inbox.", "The appointment is Friday."] { assert !promise_only(reply) }
+}
+
+test "an explicitly named tool excludes substitutions, malformed calls and stale completions" {
+    let c = Chat { tools: pc_tools(), pending: 53, retry_text: "Run pc_notes" }
+    c.begin_turn(.Model, true)
+    assert !c.run.recognize("Run the pc_notes tool") && c.run.focus == "pc_notes"
+    c.offered = c.choices(false)
+    c.messages.push(ChatMessage { role: "user", content: "Run pc_notes" })
+    c.messages.push(ChatMessage { role: "assistant", content: "" })
+    c.receive(Delivery { provider: 0, ticket: 53, final: true,
+        delta: "~~~maple_tool\n{\"name\":\"pc_status\",\"arguments\":{}}\n~~~" })
+    assert !c.busy() && c.proposal.name.is_empty() && c.draft == "Run pc_notes"
+    assert c.tool_event == "model proposal rejected invalid-or-unavailable"
+    assert c.messages[1].content.is_empty() && !c.messages[1].error.is_empty()
+    c.receive(Delivery { provider: 0, ticket: 0, final: true, delta: "late" })
+    assert c.messages[1].content.is_empty()
+}
+
+test "a missing call gets a distinct status without saving the provider response" {
+    let c = Chat { pending: 4, run: ToolRun { needs_call: true } }
+    c.messages.push(ChatMessage { role: "assistant", content: "" })
+    c.receive(Delivery { provider: COHERE, ticket: 4, final: true, delta: "I checked your private appointment." })
+    assert c.tool_event == "model proposal rejected no-call" && c.proposal.name.is_empty()
+}
+
+test "clipped automatic results and failed summaries cannot resubmit a saved draft" {
+    let c = Chat { tools: pc_tools(), model: "sample", draft: "unsubmitted" }
+    c.begin_turn(.Model, true)
+    c.messages.push(ChatMessage { role: "user", content: "Check this PC" })
+    c.proposal = Proposal { name: "pc_status", local: true }
+    c.route_proposal()
+    c.begin_action(c.proposal.clone(), 6, "")
+    c.proposal = Proposal {}
+    let data = ""
+    for _ in 0..900 { data.push("0123456789") }
+    data.push("🍁private")
+    c.finish_action(6, data, "")
+    assert c.messages[1].trace.clipped && !c.request("").contains("private") && c.request("").contains("9,000")
+    c.pending = 7
+    c.run.step = .Idle
+    c.messages.push(ChatMessage { role: "assistant", content: "" })
+    c.receive(Delivery { provider: 0, ticket: 7, final: true, delta: "One moment." })
+    assert !c.busy() && c.draft == "unsubmitted" && !c.messages[2].error.is_empty()
+    assert c.tool_event == "model follow-up failed missing-summary"
+    assert c.messages[2].content.is_empty() && !c.request("").contains("0123456789")
+}

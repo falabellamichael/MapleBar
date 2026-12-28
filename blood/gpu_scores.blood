@@ -1,0 +1,281 @@
+namespace maple
+
+struct Widths { values: Vec<f64> = [], seconds: f64 = 0.0 }
+
+struct GpuScore {
+    when: str = "", seconds: f64 = 0.0, compute: Widths = Widths {}, memory: Widths = Widths {},
+    voltage: i64 = 0, peak: f64 = 0.0, temp: f64 = 0.0, count: u64 = 0, setup: str = "",
+    samples: Vec<Vec<f64>> = []
+}
+
+fn Widths.best(w: Widths) -> f64 {
+    let high = 0.0
+    for v in w.values { high = std.num.max(high, v) }
+    high
+}
+
+fn Widths.summary(w: Widths, unit: str) -> str {
+    let parts: Vec<str> = []
+    for value in w.values { parts.push(std.text.fmt_f64_fixed(value, 2)) }
+    let elapsed = if w.seconds > 0.0 { "  ·  ${std.text.fmt_f64_fixed(w.seconds, 2)} s" } else { "" }
+    "${std.text.join(parts, " / ")} $unit$elapsed"
+}
+
+fn GpuScore.title(run: GpuScore) -> str {
+    "${std.text.fmt_f64_fixed(run.compute.best(), 2)} TFLOPS   ·   ${std.text.fmt_f64_fixed(run.memory.best(), 1)} GB/s"
+}
+
+priv fn width_data(series: std.json.Cursor, scale: f64) -> Widths fails { std.json.Bad } {
+    let w = Widths { values: [0.0, 0.0, 0.0] }
+    if series.opt_field("duration_s")? is .Some(duration) {
+        w.seconds = duration.as_f64()?
+        if !w.seconds.is_finite() || w.seconds <= 0.0 { return Widths {} }
+    }
+    let metrics = series.field("metrics")?
+    while metrics.next_elem()? is .Some(item) {
+        let index: u64 = match item.field("id")?.as_str()? { "float" => 0, "float2" => 1, "float4" => 2, _ => 3 }
+        if index == 3 { continue }
+        let value = item.field("value")?.as_f64()? / scale
+        if !value.is_finite() || value <= 0.0 || w.values[index] > 0.0 { return Widths {} }
+        w.values[index] = value
+    }
+    if w.values.contains(0.0) { return Widths {} }
+    move w
+}
+
+// Accept precisely one RX 6750 XT and two complete series. A broken sidecar
+// loses sensor details only. A broken score never masks the prior good run.
+priv fn complete_record(text: str) -> bool fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(text)
+    let .Some(doc) = cursor.next_doc()? else { return false }
+    unique_fields(doc, 0)? && cursor.at_end()
+}
+
+fn score_data(text: str) -> GpuScore fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(text)
+    if !complete_record(text)? || text_field(doc, "schema") != "clpeak/run" || doc.field("format_version")?.as_i64()? != 3 ||
+        text_field(doc, "clpeak_version") != "3.1.1" { return GpuScore {} }
+    let log = doc.field("log")?
+    while log.next_elem()? is .Some(line) {
+        let severity = line.field("level")?.as_str()?
+        if severity == "error" || severity == "fatal" { return GpuScore {} }
+    }
+    let devices = doc.field("devices")?
+    let .Some(gpu) = devices.next_elem()? else { return GpuScore {} }
+    if text_field(gpu, "backend") != "Vulkan" ||
+        text_field(gpu, "name") != "AMD Radeon RX 6750 XT" { return GpuScore {} }
+    let seconds = doc.field("duration_s")?.as_f64()?
+    let when = text_field(doc, "generated_at")
+    if !seconds.is_finite() || seconds <= 0.0 || (try std.time.parse_rfc3339(when)) is .Err { return GpuScore {} }
+    let tests = gpu.field("tests")?
+    let score = GpuScore { seconds, when: move when }
+    while tests.next_elem()? is .Some(series) {
+        let id = series.field("id")?.as_str()?
+        if id == "single_precision_compute" {
+            if text_field(series, "unit") != "FLOPS" || !score.compute.values.is_empty() { return GpuScore {} }
+            score.compute = width_data(series, 1.0e12)?
+            if score.compute.values.is_empty() { return GpuScore {} }
+        }
+        if id == "global_memory_bandwidth" {
+            if text_field(series, "unit") != "B/s" || !score.memory.values.is_empty() { return GpuScore {} }
+            score.memory = width_data(series, 1.0e9)?
+            if score.memory.values.is_empty() { return GpuScore {} }
+        }
+    }
+    if devices.next_elem()? is .Some || score.compute.values.is_empty() || score.memory.values.is_empty() { return GpuScore {} }
+    move score
+}
+
+fn sensor_keys() -> Vec<str> {
+    ["Load", "CoreMHz", "VramMHz", "LiveMv", "Watts", "BoardWatts", "FanRpm", "VramMB", "Temperature", "Hotspot"]
+}
+
+fn GpuScore.add_trace(mut run: GpuScore, text: str) -> bool fails { std.json.Bad } {
+    if !complete_record(text)? { return false }
+    let doc = std.json.Cursor.new(text)
+    let voltage = doc.field("Millivolts")?.as_i64()?
+    let peak = doc.field("Hotspot")?.as_f64()?
+    let temp = doc.field("Temperature")?.as_f64()?
+    let count = doc.field("Count")?.as_u64()?
+    if voltage <= 0 || count > 320 || !peak.is_finite() || !temp.is_finite() || peak < 0.0 || temp < 0.0 { return false }
+    let setup = ""
+    if doc.opt_field("Profile")? is .Some(profile) && profile.kind()? == .Object {
+        let min = profile.field("MinMHz") ?? std.json.Cursor.new("null")
+        let max = profile.field("MaxMHz") ?? std.json.Cursor.new("null")
+        let ram = profile.field("VramMHz") ?? std.json.Cursor.new("null")
+        let power = profile.field("PowerPercent") ?? std.json.Cursor.new("null")
+        let timing = text_field(profile, "Timing")
+        if !timing.is_empty() && timing != "fast" && timing != "default" { return false }
+        if min.kind()? == .Number && max.kind()? == .Number && ram.kind()? == .Number && power.kind()? == .Number {
+            let limit = power.as_i64()?
+            let sign = if limit > 0 { "+" } else { "" }
+            setup = "Core ${min.as_i64()?}–${max.as_i64()?} MHz  ·  VRAM limit ${ram.as_i64()?} MHz $timing  ·  Power limit $sign$limit%"
+        }
+    }
+    let trace: Vec<Vec<f64>> = []
+    let keys = sensor_keys()
+    if doc.opt_field("Readings")? is .Some(array) && array.kind()? != .Null {
+        let rows = array
+        while rows.next_elem()? is .Some(item) {
+            if item.kind()? != .Object || trace.len() >= count { return false }
+            let values: Vec<f64> = []
+            for key in keys {
+                let field = item.field(key) ?? std.json.Cursor.new("null")
+                let v = if field.kind()? == .Null { -1.0 } else { field.as_f64()? }
+                if !v.is_finite() { return false }
+                values.push(if key == "VramMHz" && v == 0.0 { -1.0 } else { v })
+            }
+            if values[8] < 0.0 || values[9] < 0.0 { return false }
+            values.push(values[9] - values[8])
+            trace.push(move values)
+        }
+        if trace.len() != count { return false }
+    }
+    run.voltage = voltage
+    run.peak = peak
+    run.temp = temp
+    run.count = count
+    run.setup = move setup
+    run.samples = move trace
+    true
+}
+
+fn score_filename(name: str) -> bool {
+    if name.len() != 33 || !name.starts_with("RX6750XT-") || !name.ends_with(".json") { return false }
+    for i in 9..28 {
+        if i == 17 || i == 24 { if name.byte(i) != 45 { return false } }
+        else if name.byte(i) < 48 || name.byte(i) > 57 { return false }
+    }
+    true
+}
+
+fn score_file(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 131072) else { return "" }
+    data.to_str() ?? ""
+}
+
+fn recent_scores(folder: str, limit: u64) -> Vec<GpuScore> needs { std.sys.Fs } {
+    let .Ok(list) = try std.sys.Fs.list(folder) else { return [] }
+    let files: Vec<str> = []
+    for item in list { if score_filename(item.name) { files.push(item.name.clone()) } }
+    files.sort()
+    let runs: Vec<GpuScore> = []
+    for i in 0..std.num.min(files.len(), 36u64) {
+        let file = files[files.len() - 1 - i]
+        let score = score_data(score_file(std.path.join(folder, file))) ?? GpuScore {}
+        if score.when.is_empty() { continue }
+        let extra = std.path.join(folder, "${file[..28].clone()}.sensors.json")
+        let _ = score.add_trace(score_file(extra)) ?? false
+        runs.push(move score)
+        if runs.len() >= limit { break }
+    }
+    move runs
+}
+
+struct RangeStat { n: u64 = 0, sum: f64 = 0.0, low: f64 = 0.0, high: f64 = 0.0 }
+
+fn RangeStat.add(mut stat: RangeStat, value: f64) {
+    if stat.n == 0 || value < stat.low { stat.low = value }
+    if stat.n == 0 || value > stat.high { stat.high = value }
+    stat.n += 1
+    stat.sum += value
+}
+
+fn RangeStat.average(stat: RangeStat) -> f64 { stat.sum / std.num.max(1u64, stat.n).to_f64() }
+
+fn RangeStat.spread(stat: RangeStat, decimals: u64) -> str {
+    let mean = std.text.fmt_f64_fixed(stat.average(), decimals)
+    if stat.n < 2 { return move mean }
+    "$mean avg  (${std.text.fmt_f64_fixed(stat.low, decimals)}–${std.text.fmt_f64_fixed(stat.high, decimals)})"
+}
+
+fn compact_metric(x: f64) -> str {
+    let value = ""
+    std.text.push_f64_trimmed(mut value, x, 1)
+    move value
+}
+
+fn GpuScore.metrics(run: GpuScore) -> str {
+    if run.voltage == 0 { return "" }
+    let text = "Voltage setting ${run.voltage} mV  ·  ${run.count} samples\n"
+    if !run.setup.is_empty() { text.push("${run.setup}\n") }
+    if run.samples.is_empty() {
+        if run.count > 0 { text.push("Sampled highs ${compact_metric(run.temp)} °C GPU, ${compact_metric(run.peak)} °C hotspot\n") }
+        text.push("No detailed sensor trace saved for this run.\n")
+        return move text
+    }
+    let names = ["GPU load", "Core", "VRAM clock", "Live voltage", "GPU power", "Board power", "Fan", "VRAM used", "GPU temp", "Hotspot", "Hotspot − GPU"]
+    let units = ["%", "MHz", "MHz", "mV", "W", "W", "RPM", "MB", "°C", "°C", "°C"]
+    let clocks: u64 = 0
+    let busy: u64 = 0
+    let has_load = false
+    let loaded: Vec<str> = []
+    text.push("\nDuring run  ·  average / peak\n")
+    for i in 0..11 {
+        let stat = RangeStat {}
+        let heavy = RangeStat {}
+        for row in run.samples {
+            if row[i] < 0.0 && i != 10 { continue }
+            stat.add(row[i])
+            if row[0] >= 90.0 { heavy.add(row[i]) }
+        }
+        if i == 0 { busy = heavy.n; has_load = stat.n > 0 }
+        if i == 2 {
+            clocks = stat.n
+            if clocks == 0 { text.push("VRAM clock  Unavailable\n") }
+        }
+        if stat.n == 0 { continue }
+        text.push("${names[i]}  ${compact_metric(stat.average())} / ${compact_metric(stat.high)} ${units[i]}\n")
+        if heavy.n > 0 && (i == 1 || i == 3 || i == 4) {
+            let suffix = if i == 1 { "MHz core" } else if i == 3 { "mV live" } else { "W GPU" }
+            loaded.push("${compact_metric(heavy.average())} $suffix")
+        }
+    }
+    if clocks == 0 { text.push("No usable VRAM clock readings. Bandwidth is measured separately.\n") }
+    else if clocks < run.count { text.push("VRAM clock uses $clocks of ${run.count} samples. Missing readings were excluded.\n") }
+    if busy >= 3 && !loaded.is_empty() { text.push("\nAt ≥90% load  ·  $busy samples, averages\n${std.text.join(loaded, "  ·  ")}\n") }
+    else if has_load && busy < 3 { text.push("Only $busy samples at ≥90% load. Too few for loaded averages.\n") }
+    move text
+}
+
+fn GpuScore.report(run: GpuScore) -> str {
+    let label = "RX 6750 XT  ·  Vulkan  ·  ${run.when}\nGPU benchmark only  ·  FP32 and VRAM read  ·  ${std.text.fmt_f64_fixed(run.seconds, 2)} s\n${run.title()}"
+    "$label\n${run.metrics()}\nVector width  ·  scalar / 2-wide / 4-wide\nFP32  ${run.compute.summary("TFLOPS")}\nVRAM  ${run.memory.summary("GB/s")}\nShort performance check only. Stability under prolonged load is untested."
+}
+
+fn compare_scores(runs: Vec<GpuScore>) -> str {
+    let volts: Vec<i64> = []
+    let total: u64 = 0
+    let missing = false
+    let varied = false
+    let setup = ""
+    for run in runs {
+        if run.voltage == 0 { continue }
+        if !volts.contains(run.voltage) { volts.push(run.voltage) }
+        if total == 0 { setup = run.setup.clone() }
+        total += 1
+        if run.setup.is_empty() { missing = true }
+        if run.setup != setup { varied = true }
+    }
+    if total == 0 { return "No saved benchmark with a recorded voltage setting." }
+    volts.sort()
+    let text = "RX 6750 XT  ·  $total saved by voltage setting\n"
+    for voltage in volts {
+        let compute = RangeStat {}
+        let memory = RangeStat {}
+        let peak = RangeStat {}
+        for run in runs {
+            if run.voltage != voltage { continue }
+            compute.add(run.compute.best())
+            memory.add(run.memory.best())
+            if run.count > 0 { peak.add(run.peak) }
+        }
+        let label = if compute.n == 1 { "run" } else { "runs" }
+        text.push("\n$voltage mV  ·  ${compute.n} $label\n${compute.spread(3)} TFLOPS\n${memory.spread(1)} GB/s\n")
+        if peak.n > 0 { text.push("Highest sampled hotspot ${compact_metric(peak.high)} °C\n") }
+    }
+    if missing { text.push("\nOlder runs lack full tuning settings. Other limits may differ.\n") }
+    else if varied { text.push("\nOther tuning settings also varied across these runs.\n") }
+    text.push("Short runs measure throughput. Sustained stability is untested.")
+    move text
+}

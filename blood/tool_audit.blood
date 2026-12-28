@@ -1,0 +1,60 @@
+namespace maple
+
+// Synthetic values only. This path has no runner, filesystem or network capability.
+priv fn sample_args(spec: ToolSpec) -> str fails { std.json.Bad } {
+    let schema = std.json.Cursor.new(spec.parameters())
+    let props = schema.field("properties") ?? std.json.Cursor.new("{}")
+    let required = schema.field("required") ?? std.json.Cursor.new("[]")
+    let items: Vec<str> = []
+    while required.next_elem()? is .Some(field) {
+        let key = field.as_str()?
+        let kind = text_field(props.field(key)?, "type")
+        let value = match kind {
+            "integer" | "number" => "1", "boolean" => "false", "array" => "[\"Sample\"]",
+            _ => std.json.encode(match key {
+                "action" => match spec.name { "pc_window" => "list", "spotify_playback" => "pause", _ => "status" },
+                "city" => "London", "command" => "Get-Date", "url" => "https://example.org/",
+                "start" => "2026-03-10T12:00", "end" => "2026-03-10T13:00",
+                "to" => "test@example.invalid", "folder" => "INBOX", "message_ref" => "vivaldi-inbox-1",
+                _ => "Sample"
+            })
+        }
+        items.push("${std.json.encode(key)}:$value")
+    }
+    "{${std.text.join(items, ",")}}"
+}
+
+fn audit_proposal(spec: ToolSpec, tools: Vec<ToolSpec>) -> bool fails { std.json.Bad } {
+    let args = sample_args(spec)?
+    let call = NativeCall { id: "sample", seen: true, name: spec.name.clone(), args: args.clone() }
+    let parsed = call.parse(tools)?
+    if parsed.name != spec.name || parsed.local != spec.local { return false }
+    let block = "~~~maple_tool\n{\"name\":${std.json.encode(spec.name)},\"arguments\":$args}\n~~~"
+    for automatic in [false, true] {
+        let c = Chat { model: "sample", tools: tools.clone(), offered: tools.clone(), pending: 1 }
+        c.begin_turn(.Model, automatic)
+        c.messages.push(ChatMessage { role: "assistant", content: "" })
+        c.receive(Delivery { ticket: 1, provider: REACH, delta: block.clone(), final: true })
+        let run = automatic && spec.name != "pc_powershell"
+        if c.proposal.name != spec.name || c.proposal.schema != spec.schema ||
+            action_key(c.proposal) != action_key(parsed) || (c.run.step == .Execute) != run { return false }
+        if !spec.local {
+            let wire = std.json.Cursor.new(rpc_payload(c.proposal.name, c.proposal.args))
+            let params = wire.field("params")?
+            if text_field(wire, "method") != "tools/call" || text_field(params, "name") != spec.name ||
+                argument_key(params.field("arguments")?, 0)? != argument_key(std.json.Cursor.new(args), 0)? { return false }
+        }
+        // Simulate approval and completion without a Desktop or an executor.
+        c.begin_action(c.proposal.clone(), 2, "")
+        c.finish_action(2, "fixture", "")
+        let record = c.messages[c.messages.len() - 1].trace
+        if record.status != "Completed" || record.data != "fixture" || record.shared != run ||
+            record.automatic != run || (!run && c.result_name != spec.name) { return false }
+    }
+    true
+}
+
+test "all local tools accept both manual and automatic synthetic proposals" {
+    let tools = pc_tools()
+    for spec in tools { assert audit_proposal(spec, tools)? }
+}

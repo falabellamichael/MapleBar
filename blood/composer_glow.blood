@@ -1,0 +1,318 @@
+namespace maple
+
+const GLOW_TIMER: u64 = 2
+const GLOW_LAP_MS: u64 = 7600
+
+@derive(Copy)
+struct ReplyGlow {
+    provider: i32 = -1, ticket: u64 = 0, ms: u64 = 0, finished: u64 = 0, level: f64 = 1.0
+}
+
+// A model ticket covers both the wait for the first token and the stream.
+// busy() also includes local commands and tools, which are separate from replies.
+fn Chats.composer_active(chats: Chats) -> bool {
+    let thread = chats.threads[chats.active.to_u64()]
+    chats.sheet.kind == .Closed && thread.pending != 0 && !thread.stopping
+}
+
+priv fn Chats.reply_ms(chats: Chats, now: u64) -> u64 {
+    let rows = chats.threads[chats.active.to_u64()].messages
+    if rows.is_empty() || rows[rows.len() - 1].started == 0 { return 0 }
+    now.saturating_sub(rows[rows.len() - 1].started) / 1000000
+}
+
+priv fn glow_ease(value: f64) -> f64 {
+    let t = std.num.clamp(value, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// Only a successful delivery for the visible ticket gets a short afterglow.
+// The request is already complete, so the button switches to Send immediately.
+fn Chats.finish_glow(mut chats: Chats, ticket: u64, now: u64) {
+    let thread = chats.threads[chats.active.to_u64()]
+    if chats.glow.ticket == 0 || chats.glow.ticket != ticket || chats.glow.provider != chats.active ||
+        thread.busy() || !thread.proposal.name.is_empty() || thread.messages.is_empty() { return }
+    let row = thread.messages[thread.messages.len() - 1]
+    if row.error.is_empty() && row.include && !row.content.is_empty() { chats.glow.finished = now }
+}
+
+fn Chats.advance_glow(mut chats: Chats, now: u64) -> bool {
+    let thread = chats.threads[chats.active.to_u64()]
+    if chats.composer_active() {
+        chats.glow = ReplyGlow { provider: chats.active, ticket: thread.pending, ms: chats.reply_ms(now) }
+    } else if chats.glow.finished == 0 || chats.glow.provider != chats.active || chats.sheet.kind != .Closed ||
+        thread.busy() || !thread.proposal.name.is_empty() || now.saturating_sub(chats.glow.finished) >= 220000000 {
+        chats.glow = ReplyGlow {}
+        return false
+    }
+    // Keep phase fixed during release. A fast reply fades from its current level.
+    chats.glow.level = glow_ease(chats.glow.ms.to_f64() / 200.0)
+    if chats.glow.finished != 0 {
+        chats.glow.level *= 1.0 - glow_ease(now.saturating_sub(chats.glow.finished).to_f64() / 220000000.0)
+    }
+    true
+}
+
+fn Desktop.sync_glow(mut app: Desktop, ticking: bool) -> bool needs { Win } {
+    let enabled = app.options.sidebar && app.panel.page == 0 && !app.hidden &&
+        (app.chats.composer_active() || app.chats.glow.finished != 0)
+    let motion = Number {}
+    // SPI_GETCLIENTAREAANIMATION. Keep a stationary highlight with motion off.
+    if enabled && Win.client_effects(0x1042, 0, mut motion, 0) != 0 && motion.value != 0 &&
+        app.chats.advance_glow(std.perf.now_ns()) {
+        if ticking || Win.timer(app.panel.window, GLOW_TIMER, 16, 0) != 0 { return true }
+    }
+    app.chats.glow = ReplyGlow {}
+    if ticking { let _ = Win.stop_timer(app.panel.window, GLOW_TIMER) }
+    false
+}
+
+// The panel's WM_PAINT copies the dirty rectangle from this same backing DC.
+// Paint the buttons over the bloom without touching the edit HWND or transcript.
+fn Desktop.animate_composer(mut app: Desktop) -> bool needs { Win, Gdi } {
+    let c = app.panel.surface
+    let bar = chat_controls(logical(c.width, c.dpi), logical(c.height, c.dpi))
+    let p = palette(app.options.theme())
+    let ticking = app.chats.advance_glow(std.perf.now_ns())
+    if ticking { bar.composer_actions(c, p, app.chats) }
+    else {
+        let _ = Win.stop_timer(app.panel.window, GLOW_TIMER)
+        bar.composer_frame(c, p, app.chats)
+    }
+    let _ = Win.invalidate_area(app.panel.window, bar.frame.pixels(c.dpi), 0)
+    ticking
+}
+
+priv fn glow_mix(a: u32, b: u32, amount: f64) -> u32 {
+    let t = (std.num.clamp(amount, 0.0, 1.0) * 256.0).to_u32()
+    let s = 256 - t
+    let rb = ((a & 0xff00ff) * s + (b & 0xff00ff) * t + 0x800080) >> 8
+    let g = ((a & 0xff00) * s + (b & 0xff00) * t + 0x8000) >> 8
+    (rb & 0xff00ff) | (g & 0xff00)
+}
+
+// A smooth, compact falloff that meets the resting border without a hard seam.
+priv fn glow_fade(distance: f64) -> f64 {
+    let t = std.num.max(0.0, 1.0 - distance * distance)
+    t * t
+}
+
+@derive(Copy)
+priv struct RimLight {
+    color: u32, filament: u32, power: f64, width: f64
+}
+
+priv struct ComposerGlow {
+    w: f64, h: f64, scale: f64, strength: f64, level: f64,
+    panel: u32, stroke: u32, well: u32, rim: Vec<RimLight>
+}
+
+// All motion curves are periodic in turns, including the counter-moving glint.
+priv fn glow_wave(turn: f64) -> f64 {
+    let phase = turn - turn.floor()
+    2.0 * glow_ease(1.0 - (2.0 * phase - 1.0).abs()) - 1.0
+}
+
+priv fn glow_arc(turn: f64, radius: f64) -> f64 {
+    glow_fade((turn - (turn + 0.5).floor()) / radius)
+}
+
+// Evaluate the moving gradient once along the path, then share it across the
+// entire blur width. Positions and widths drift in and out of step each lap.
+priv fn glow_rim(p: Palette, ms: u64, count: u64, corner: f64) -> Vec<RimLight> {
+    let t = (ms % GLOW_LAP_MS).to_f64() / GLOW_LAP_MS.to_f64()
+    let a = glow_wave(t + 0.26)
+    let b = glow_wave(2.0 * t + 0.17)
+    let c = glow_wave(t + 0.58)
+    let first = t + corner + 0.265 + 0.039 * a
+    let second = t + corner + 0.034 + 0.024 * b
+    let third = t + corner + 0.66 + 0.05 * c
+    let rim = Vec.with_capacity<RimLight>(count)
+    for i in 0..count {
+        let x = i.to_f64() / count.to_f64()
+        let main = glow_arc(x - first, 0.203 + 0.030 * c)
+        let side = glow_arc(x - second, 0.181 - 0.025 * a)
+        let echo = glow_arc(x - third, 0.231 + 0.027 * b)
+        let highlight = glow_arc(x + t - corner - 0.21, 0.097)
+        let shine = glow_arc(x - first - 0.032 * b, 0.083) + glow_arc(x - second + 0.031 * a, 0.061)
+        let power = std.num.min(1.0, 0.13 + (0.76 + 0.08 * b) * main + (0.74 - 0.08 * c) * side +
+            (0.42 + 0.11 * a) * echo + 0.25 * highlight + 0.15 * shine)
+        let shoulder = glow_mix(p.glow[2], p.glow[0], 0.38 * glow_arc(x - third + 0.09 * a, 0.14))
+        let blend = glow_mix(shoulder, p.glow[1], glow_ease(side * 1.21))
+        let color = glow_mix(blend, p.glow[0], glow_ease(main * 1.16))
+        let white = if p.glow_strength > 0.4 { 0.32 } else { 0.10 }
+        let filament = glow_mix(color, 0xFFFFFF, white * (0.92 * shine + 0.70 * highlight))
+        rim.push(RimLight { color, filament, power, width: 1.0 + power * 0.64 + shine * 0.24 })
+    }
+    move rim
+}
+
+priv fn composer_glow(frame: Rect, dpi: u32, p: Palette, ms: u64, level: f64 = 1.0) -> ComposerGlow {
+    let scale = 96.0 / dpi.to_f64()
+    let w = frame.width().to_f64() * scale
+    let h = frame.height().to_f64() * scale
+    let count = 2 * (frame.width() + frame.height()).to_u64()
+    ComposerGlow { w, h, scale, level, strength: p.glow_strength,
+        panel: dib_rgb(p.panel), stroke: dib_rgb(p.stroke), well: dib_rgb(p.well),
+        rim: if level > 0.0 { glow_rim(p, ms, count, w / (2.0 * (w + h))) } else { [] } }
+}
+
+priv fn ComposerGlow.pixel(g: ComposerGlow, x: f64, y: f64) -> u32 {
+    let dx = std.num.min(x, g.w - x)
+    let dy = std.num.min(y, g.h - y)
+    let top = y < g.h * 0.5
+    let left = x < g.w * 0.5
+    let depth = std.num.min(dx, dy)
+    let half = g.w + g.h
+    let pos = if dy <= dx { if top { x } else { half + g.w - x } }
+        else if left { half + g.w + g.h - y } else { g.w + y }
+    // Project the rounded corners onto the adjoining segments of the path.
+    if dx < 13.0 && dy < 13.0 {
+        let a = 13.0 - dx
+        let b = 13.0 - dy
+        depth = 13.0 - (a * a + b * b).sqrt()
+        let offset = 13.0 * (a - b) / std.num.max(4.0, a + b)
+        pos = if top { if left { -offset } else { g.w + offset } }
+            else if left { half + g.w + offset } else { half - offset }
+    }
+    // Resting and active frames share subpixel coverage. Outside the rounded
+    // boundary even the partially covered pixels keep the exact resting color.
+    if depth <= 0.0 { return glow_mix(g.panel, g.stroke, 0.5 + depth / g.scale) }
+    let base = if depth >= 1.0 + 0.5 * g.scale { g.well } else {
+        let border = glow_mix(g.well, g.stroke, 0.5 + (1.0 - depth) / g.scale)
+        glow_mix(g.panel, border, 0.5 + depth / g.scale)
+    }
+    if g.level == 0.0 { return base }
+    if pos < 0.0 { pos += 2.0 * half }
+    let light = g.rim[(pos / g.scale).to_u64() % g.rim.len()]
+    // Both bands diffuse inward. Their union softens the corner and reaches
+    // zero at the native editor's margins, without a rectangular cutout.
+    let horizontal = glow_fade(std.num.max(0.0, dy) / (if top { 9.0 } else { 23.0 }))
+    let vertical = glow_fade(std.num.max(0.0, dx) / 8.0)
+    let inside = horizontal + vertical * (1.0 - horizontal)
+    let narrow = glow_fade((depth - 1.0) / 7.2)
+    let bloom = inside * (0.74 + 0.74 * narrow)
+    let tint = glow_mix(base, light.color, light.power * g.strength * bloom)
+    let coverage = std.num.clamp(0.70 + (light.width - depth) / g.scale, 0.0, 1.0)
+    let lit = if coverage == 0.0 { tint } else {
+        glow_mix(tint, light.filament, coverage * (0.21 + light.power * 0.85))
+    }
+    let opacity = g.level * std.num.min(1.0, 1.36 * depth / g.scale)
+    if opacity == 1.0 { lit } else { glow_mix(base, lit, opacity) }
+}
+
+// Four narrow strips leave the native input untouched. The lower strip
+// extends under the toolbar so the bottom highlight has room to diffuse.
+// Reuse one scanline buffer and never read or composite a previous frame.
+fn ChatControls.glow(bar: ChatControls, c: Canvas, p: Palette, state: ReplyGlow) needs { Gdi } {
+    let frame = bar.frame.pixels(c.dpi)
+    if frame.width() < px(26, c.dpi) || frame.height() < px(26, c.dpi) { return }
+    let g = composer_glow(frame, c.dpi, p, state.ms, state.level)
+    let r = bar.frame
+    let inner = if state.level == 0.0 { scaled(r.l + 6, r.t + 6, r.r - 6, r.b - 6, c.dpi) }
+        else { scaled(r.l + 8, r.t + 9, r.r - 8, r.b - 23, c.dpi) }
+    let pixels = Vec.with_capacity<u32>((frame.width() * (frame.b - inner.b)).to_u64())
+    for area in [
+        Rect { l: frame.l, t: frame.t, r: frame.r, b: inner.t },
+        Rect { l: frame.l, t: inner.b, r: frame.r, b: frame.b },
+        Rect { l: frame.l, t: inner.t, r: inner.l, b: inner.b },
+        Rect { l: inner.r, t: inner.t, r: frame.r, b: inner.b }
+    ] {
+        let w = area.width()
+        let h = area.height()
+        pixels.clear()
+        for row in 0..h.to_u64() {
+            let y = ((area.t - frame.t + row.to_i32()).to_f64() + 0.5) * g.scale
+            for col in 0..w.to_u64() {
+                let x = ((area.l - frame.l + col.to_i32()).to_f64() + 0.5) * g.scale
+                pixels.push(g.pixel(x, y))
+            }
+        }
+        let header = BitmapHeader { width: w, height: -h }
+        let _ = Gdi.put_pixels(c.dc, area.l, area.t, w, h, 0, 0, w, h, pixels, header, 0, 0x00cc0020)
+    }
+}
+
+test "composer glow follows the visible model request from waiting through streaming" {
+    let chats = chat_state(Options {})
+    assert !chats.composer_active()
+    chats.threads[0].messages.push(ChatMessage { role: "assistant", content: "", started: 1000000000 })
+    chats.threads[0].pending = 7
+    assert chats.composer_active() && chats.reply_ms(1250000000) == 250
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 7, delta: "Answer" })
+    assert chats.composer_active() && chats.reply_ms(1500000000) == 500
+    chats.active = CODEX
+    assert !chats.composer_active()
+    chats.active = REACH
+    chats.sheet.kind = .History
+    assert !chats.composer_active()
+    chats.sheet.kind = .Closed
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 6, final: true })
+    assert chats.composer_active()
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 7, final: true })
+    assert !chats.composer_active()
+    chats.threads[0].pending = 8
+    chats.threads[0].stopping = true
+    assert !chats.composer_active()
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 8, issue: "Cancelled", final: true })
+    chats.threads[0].working = 9
+    assert !chats.composer_active()
+}
+
+test "only a successful visible reply fades and a new ticket owns its own phase" {
+    let chats = chat_state(Options {})
+    chats.threads[0].messages.push(ChatMessage { role: "assistant", content: "", started: 1000000000 })
+    chats.threads[0].pending = 7
+    assert chats.advance_glow(1100000000) && chats.glow.level == 0.5
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 7, delta: "Hello" })
+    assert chats.advance_glow(1500000000) && chats.glow.ms == 500 && chats.glow.level == 1.0
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 7, final: true })
+    chats.finish_glow(6, 1500000000)
+    assert chats.glow.finished == 0
+    chats.finish_glow(7, 1500000000)
+    assert !chats.composer_active() && chats.advance_glow(1610000000)
+    assert chats.glow.level == 0.5 && chats.glow.ms == 500
+    chats.threads[0].pending = 8
+    chats.threads[0].messages.push(ChatMessage { role: "assistant", content: "", started: 1610000000 })
+    assert chats.advance_glow(1610000000) && chats.glow.ticket == 8 && chats.glow.finished == 0
+    assert chats.glow.ms == 0 && chats.glow.level == 0.0
+    chats.threads[0].receive(Delivery { provider: 0, ticket: 8, final: true, issue: "Interrupted" })
+    chats.finish_glow(8, 1700000000)
+    assert !chats.advance_glow(1700000001)
+}
+
+test "composer glow uses the current theme and wraps without a jump at each scale" {
+    for theme in 0..11 {
+        let p = palette(theme.to_i32())
+        for dpi in [96u32, 120, 144, 192] {
+            let frame = chat_controls(426, 750).frame.pixels(dpi)
+            let start = composer_glow(frame, dpi, p, 0)
+            let middle = composer_glow(frame, dpi, p, GLOW_LAP_MS / 2)
+            let end = composer_glow(frame, dpi, p, GLOW_LAP_MS)
+            let y = start.h - 0.5
+            let x = start.w * 0.61
+            let color = start.pixel(x, y)
+            assert color != middle.pixel(x, y) && color == end.pixel(x, y)
+            assert start.pixel(x, y - 23.0) == dib_rgb(p.well)
+            assert start.pixel(-8.0, y) == dib_rgb(p.panel)
+            assert start.pixel(x, -3.0) == dib_rgb(p.panel)
+            assert start.pixel(8.0, 9.0) == dib_rgb(p.well)
+            if theme == 3 { assert color >> 16 == (color & 255) && ((color >> 8) & 255) == (color & 255) }
+        }
+    }
+}
+
+test "composer glow remains continuous across the final millisecond at narrow and wide sizes" {
+    for w in [360i32, 426, 620, 856] {
+        let frame = chat_controls(w, 750).frame
+        let before = composer_glow(frame, 96, palette(4), GLOW_LAP_MS - 1)
+        let after = composer_glow(frame, 96, palette(4), 1)
+        for x in [15.0f64, before.w * 0.49, before.w * 0.79, before.w - 5.0] {
+            let a = before.pixel(x, before.h - 1.0)
+            let b = after.pixel(x, after.h - 1.0)
+            for bits in [0u32, 8, 16] {
+                assert (((a >> bits) & 255).to_i32() - ((b >> bits) & 255).to_i32()).abs() <= 3
+            }
+        }
+    }
+}
