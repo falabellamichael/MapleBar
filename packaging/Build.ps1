@@ -87,11 +87,6 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
     Copy-Item -LiteralPath (Join-Path $kit 'START HERE.txt') -Destination $bundle
     if ($Label) { Add-Content -LiteralPath (Join-Path $bundle 'START HERE.txt') -Value "`nMaple Bar $version" -Encoding utf8NoBOM }
     Copy-Item -LiteralPath (Join-Path $project 'README.md'),(Join-Path $Root 'notices\Lucide.txt'),(Join-Path $Root 'notices\ADLX SDK License Agreement.pdf') -Destination $guide
-    $trayGuide = New-Item -ItemType Directory -Path (Join-Path $guide 'Maple-Tray')
-    $trayFiles = @('maple-tray-contrast.wh.cpp','COPYING','README.md')
-    foreach ($file in $trayFiles) {
-        Copy-Item -LiteralPath (Join-Path $Root "themes\Windhawk\Maple-Tray\$file") -Destination $trayGuide.FullName
-    }
     # The per-user installer never elevates. Existing Windhawk users can update
     # the protected helper separately without importing over their profiles.
     $helper = Join-Path $guide 'MapleTaskbar.exe'
@@ -104,7 +99,6 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
     $zip = Join-Path $Stage 'MapleBar-Blood-Setup.zip'
     $entries = @('Install Maple Bar.exe','START HERE.txt','Guide\README.md','Guide\Lucide.txt','Guide\ADLX SDK License Agreement.pdf')
     $entries += @($launcher,'Guide\Update-TaskbarSync.ps1','Guide\MapleTaskbar.exe')
-    $entries += $trayFiles | ForEach-Object { "Guide\Maple-Tray\$_" }
     $entries += $names | ForEach-Object { "Files\$_" }
     $archive = [IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
     try {

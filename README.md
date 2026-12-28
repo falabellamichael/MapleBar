@@ -104,7 +104,7 @@ Maple includes [Maple Mono](https://github.com/subframe7536/maple-font) Regular 
 
 At launch and when you select a theme, Maple sets both `SystemUsesLightTheme` and `AppsUseLightTheme` under the current user's Windows Personalize key to `1` for light themes or `0` for dark themes. This lets Windows choose a dark icon on a light surface and a light icon on a dark surface when an app supplies both. This works with or without Windhawk. Apps with explicit overrides can keep them.
 
-Windhawk users can check **Start → Pinned**, **Search → Recent searches** and the taskbar clock, volume and network icons after switching between Pepsi Light and Tokyo Night. An app can supply a separate, fixed image for the notification area. If a monochrome tray image stays white on a light taskbar, see [Maple Tray Contrast](themes/Windhawk/Maple-Tray/README.md). This optional Windhawk mod targets only transparent black or white notification icons. Maple does not install it automatically.
+Windhawk users can check **Start → Pinned**, **Search → Recent searches** and the taskbar clock, volume and network icons after switching between Pepsi Light and Tokyo Night. Apps can supply a separate, fixed image for the notification area. These images may stay white on light backgrounds. Maple leaves them unchanged to preserve app artwork and notification badges.
 
 To leave Windows colors alone, run this before launch or before changing themes.
 

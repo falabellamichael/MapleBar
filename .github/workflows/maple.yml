@@ -53,9 +53,6 @@ jobs:
           foreach ($argsText in '',' --no-window',' --convert-video-helper',' --audio-helper',' --unknown') {
             if (!(Test-ManagerCommand "rustyfiles.exe$argsText")) { throw "Skipped a possible manager or conversion" }
           }
-      - name: Test monochrome tray icons and colored badge preservation
-        shell: pwsh
-        run: ./checks/TrayContrast.ps1
       - name: Build and test the desktop and installer
         id: package
         shell: pwsh
