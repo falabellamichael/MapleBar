@@ -1,6 +1,7 @@
 namespace maple
 
 struct Reply {
+    content_limit: u64 = 33554432,
     native: bool = false, call: NativeCall = NativeCall {},
     content: str = "", model: str = "", finish: str = "", issue: str = "",
     complete: bool = false, ended: bool = false, frames: u64 = 0,
@@ -29,6 +30,26 @@ priv fn chunk(node: std.json.Cursor) -> str fails { std.json.Bad } {
         if name == "text" || name == "output_text" { s.push(text_field(part, "text")) }
     }
     move s
+}
+
+// Count only decoded text against the budget. Usage and completion frames
+// can still arrive after the last allowed byte.
+fn Reply.append_text(mut r: Reply, part: str) {
+    if part.is_empty() { return }
+    if part.len() > r.content_limit.saturating_sub(r.content.len()) {
+        r.issue = "The response exceeded the display limit."
+        return
+    }
+    // Match the Windows editor's UTF-16 units without allocating a second string.
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < part.len() {
+        let n = std.text.scalar_len(part.byte(i))
+        units += if n == 4 { 2 } else { 1 }
+        i += n
+    }
+    r.timing.arrival(std.perf.now_ns(), units)
+    r.content.push(part)
 }
 
 fn Reply.line(mut r: Reply, raw: str) fails { std.json.Bad } {
@@ -83,10 +104,7 @@ fn Reply.line(mut r: Reply, raw: str) fails { std.json.Bad } {
         }
     }
     if !root.at_end() { r.issue = "Invalid provider response."; return }
-    if !part.is_empty() {
-        r.timing.arrival(std.perf.now_ns(), wide(part).len() - 1)
-        r.content.push(part)
-    }
+    r.append_text(part)
 }
 
 fn Reply.feed(mut r: Reply, data: [u8]) {
@@ -97,7 +115,7 @@ fn Reply.feed(mut r: Reply, data: [u8]) {
             if (try r.line(line)) is .Err { r.issue = "Invalid provider response." }
             r.pending.clear()
         } else {
-            if r.pending.len() >= 8388608 || r.content.len() >= 33554432 {
+            if r.pending.len() >= 8388608 {
                 r.issue = "The response exceeded the display limit."
                 return
             }

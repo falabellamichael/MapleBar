@@ -58,8 +58,7 @@ priv fn local_listeners(mut entries: Vec<LocalRuntime>, settings: ModelSettings,
             else if leaf == "llama-server.exe" { "llama.cpp" }
             else if (leaf == "lm studio.exe" || leaf == "llmster.exe" || leaf == "lm-studio.exe") && port == 1234 { "LM Studio" }
             else { continue }
-        let duplicate = false
-        for entry in entries { if entry.port == port || entry.pid == pid { duplicate = true; break } }
+        let duplicate = entries.any() { entry => entry.port == port || entry.pid == pid }
         if !duplicate {
             entries.push(LocalRuntime { source: move source, pid, port, trusted: lemonade_install(path, settings) })
         }
@@ -107,20 +106,18 @@ priv fn backend_vram() -> Map<u32, f64> needs { Meters } {
     move totals
 }
 
-priv fn ModelReport.measure_backends(mut report: ModelReport) needs { Meters, Mixer } {
+priv fn ModelReport.measure_backends(mut report: ModelReport, usage: Map<u32, f64>) needs { Meters, Mixer } {
     let pids: Map<u32, u64> = []
     for m in report.models {
         if m.pid == 0 { continue }
         let count = pids.get(m.pid) ?? 0
         pids.insert(m.pid, count + 1)
     }
-    if pids.is_empty() { return }
-    let usage = backend_vram()
-    for i in 0..report.models.len() {
-        let pid = report.models[i].pid
+    for model in mut report.models {
+        let pid = model.pid
         if pid == 0 || (pids.get(pid) ?? 0) > 1 { continue }
-        report.models[i].ram = backend_ram(pid)
-        report.models[i].vram = usage.get(pid) ?? -1.0
+        model.ram = backend_ram(pid)
+        model.vram = usage.get(pid) ?? -1.0
     }
 }
 
@@ -135,7 +132,7 @@ priv fn ModelReport.read_runtime(mut report: ModelReport, server: LocalRuntime, 
     report.record(server.source, code, body, server.pid)
 }
 
-fn resident_snapshot(settings: ModelSettings, generation: u64) -> ModelReport needs { Http, Meters, Mixer } {
+priv fn read_runtimes(settings: ModelSettings, generation: u64) -> ModelReport needs { Http, Meters, Mixer } {
     let entries: Vec<LocalRuntime> = []
     let report = ModelReport { generation, checked: true }
     for family in [2u32, 23] {
@@ -149,11 +146,9 @@ fn resident_snapshot(settings: ModelSettings, generation: u64) -> ModelReport ne
     }
     for entry in entries {
         if entry.source != "llama.cpp" { continue }
-        let owned = false
-        for m in report.models { if m.pid == entry.pid { owned = true; break } }
+        let owned = report.models.any() { m => m.pid == entry.pid }
         if !owned { report.read_runtime(entry, settings) }
     }
-    report.measure_backends()
     move report
 }
 
@@ -161,7 +156,10 @@ fn resident_loop(settings: ModelSettings, jobs: std.sync.Channel<u64>, replies: 
     needs { Http, Meters, Mixer } {
     while (try jobs.recv()) is .Ok(id) {
         if replies.is_closed() { break }
-        let value = resident_snapshot(settings, id)
+        let value = read_runtimes(settings, id)
+        if (value.models.any() { model => model.pid != 0 }) {
+            value.measure_backends(backend_vram())
+        }
         if replies.send(move value) is .Err { break }
     }
 }
@@ -169,11 +167,14 @@ fn resident_loop(settings: ModelSettings, jobs: std.sync.Channel<u64>, replies: 
 fn check_loaded_models() -> u8 needs { std.sys.Env, Http, Meters, Mixer, std.sys.Stdio } fails { std.sys.IoError } {
     let config = model_settings()
     defer config.key.zeroize()
-    let report = resident_snapshot(config, 1)
+    let report = read_runtimes(config, 1)
+    // Use the same PDH snapshot for the model rows and the diagnostic count.
+    let usage = backend_vram()
+    report.measure_backends(usage)
     for source in report.sources { std.sys.Stdio.write_out("$source\n")? }
     for m in report.models {
         std.sys.Stdio.write_out("${m.source}    VRAM ${size_text(m.vram)}    RAM ${size_text(m.ram)}    Total estimate ${size_text(m.estimate)}\n")?
     }
-    std.sys.Stdio.write_out("Loaded ${report.models.len()} models. Windows GPU process counters: ${backend_vram().len()}.\n")?
+    std.sys.Stdio.write_out("Loaded ${report.models.len()} models. Windows GPU process counters: ${usage.len()}.\n")?
     if report.errors > 0 { 1 } else { 0 }
 }

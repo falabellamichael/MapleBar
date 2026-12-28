@@ -89,7 +89,7 @@ fn ModelReport.record(mut report: ModelReport, source: str, code: i32, body: str
         if (try resident_rows(source, body, pid)) is .Ok(rows) {
             report.responding += 1
             report.sources.push("$source  ·  ${rows.len()} loaded")
-            for row in rows { report.models.push(row.clone()) }
+            report.models.append_move(move rows)
             return
         }
     }

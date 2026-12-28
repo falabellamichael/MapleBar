@@ -1,0 +1,27 @@
+namespace maple
+
+test "transcript measurements follow the message, width and DPI" {
+    let saved = MessageMeasure { width: 378, dpi: 96, bytes: 4, extent: Rect { r: 74, b: 24 } }
+    assert saved.matches(378, 96, 4)
+    assert !saved.matches(300, 96, 4)
+    assert !saved.matches(378, 144, 4)
+    assert !saved.matches(378, 96, 5)
+    let thread = Chat { pending: 17, messages: [ChatMessage { role: "assistant", content: "test", measured: saved }] }
+    thread.receive(Delivery { provider: 0, ticket: 16, delta: "stale" })
+    assert thread.messages[0].measured.matches(378, 96, 4)
+    thread.receive(Delivery { provider: 0, ticket: 17, delta: "!" })
+    assert thread.messages[0].measured.extent.b == 0
+    assert thread.messages[0].content == "test!"
+}
+
+test "transcript hides every incomplete tool marker without losing Unicode text" {
+    for tag in [TOOL_MARK, DISCORD_MARK] {
+        let i: u64 = 0
+        while i < tag.len() {
+            assert tool_visible("🍁 ${tag[..i]}") == "🍁 "
+            i += std.text.scalar_len(tag.byte(i))
+        }
+        assert tool_visible("🍁 $tag") == "🍁 Preparing action…"
+    }
+    assert tool_visible("Code ~~~text") == "Code ~~~text"
+}

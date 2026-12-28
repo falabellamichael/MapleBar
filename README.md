@@ -7,7 +7,9 @@
 
 **A Windows desktop bar with a pinned AI workspace, a local notebook, and eleven illustrated themes.**
 
-**[Maple Bar v0.13.0 for Windows 11 x64](https://github.com/falabellamichael/MapleBar/releases/tag/v0.13.0)** runs natively in Blood. Open PowerShell from the terminal icon or click the box to see which local AI models are using VRAM and RAM. [Native edition guide](blood/README.md)
+**[Download Maple Bar for Windows 11 x64](https://github.com/falabellamichael/MapleBar/releases/latest)** · [Windows build](https://github.com/falabellamichael/MapleBar/actions/workflows/maple.yml) · [Native edition guide](blood/README.md)
+
+Maple Bar runs natively in Blood. Open PowerShell from the terminal icon or click the box to see which local AI models are using VRAM and RAM.
 
 Check CPU and GPU activity, jump into your calendar, or ask an assistant about the page you’re reading. Pick a theme once and carry its colors across Maple, the Windows taskbar or RustyFiles One bar, and supported Windhawk surfaces.
 
@@ -43,9 +45,9 @@ Check CPU and GPU activity, jump into your calendar, or ask an assistant about t
 
 ## Install Maple Bar
 
-### Native Blood edition · v0.13.0
+### Native Blood edition
 
-1. Download [Maple-Bar-Blood-Windows-x64.zip](https://github.com/falabellamichael/MapleBar/releases/download/v0.13.0/Maple-Bar-Blood-Windows-x64.zip) and [SHA256SUMS.txt](https://github.com/falabellamichael/MapleBar/releases/download/v0.13.0/SHA256SUMS.txt). The Windows x64 package is unsigned. Compare the checksum with `Get-FileHash .\Maple-Bar-Blood-Windows-x64.zip -Algorithm SHA256`.
+1. Open the [latest release](https://github.com/falabellamichael/MapleBar/releases/latest). Download the **Maple-Bar-Blood-YY.MM.XX-Windows-x64.zip** installer and **SHA256SUMS.txt**. The unsigned installer shows the year, month and revision, for example **26/12/01**. Run `Get-FileHash .\Maple-Bar-Blood-26.12.01-Windows-x64.zip -Algorithm SHA256` with the downloaded filename and compare the checksum.
 2. **Upgrading from another version?** Save your conversation text and drafts, back up `%LOCALAPPDATA%\MapleBar`, then quit Maple. Use the previous build’s matching installer to remove it before switching editions. See [Restore or remove](#restore-or-remove).
 3. Extract the entire ZIP. Keep `Files` beside `Install Maple Bar.exe`. Open the installer as your usual Windows user and choose **Install and open**. Keep the installer for removal. The desktop and installer run without .NET or the Blood compiler.
 4. Use the maple leaf for themes and the sparkle for Maple AI. Maple can change Windows colors and reserve desktop space. See [Fonts and color modes](#fonts-and-color-modes) for opt-out instructions.
@@ -401,7 +403,7 @@ foreach ($name in 'SyncWindowsColors','SyncWindhawk','SyncRustyFiles') {
 
 ## Build from source
 
-For **v0.13.0**, follow the [Blood build and verification instructions](blood/README.md#build-and-verify). The following commands build the classic .NET edition.
+For the native app, follow the [Blood build and verification instructions](blood/README.md#build-and-verify). The following commands build the classic .NET edition.
 
 Use Windows x64, PowerShell 7 and the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). A source build can run without the optional native Radeon helper.
 

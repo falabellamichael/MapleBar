@@ -31,8 +31,8 @@ fn SetupView.paint(v: SetupView, c: Canvas, art: Atlas) needs { Gdi } {
     c.fill(scaled(0, 0, SETUP_WIDTH, SETUP_HEIGHT, d), p.panel)
     art.draw(c, 17, scaled(18, 17, 474, 164, d))
     c.label(scaled(24, 177, 300, 220, d), "Maple Bar", p.text, 30, 0)
-    c.rounded(333, 186, 468, 213, 13, p.tint)
-    c.label(scaled(335, 186, 466, 213, d), "BLOOD   ·   $RELEASE", p.accent, 12, 1)
+    c.rounded(254, 186, 468, 213, 13, p.tint)
+    c.label(scaled(256, 186, 466, 213, d), "BLOOD   ·   $RELEASE", p.accent, 12, 1)
     let intro = if v.present { "Maple Bar is installed for your Windows account. You can open it from the Start menu." }
         else { "Add the desktop bar, calendar, notes and Maple AI to your Windows account and Start menu." }
     c.paragraph(scaled(25, 230, 467, 278, d), intro, p.text, 16)

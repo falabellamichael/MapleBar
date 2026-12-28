@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Dev, [switch]$SkipArt)
+param([switch]$Dev, [switch]$SkipArt, [switch]$Hosted)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $boot = Join-Path $env:LOCALAPPDATA 'Programs\Blood\env.ps1'
@@ -69,7 +69,9 @@ try {
     Invoke-MapleBuildTool $exe @('--check-commands',$fixture)
     Invoke-MapleBuildTool 'node' @('--test','..\checks\Discord.test.mjs')
     Invoke-MapleBuildTool 'node' @('.\TestDiscord.mjs',$exe)
-    Invoke-MapleBuildTool '..\bin\BloodTools\BloodReference.exe' @('--audio',$exe)
+    # Hosted Windows runners have no physical audio endpoint. Keep the real
+    # volume and restoration test in the full local checkpoint build.
+    if (!$Hosted) { Invoke-MapleBuildTool '..\bin\BloodTools\BloodReference.exe' @('--audio',$exe) }
     Invoke-MapleBuildTool $exe @('--test-player',(Join-Path $PSScriptRoot 'TestSpotify.mjs'))
     Invoke-MapleBuildTool $exe @('--test-hardware',(Join-Path $PSScriptRoot 'TestHardware.mjs'),(Join-Path $fixture 'GPU-Fixture'))
     Invoke-MapleBuildTool $exe @('--test-shell')

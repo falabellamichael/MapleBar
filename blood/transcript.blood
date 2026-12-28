@@ -47,7 +47,18 @@ priv fn chat_body(c: Canvas, color: u32, text: str, x: i32, y: i32, width: i32, 
     let _ = Gdi.text(c.dc, wide(text), -1, mut r, CHAT_WRAP)
 }
 
-priv fn message_row(c: Canvas, thread: Chat, i: u64, l: i32, r: i32) -> TranscriptRow needs { Gdi } {
+// Keep only geometry with the message. Reflow on a width or DPI change and
+// bypass the cache for streaming placeholders, errors and mutable local results.
+@derive(Copy)
+struct MessageMeasure {
+    width: i32 = 0, dpi: u32 = 0, bytes: u64 = 0, extent: Rect = Rect {}
+}
+
+fn MessageMeasure.matches(saved: MessageMeasure, width: i32, dpi: u32, bytes: u64) -> bool {
+    saved.width == width && saved.dpi == dpi && saved.bytes == bytes && saved.extent.b > 0
+}
+
+priv fn message_row(c: Canvas, mut thread: Chat, i: u64, l: i32, r: i32) -> TranscriptRow needs { Gdi } {
     let m = thread.messages[i]
     let row = TranscriptRow { l, r }
     if m.role == "tool" {
@@ -69,7 +80,12 @@ priv fn message_row(c: Canvas, thread: Chat, i: u64, l: i32, r: i32) -> Transcri
         if row.display.is_empty() { row.display = "Preparing action…" }
     } else if !m.error.is_empty() { row.display = "${m.content}\n\n${m.error}" }
     let width = if me { (r - l) * 87 / 100 - 26 } else { r - l - 4 }
-    let extent = if row.display.is_empty() { chat_measure(c, m.content, width) } else { chat_measure(c, row.display, width) }
+    let cacheable = !pending && !m.local && row.display.is_empty()
+    let bytes = m.content.len()
+    let reuse = cacheable && m.measured.matches(width, c.dpi, bytes)
+    let extent = if reuse { m.measured.extent }
+        else if row.display.is_empty() { chat_measure(c, m.content, width) }
+        else { chat_measure(c, row.display, width) }
     row.body = extent.b
     if me {
         row.l = r - 26 - std.num.clamp(extent.r, std.num.min(128i32, width), width)
@@ -78,6 +94,9 @@ priv fn message_row(c: Canvas, thread: Chat, i: u64, l: i32, r: i32) -> Transcri
         row.apply = m.edit.ready && m.error.is_empty() && !m.content.is_empty() && thread.pending == 0
         row.height = row.body + 29
         if row.apply { row.height += 39 }
+    }
+    if cacheable && !reuse {
+        thread.messages[i].measured = MessageMeasure { width, dpi: c.dpi, bytes, extent }
     }
     move row
 }
@@ -224,7 +243,7 @@ fn paint_transcript(c: Canvas, art: Atlas, o: Options, p: Palette, mut chats: Ch
     let rows: Vec<TranscriptRow> = []
     let extent: i32 = 7
     for i in 0..count {
-        let row = message_row(c, chats.threads[id], i, left, w - left)
+        let row = message_row(c, mut chats.threads[id], i, left, w - left)
         extent += row.height + 15
         rows.push(move row)
     }
