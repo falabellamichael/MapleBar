@@ -5,6 +5,7 @@ The native Windows x64 port uses Blood 0.0.23. A separate preview runs with simu
 ## Changes in 0.13.2
 
 - Windows and app color modes now follow Maple together. In Start and the taskbar, apps that supply both icon variants can switch to a dark logo on light themes and a light logo on dark themes. This works with or without Windhawk. Separate notification icons can use a fixed image.
+- If an app's monochrome notification icon stays white, see **Guide\Maple-Tray\README.md** in the ZIP. The optional Windhawk mod leaves the clock, system colors and colored app icons alone. The installer includes its source for review and does not enable it.
 - Existing Maple Windhawk users can run **Update Maple colors.cmd** from the extracted ZIP. Approve the Windows prompt, then select your Maple theme again. Check Start, Recent searches, toolbar icons and hover colors in Pepsi Light and Tokyo Night. The updater keeps the existing task and respects custom styles.
 - RustyFiles updates can replace Maple's live theme and dock icon support. Use **Repair RustyFiles themes** when Maple detects the missing support. On 1.3.5, **BUILD** requires Git, Rust 1.100.1 and Windows C++ build tools. Let file operations finish before confirming the separate restart. The original executable is backed up.
 

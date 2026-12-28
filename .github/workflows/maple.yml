@@ -47,6 +47,9 @@ jobs:
           foreach ($version in '1.3.4','1.3.5') {
             & .\repair\RustyFiles\Repair-MapleDock.ps1 -CheckPatch -SourceVersion $version
           }
+      - name: Test monochrome tray icons and colored badge preservation
+        shell: pwsh
+        run: ./checks/TrayContrast.ps1
       - name: Build and test the desktop and installer
         id: package
         shell: pwsh

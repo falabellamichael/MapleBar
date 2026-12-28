@@ -70,6 +70,8 @@ This unsigned ZIP includes the native Blood desktop and per-user installer. Comp
 
 If you already use Maple Windhawk sync, run **Update Maple colors.cmd** in the extracted folder, approve the Windows prompt and select your theme again. See **Guide\README.md** for optional RustyFiles repair instructions.
 
+Windows and app colors now switch together so Start and the taskbar can choose matching app icons. For fixed monochrome notification icons, **Guide\Maple-Tray** includes an optional Windhawk mod in source form. The installer does not enable it.
+
 [Install and configure Maple](https://github.com/$env:GITHUB_REPOSITORY/blob/v$version/README.md#install-maple-bar) · [Native edition guide](https://github.com/$env:GITHUB_REPOSITORY/blob/v$version/blood/README.md)
 "@ | Set-Content -LiteralPath "$path\notes.md" -Encoding utf8NoBOM
 "label=$label","version=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
