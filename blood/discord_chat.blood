@@ -118,10 +118,10 @@ fn DiscordMemory.answer(mut memory: DiscordMemory, post: DiscordPost, h: Helper,
     for step in 0..3 {
         if discord_stopped(active, generation, start) { return DISCORD_ERROR }
         job.messages = "[${std.text.join(rows, ",")}]"
-        let r = Reply {}
+        let r = Reply { content_limit: 128000 }
         let error = provider_run(job, || { discord_stopped(active, generation, start) }) { bytes =>
             r.feed(bytes)
-            !r.ended && r.issue.is_empty() && r.content.len() <= 128000
+            !r.ended && r.issue.is_empty()
         }
         r.end()
         if discord_stopped(active, generation, start) || !error.is_empty() || !r.issue.is_empty() || wide(r.content).len() > 32001 { return DISCORD_ERROR }

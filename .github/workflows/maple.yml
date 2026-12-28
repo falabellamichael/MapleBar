@@ -1,0 +1,87 @@
+name: Maple Bar
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never let a newer PR commit cancel a release already being packaged.
+concurrency:
+  group: maple-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Windows installer
+    runs-on: windows-2025
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      label: ${{ steps.package.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Read published versions and installer labels
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name, .assets[].name' > "$env:RUNNER_TEMP\releases.txt"
+          if ($LASTEXITCODE) { throw 'Release lookup failed' }
+      - name: Build and test the desktop and installer
+        id: package
+        shell: pwsh
+        run: ./packaging/CI.ps1
+      - name: Save the tested installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Maple-Bar-${{ steps.package.outputs.label }}
+          path: artifacts/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish installer
+    needs: verify
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Maple-Bar-${{ needs.verify.outputs.label }}
+      - name: Check bytes and publish the exact commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          LABEL: ${{ needs.verify.outputs.label }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$LABEL" =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]]
+          file="Maple-Bar-Blood-$LABEL-Windows-x64.zip"
+          test "$(sha256sum -- "$file")" = "$(tr -d '\r' < SHA256SUMS.txt)"
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "v$VERSION" "$file" SHA256SUMS.txt --repo "$repo" \
+            --target "$GITHUB_SHA" --title "Maple Bar v$VERSION · ${LABEL//./\/}" \
+            --notes-file notes.md --generate-notes --latest
+          gh release download "v$VERSION" --repo "$repo" --dir verify
+          cmp -- "$file" "verify/$file"
+          cmp -- SHA256SUMS.txt verify/SHA256SUMS.txt

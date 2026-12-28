@@ -1,6 +1,12 @@
 # Maple Bar for Windows in Blood
 
-The native Windows x64 port uses Blood 0.0.23, pinned in `package.blood`. Version 0.13.0 adds a PowerShell shortcut and a live view of local AI models. A separate preview runs with simulated connections.
+The native Windows x64 port uses Blood 0.0.23, pinned in `package.blood`. Version 0.13.1 speeds up scrolling in long chats, handles streamed replies at the size limit and uses a single GPU memory reading for model diagnostics. A separate preview runs with simulated connections.
+
+## Changes in 0.13.1
+
+- Chat keeps the dimensions of completed messages and recalculates them when the panel width or display scale changes. Streaming text and editable local results are measured as they change.
+- Maple hides incomplete tool markers while replies arrive. Both chat paths and Discord check the size of each decoded text fragment before appending it. Usage and completion events still work at the exact text limit.
+- The loaded-models diagnostic gets process counts and VRAM figures from the same Windows snapshot.
 
 ## Top bar shortcuts
 
@@ -225,6 +231,13 @@ Use `/copy` or `/export` for the conversation with timing and tool status. Draft
 The preview opens a built-in example. **Save does not write a file in the preview.** The integrated editor reads text files up to 1 MiB, preserves the original UTF encoding, byte order mark and consistent line endings, and checks the original bytes before replacing a file. Save As requires an unused file name. Mixed line endings and common credential files are rejected. A dirty editor asks before discarding changes. The editor is local until you choose Share and then send an attachment, or submit a writing request.
 
 Writing commands include `/rewrite`, `/proofread`, `/explain`, `/summarize`, `/translate`, `/review`, `/shorten`, `/debug`, `/refactor`, `/tests` and `/convert`. Only the two reviewed fields accompany the editing instructions. Each request excludes previous messages, unrelated attachments and tools. Submitted text and replies are part of the conversation. Changes in the source field affect just that request and disable applying the reply directly to the original document.
+
+## Pull requests and releases
+
+1. Branch from the latest `main`, update the app version in `blood/package.blood` and the HTTP client in `blood/web.blood`, and open a pull request. Use an unused version for each release.
+2. [Windows installer](https://github.com/falabellamichael/MapleBar/actions/workflows/maple.yml) builds the app, tests it, checks installation and rollback in a temporary folder and saves a downloadable test package. The physical audio check runs in the local build. Pull requests have read-only repository permissions.
+3. Merge after the check passes. Administrators can explicitly bypass the merge gate when necessary. A push to `main` still rebuilds and retests the actual commit before publishing. Use **Run workflow** on `main` to retry an unpublished build.
+4. GitHub publishes the ZIP and its checksum under the app version tag. The label uses UTC year/month/revision. For example, the first installer in December 2026 is **26/12/01**, written as **26.12.01** in the filename. The counter starts at 01 each month. Test runs do not reserve numbers. A published tag is never replaced.
 
 ## Build and verify
 

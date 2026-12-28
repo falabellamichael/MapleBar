@@ -5,12 +5,13 @@ param(
     [Parameter(ParameterSetName='Managed')][ValidateSet('Offline','Compact')][string[]]$Edition=@('Offline','Compact'),
     [Parameter(Mandatory,ParameterSetName='Blood')][switch]$Blood,
     [Parameter(ParameterSetName='Blood')][switch]$Development,
+    [Parameter(ParameterSetName='Blood')][ValidatePattern('^[0-9]{2}/(0[1-9]|1[0-2])/(0[1-9]|[1-9][0-9])$')][string]$InstallerLabel,
     [Parameter(ParameterSetName='Blood')][string]$Destination
 )
 $ErrorActionPreference='Stop'
 $source=Split-Path -Parent $PSScriptRoot
 $stage=Join-Path $source ('artifacts\'+[guid]::NewGuid().ToString('N'))
-function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination, [switch]$Development) {
+function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination, [switch]$Development, [string]$Label) {
     $native = Join-Path $Root 'bin\BloodDesktop'
     $project = Join-Path $Root 'blood'
     $kit = Join-Path $Root 'packaging\BloodSetup'
@@ -20,7 +21,7 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
     $proof = Join-Path $Stage 'proof'
     $guide = Join-Path $bundle 'Guide'
     $boot = Join-Path $env:LOCALAPPDATA 'Programs\Blood\env.ps1'
-    & $boot
+    if (Test-Path -LiteralPath $boot) { & $boot }
     $manifest = Get-Content -LiteralPath (Join-Path $native 'verified.json') -Raw | ConvertFrom-Json -AsHashtable
     $names = @('MapleBar.exe','MapleMono-Regular.ttf','MapleMono-Bold.ttf','MapleMono-LICENSE.txt','MapleDiscord.mjs','MapleWeb.mjs','MapleGpu.exe')
     foreach ($name in 'Repair Maple Dock.cmd','Repair-MapleDock.ps1','RustyFiles-Maple-appearance.patch','RustyFiles-LICENSE.txt','README.txt') { $names += "DockRepair\$name" }
@@ -41,6 +42,7 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
     $pkg = Get-Content -LiteralPath (Join-Path $project 'package.blood') -Raw
     if ($pkg -notmatch 'version: "([0-9.]+)"') { throw 'Missing package version.' }
     $version = $Matches[1]
+    if ($Label) { $version = "$version   ·   $Label" }
     # Freeze the allowlist in the executable. Never load paths or expected digests from the extracted ZIP.
     $constants = @('namespace maple',('const RELEASE: str = "'+$version+'"'),"const SETUP_FILES: [str; $($names.Count)] = [$($paths -join ', ')]","const SETUP_HASHES: [str; $($hashes.Count)] = [$($hashes -join ', ')]")
     Set-Content -LiteralPath (Join-Path $code 'setup_manifest.blood') -Value $constants -Encoding utf8NoBOM
@@ -83,6 +85,7 @@ function New-BloodInstaller([string]$Root, [string]$Stage, [string]$Destination,
     & $mt -nologo -manifest (Join-Path $Root 'app.manifest') "-outputresource:$exe;#1"
     if ($LASTEXITCODE) { throw 'Could not embed the asInvoker setup manifest.' }
     Copy-Item -LiteralPath (Join-Path $kit 'START HERE.txt') -Destination $bundle
+    if ($Label) { Add-Content -LiteralPath (Join-Path $bundle 'START HERE.txt') -Value "`nMaple Bar $version" -Encoding utf8NoBOM }
     Copy-Item -LiteralPath (Join-Path $project 'README.md'),(Join-Path $Root 'notices\Lucide.txt'),(Join-Path $Root 'notices\ADLX SDK License Agreement.pdf') -Destination $guide
     $zip = Join-Path $Stage 'MapleBar-Blood-Setup.zip'
     $entries = @('Install Maple Bar.exe','START HERE.txt','Guide\README.md','Guide\Lucide.txt','Guide\ADLX SDK License Agreement.pdf')
@@ -128,7 +131,7 @@ if ($Blood) {
         if ([IO.Path]::GetExtension($Destination) -ne '.zip' -or (Test-Path -LiteralPath $Destination)) { throw 'Choose a new .zip destination.' }
     }
     Write-Host "Blood setup stage $stage"
-    New-BloodInstaller -Root $source -Stage $stage -Destination $Destination -Development:$Development
+    New-BloodInstaller -Root $source -Stage $stage -Destination $Destination -Development:$Development -Label $InstallerLabel
     return
 }
 $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

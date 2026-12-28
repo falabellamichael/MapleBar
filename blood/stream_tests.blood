@@ -1,0 +1,24 @@
+namespace maple
+
+test "reply budget accepts the last byte and still reads usage and completion" {
+    for native in [false, true] {
+        let r = Reply { native, content_limit: 5 }
+        r.feed("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A🍁\"}}]}\n")
+        r.feed("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n")
+        r.feed("data: {\"choices\":[],\"usage\":{\"completion_tokens\":2}}\ndata: [DONE]\n")
+        r.end()
+        assert r.issue.is_empty() && r.ended
+        assert r.content == "A🍁" && r.timing.chars == 3 && r.timing.output == 2
+    }
+}
+
+test "reply budget rejects an oversized final delta before appending or counting it" {
+    for native in [false, true] {
+        let r = Reply { native, content_limit: 5 }
+        r.feed("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"é\"}}]}\n")
+        r.feed("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"🍁\"},\"finish_reason\":\"stop\"}]}")
+        r.end()
+        assert r.issue == "The response exceeded the display limit."
+        assert r.content == "é" && r.timing.chars == 1 && r.timing.chunks == 1
+    }
+}

@@ -17,6 +17,7 @@ fn default_model(id: i32) -> str {
 }
 
 struct ChatMessage {
+    measured: MessageMeasure = MessageMeasure {},
     attempts: Vec<ProviderLeg> = [], requested: str = "", stage: str = "",
     role: str, content: str, include: bool = true, local: bool = false, model: str = "", error: str = "",
     prompt_chars: u64 = 0, context_count: u64 = 0, offered_count: u64 = 0, timing: ReplyTiming = ReplyTiming {}, started: u64 = 0, elapsed_ms: u64 = 0, at: str = "",

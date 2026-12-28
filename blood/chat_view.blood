@@ -240,6 +240,7 @@ fn Desktop.ask_model(mut app: Desktop, jobs: std.sync.Channel<Job>, follow: bool
 fn Chat.receive(mut thread: Chat, d: Delivery) {
     if d.ticket == 0 || thread.pending != d.ticket || thread.messages.is_empty() { return }
     let index = thread.messages.len() - 1
+    thread.messages[index].measured = MessageMeasure {}
     thread.messages[index].content.push(d.delta)
     if !d.final { return }
     thread.pending = 0

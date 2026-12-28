@@ -150,8 +150,7 @@ fn proposal(raw: str, tools: Vec<ToolSpec>) -> Proposal fails { std.json.Bad } {
         let key = f.key_str()?
         count += 1
         if count > 40 || seen.contains(key) || !safe_identifier(key) { return Proposal {} }
-        let known = false
-        for field in spec.fields { if key == field { known = true; break } }
+        let known = spec.fields.any() { field => key == field }
         if !known { return Proposal {} }
         if name == "pc_gpu" || name == "pc_audio" && key == "level" || name.starts_with("spotify_") {
             // Hardware, audio and playback tools also accept typed numbers and booleans.
@@ -191,14 +190,16 @@ fn tool_visible(partial: str) -> str {
         if (try std.text.find(partial, tag)) is .Ok(at) { end = std.num.min(at, end) }
     }
     if end < partial.len() { return "${partial[..end]}Preparing action…" }
+    // Several prefixes can match the same suffix ("~", "~~", "~~~").
+    // Hide the longest complete UTF-8 prefix until the next token arrives.
     for tag in [TOOL_MARK, DISCORD_MARK] {
         let i: u64 = 0
         while i < tag.len() {
             i += std.text.scalar_len(tag.byte(i))
-            if partial.ends_with(tag[..i]) { return partial[..partial.len() - i].clone() }
+            if partial.ends_with(tag[..i]) { end = std.num.min(end, partial.len() - i) }
         }
     }
-    partial.clone()
+    partial[..end].clone()
 }
 
 const BRIDGE_FAILURE: str = "The bridge could not confirm this action. Check the result before repeating it."

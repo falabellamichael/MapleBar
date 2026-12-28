@@ -45,11 +45,7 @@ fn Reply.native_frame(mut r: Reply, item: std.json.Cursor) -> bool fails { std.j
     if node.opt_field("refusal")? is .Some(value) && value.kind()? != .Null || node.opt_field("function_call")? is .Some { return false }
     if node.opt_field("tool_calls")? is .Some(calls) && calls.kind()? != .Null && !r.call.append(calls)? { return false }
     if node.opt_field("content")? is .Some(value) && value.kind()? != .Null {
-        let part = chunk(value)?
-        if !part.is_empty() {
-            r.timing.arrival(std.perf.now_ns(), wide(part).len() - 1)
-            r.content.push(part)
-        }
+        r.append_text(chunk(value)?)
     }
     if first.opt_field("finish_reason")? is .Some(end) && end.kind()? != .Null {
         r.finish = end.as_str()?
